@@ -8,7 +8,7 @@ use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
 
-return Application::configure(basePath: dirname(__DIR__))
+return tap(Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
         web: __DIR__.'/../routes/web.php',
         commands: __DIR__.'/../routes/console.php',
@@ -41,4 +41,9 @@ return Application::configure(basePath: dirname(__DIR__))
                 ->withInput($request->except(['password', 'password_confirmation', 'current_password', 'new_password', 'new_password_confirmation']))
                 ->withErrors(['operation' => $e->getMessage()]);
         });
-    })->create();
+    })->create(), function (Application $app): void {
+        $customStorage = $_SERVER['APP_STORAGE_PATH'] ?? $_ENV['APP_STORAGE_PATH'] ?? null;
+        if (is_string($customStorage) && $customStorage !== '') {
+            $app->useStoragePath($customStorage);
+        }
+    });
