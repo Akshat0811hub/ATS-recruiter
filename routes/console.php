@@ -2,13 +2,42 @@
 
 use App\Models\AtsNotification;
 use App\Models\InterviewRecord;
+use App\Models\Role;
 use App\Models\Task;
 use App\Models\User;
 use App\Services\BackupService;
 use App\Services\StorageManagementService;
+use Database\Seeders\DatabaseSeeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schedule;
+
+Artisan::command('ats:reset-admin {email=admin@orbitouch-hr.com} {password=OrbiTouch@2026!}', function () {
+    $org = (new DatabaseSeeder)->seedCoreFoundation();
+    $role = Role::where('slug', 'super_admin')->firstOrFail();
+    $email = strtolower(trim((string) $this->argument('email')));
+    $plainPassword = (string) $this->argument('password');
+
+    $user = User::withTrashed()->updateOrCreate(
+        ['email' => $email],
+        [
+            'employee_code' => 'ORB-ADM-001',
+            'organisation_id' => $org->id,
+            'role_id' => $role->id,
+            'name' => 'Super Admin',
+            'designation' => 'Managing Director & Super Admin',
+            'email_verified_at' => now(),
+            'password' => Hash::make($plainPassword),
+            'is_active' => true,
+            'failed_login_attempts' => 0,
+            'locked_until' => null,
+            'deleted_at' => null,
+        ]
+    );
+
+    $this->info("Super Admin ready -> Email: {$user->email}");
+})->purpose('Ensure or reset the Super Admin account credentials and unlock login');
 
 Artisan::command('ats:backup {--type=full}', function (BackupService $backupService) {
     $log = $backupService->createEncryptedBackup((string) $this->option('type'));
