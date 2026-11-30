@@ -654,5 +654,58 @@ class WorkspaceReliabilityTest extends TestCase
             'email' => 'missing.org@example.com',
             'role_id' => $clientRole->id,
         ])->assertSessionHasErrors('client_id');
+
+        // Super Admin Encrypted Credentials Vault: captures newly added Recruiter & Client HR logins and blocks non-admins
+        $recruiterRole = Role::where('slug', 'recruiter')->firstOrFail();
+        $this->actingAs($this->superAdmin)->post('/admin/users', [
+            'name' => 'Neha Vault Recruiter',
+            'email' => 'neha.vault@orbitouch-hr.com',
+            'role_id' => $recruiterRole->id,
+            'password' => 'Recruiter@9988!',
+        ])->assertSessionHasNoErrors();
+
+        $this->actingAs($this->superAdmin)->post('/clients', [
+            'company_name' => 'Vault Client Tech Ltd',
+            'country' => 'India',
+            'primary_hr_name' => 'Pooja HR',
+            'primary_hr_phone' => '9812345678',
+            'primary_hr_email' => 'pooja.hr@vaultclient.example.com',
+            'status' => 'active',
+            'placement_fee_percentage' => 8.33,
+            'currency' => 'INR',
+            'replacement_period_days' => 90,
+            'payment_terms_days' => 30,
+            'create_portal_user' => 1,
+        ])->assertRedirect();
+
+        $this->assertTrue(Storage::disk('local')->exists('vault/credentials/issued_credentials.enc'));
+        $rawEncrypted = Storage::disk('local')->get('vault/credentials/issued_credentials.enc');
+        $this->assertStringNotContainsString('Recruiter@9988!', (string) $rawEncrypted);
+
+        $this->actingAs($this->manager)->get('/admin/credentials')->assertForbidden();
+        $this->actingAs($this->recruiter1)->get('/admin/credentials')->assertForbidden();
+
+        $vaultPage = $this->actingAs($this->superAdmin)->get('/admin/credentials');
+        $vaultPage->assertOk()
+            ->assertSee('neha.vault@orbitouch-hr.com')
+            ->assertSee('Recruiter@9988!')
+            ->assertSee('pooja.hr@vaultclient.example.com');
+
+        // When user changes their own personal password on /profile, admin-issued password is cleared from vault
+        $neha = User::where('email', 'neha.vault@orbitouch-hr.com')->firstOrFail();
+        $this->actingAs($neha)->put('/profile', [
+            'name' => 'Neha Vault Recruiter',
+            'timezone' => 'Asia/Kolkata',
+            'theme_preference' => 'light',
+            'current_password' => 'Recruiter@9988!',
+            'new_password' => 'MyPrivate@2026!',
+            'new_password_confirmation' => 'MyPrivate@2026!',
+        ])->assertSessionHasNoErrors();
+
+        $this->actingAs($this->superAdmin)->get('/admin/credentials')
+            ->assertOk()
+            ->assertSee('Changed personally by user')
+            ->assertDontSee('Recruiter@9988!')
+            ->assertDontSee('MyPrivate@2026!');
     }
 }

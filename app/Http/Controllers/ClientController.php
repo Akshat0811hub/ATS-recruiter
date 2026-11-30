@@ -14,16 +14,20 @@ use App\Models\Role;
 use App\Models\Team;
 use App\Models\User;
 use App\Services\AuditService;
+use App\Services\CodeGeneratorService;
+use App\Services\CredentialVaultService;
 use App\Services\RecruitmentAccess;
 use App\Services\StorageManagementService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Str;
 
 class ClientController extends Controller
 {
-    public function __construct(private readonly StorageManagementService $storageService) {}
+    public function __construct(
+        private readonly StorageManagementService $storageService,
+        private readonly CredentialVaultService $credentialVaultService
+    ) {}
 
     public function index(Request $request)
     {
@@ -130,20 +134,26 @@ class ClientController extends Controller
         $portalUserId = null;
         if ($request->boolean('create_portal_user')) {
             $clientRole = Role::where('slug', 'client')->first();
-            $existingUser = RecruitmentAccess::query(User::class)->where('email', $client->primary_hr_email)->first();
+            $existingUser = User::withTrashed()->where('email', $client->primary_hr_email)->first();
             if (! $existingUser && $clientRole) {
+                $generatedPassword = $this->credentialVaultService->generateStrongPassword();
                 $portalUser = User::create([
-                    'employee_code' => 'CLT-'.Str::upper(Str::random(5)),
+                    'employee_code' => CodeGeneratorService::next(User::class, 'employee_code', 'CLT-USR-', 3),
                     'role_id' => $clientRole->id,
                     'client_id' => $client->id,
                     'name' => $client->primary_hr_name,
                     'email' => $client->primary_hr_email,
                     'phone' => $client->primary_hr_phone,
                     'designation' => $client->primary_hr_designation,
-                    'password' => Hash::make('OrbiTouch@2026!'),
+                    'password' => Hash::make($generatedPassword),
                     'email_verified_at' => now(),
                     'is_active' => true,
                 ]);
+                $this->credentialVaultService->recordIssuedPassword(
+                    $portalUser,
+                    $generatedPassword,
+                    "Client Portal ({$client->company_name})"
+                );
                 $portalUserId = $portalUser->id;
             }
         }
@@ -260,20 +270,27 @@ class ClientController extends Controller
         $portalUserId = null;
         if ($request->boolean('create_portal_login')) {
             $clientRole = Role::where('slug', 'client')->first();
-            $existingUser = RecruitmentAccess::query(User::class)->where('email', strtolower(trim($data['email'])))->first();
+            $normalizedEmail = strtolower(trim($data['email']));
+            $existingUser = User::withTrashed()->where('email', $normalizedEmail)->first();
             if (! $existingUser && $clientRole) {
+                $generatedPassword = $this->credentialVaultService->generateStrongPassword();
                 $portalUser = User::create([
-                    'employee_code' => 'CLT-'.Str::upper(Str::random(5)),
+                    'employee_code' => CodeGeneratorService::next(User::class, 'employee_code', 'CLT-USR-', 3),
                     'role_id' => $clientRole->id,
                     'client_id' => $client->id,
                     'name' => $data['name'],
-                    'email' => strtolower(trim($data['email'])),
+                    'email' => $normalizedEmail,
                     'phone' => $data['phone'] ?? null,
                     'designation' => $data['designation'] ?? 'HR Representative',
-                    'password' => Hash::make('OrbiTouch@2026!'),
+                    'password' => Hash::make($generatedPassword),
                     'email_verified_at' => now(),
                     'is_active' => true,
                 ]);
+                $this->credentialVaultService->recordIssuedPassword(
+                    $portalUser,
+                    $generatedPassword,
+                    "Client HR Contact ({$client->company_name})"
+                );
                 $portalUserId = $portalUser->id;
             }
         }

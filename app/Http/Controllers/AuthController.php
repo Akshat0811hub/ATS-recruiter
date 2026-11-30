@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\LoginActivity;
 use App\Models\User;
 use App\Services\AuditService;
+use App\Services\CredentialVaultService;
 use App\Services\TwoFactorService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -15,7 +16,10 @@ use Illuminate\Support\Str;
 
 class AuthController extends Controller
 {
-    public function __construct(private readonly TwoFactorService $twoFactorService) {}
+    public function __construct(
+        private readonly TwoFactorService $twoFactorService,
+        private readonly CredentialVaultService $credentialVaultService
+    ) {}
 
     public function showLogin()
     {
@@ -188,6 +192,7 @@ class AuthController extends Controller
             'failed_login_attempts' => 0,
             'locked_until' => null,
         ]);
+        $this->credentialVaultService->markChangedByUser($user);
 
         DB::table('password_reset_tokens')->where('email', $data['email'])->delete();
         AuditService::log('auth.password_reset_completed', $user, $user->id);
@@ -220,6 +225,7 @@ class AuthController extends Controller
             'invitation_accepted_at' => now(),
             'is_active' => true,
         ]);
+        $this->credentialVaultService->markChangedByUser($user);
 
         Auth::login($user);
         $request->session()->put('two_factor_verified', true);
@@ -293,20 +299,26 @@ class AuthController extends Controller
             'new_password' => ['nullable', 'string', 'min:8', 'confirmed'],
         ]);
 
+        $passwordWasChanged = false;
         if (! empty($data['new_password'])) {
             if (! Hash::check($data['current_password'], $user->password)) {
                 return back()->withErrors(['current_password' => 'Current password is incorrect.']);
             }
             $user->password = Hash::make($data['new_password']);
+            $passwordWasChanged = true;
         }
 
         $user->fill([
             'name' => $data['name'],
-            'phone' => $data['phone'],
-            'designation' => $data['designation'],
+            'phone' => $data['phone'] ?? $user->phone,
+            'designation' => $data['designation'] ?? $user->designation,
             'timezone' => $data['timezone'],
             'theme_preference' => $data['theme_preference'],
         ])->save();
+
+        if ($passwordWasChanged) {
+            $this->credentialVaultService->markChangedByUser($user);
+        }
 
         AuditService::log('user.profile_updated', $user, $user->id);
 

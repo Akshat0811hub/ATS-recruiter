@@ -160,6 +160,9 @@ Route::middleware(['auth'])->group(function () {
             Route::put('/users/{user}', [AdministrationController::class, 'updateUser'])->name('users.update');
             Route::post('/users/{user}/toggle-status', [AdministrationController::class, 'toggleUserStatus'])->name('users.toggle-status');
 
+            Route::get('/credentials', [AdministrationController::class, 'credentials'])->name('credentials');
+            Route::post('/credentials/{user}/reset', [AdministrationController::class, 'issueUserPassword'])->name('credentials.reset');
+
             Route::get('/roles', [AdministrationController::class, 'roles'])->name('roles');
             Route::put('/roles/{role}/permissions', [AdministrationController::class, 'updateRolePermissions'])->name('roles.permissions.update');
 

@@ -52,6 +52,7 @@ class AllPagesRenderTest extends TestCase
             '/profile',
             '/global-search?q=Aarav',
             '/admin/users',
+            '/admin/credentials',
             '/admin/roles',
             '/admin/teams',
             '/admin/settings',

@@ -27,6 +27,7 @@ use App\Models\SystemSetting;
 use App\Models\Task;
 use App\Models\Team;
 use App\Models\User;
+use App\Services\CredentialVaultService;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Hash;
 
@@ -268,7 +269,7 @@ class DatabaseSeeder extends Seeder
         $adminEmail = strtolower(trim((string) (config('ats.initial_admin_email') ?: 'admin@orbitouch-hr.com')));
         $adminPassword = (string) (config('ats.initial_admin_password') ?: 'OrbiTouch@2026!');
 
-        User::firstOrCreate(
+        $adminUser = User::firstOrCreate(
             ['email' => $adminEmail],
             [
                 'employee_code' => 'ORB-ADM-001',
@@ -282,6 +283,10 @@ class DatabaseSeeder extends Seeder
                 'is_active' => true,
             ]
         );
+
+        if ($adminUser->wasRecentlyCreated) {
+            app(CredentialVaultService::class)->recordIssuedPassword($adminUser, $adminPassword, 'Initial System Seed');
+        }
 
         return $org;
     }

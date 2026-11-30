@@ -19,6 +19,7 @@ use App\Models\User;
 use App\Services\AuditService;
 use App\Services\BackupService;
 use App\Services\CodeGeneratorService;
+use App\Services\CredentialVaultService;
 use App\Services\StorageManagementService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -30,7 +31,8 @@ class AdministrationController extends Controller
 {
     public function __construct(
         private readonly StorageManagementService $storageService,
-        private readonly BackupService $backupService
+        private readonly BackupService $backupService,
+        private readonly CredentialVaultService $credentialVaultService
     ) {}
 
     public function users(Request $request)
@@ -82,7 +84,7 @@ class AdministrationController extends Controller
 
         $org = Organisation::first();
         $inviteToken = $request->boolean('send_invitation') ? Str::random(40) : null;
-        $rawPassword = $data['password'] ?: Str::random(16);
+        $rawPassword = $data['password'] ?: $this->credentialVaultService->generateStrongPassword();
         $empCode = CodeGeneratorService::next(User::class, 'employee_code', 'ORB-USR-', 3);
 
         $user = User::create([
@@ -111,17 +113,30 @@ class AdministrationController extends Controller
             ]);
         }
 
+        $this->credentialVaultService->recordIssuedPassword(
+            $user,
+            $rawPassword,
+            'Created via Admin Users ('.$role->name.')'
+        );
+
         AuditService::log('user.created', $user, $user->id, null, [
             'email' => $user->email,
             'role_id' => $user->role_id,
             'team_id' => $user->team_id,
         ]);
 
+        $request->session()->flash('issued_credential_once', [
+            'name' => $user->name,
+            'email' => $user->email,
+            'role' => $role->name,
+            'password' => $rawPassword,
+        ]);
+
         if ($inviteToken) {
             $request->session()->flash('invitation_link_once', route('invite.show', $inviteToken));
         }
 
-        return back()->with('success', "Account created for {$user->name} ({$user->employee_code}).");
+        return back()->with('success', "Account created for {$user->name} ({$user->employee_code}). Login password saved to Credentials Vault.");
     }
 
     public function updateUser(Request $request, User $user)
@@ -168,6 +183,14 @@ class AdministrationController extends Controller
 
         $user->update($payload);
 
+        if (! empty($data['password'])) {
+            $this->credentialVaultService->recordIssuedPassword(
+                $user,
+                $data['password'],
+                'Password Reset via Admin Users'
+            );
+        }
+
         if ($role->slug !== 'client' && ! empty($data['team_id'])) {
             $user->teams()->syncWithoutDetaching([
                 $data['team_id'] => ['team_role' => $role->slug, 'is_active' => true],
@@ -204,6 +227,67 @@ class AdministrationController extends Controller
         );
 
         return back()->with('success', "User {$user->name} is now ".($user->is_active ? 'Active' : 'Deactivated').'.');
+    }
+
+    public function credentials(Request $request)
+    {
+        $query = User::with(['role', 'team', 'client']);
+
+        if ($search = trim((string) $request->query('search', ''))) {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'like', "%{$search}%")
+                    ->orWhere('email', 'like', "%{$search}%")
+                    ->orWhere('employee_code', 'like', "%{$search}%");
+            });
+        }
+
+        if ($roleId = $request->query('role_id')) {
+            $query->where('role_id', $roleId);
+        }
+
+        $users = $query->orderBy('role_id')->orderBy('id')->get();
+        $roles = Role::orderBy('id')->get();
+        $vaultMap = $this->credentialVaultService->getVaultMap();
+
+        AuditService::log('admin.credentials_vault_viewed', 'CredentialVault', null);
+
+        return view('admin.credentials', compact('users', 'roles', 'vaultMap'));
+    }
+
+    public function issueUserPassword(Request $request, User $user)
+    {
+        $data = $request->validate([
+            'new_password' => ['nullable', 'string', 'min:8', 'max:64'],
+        ], [
+            'new_password.min' => 'Custom password must be at least 8 characters (or leave blank to auto-generate).',
+        ]);
+
+        $plainPassword = ! empty($data['new_password'])
+            ? $data['new_password']
+            : $this->credentialVaultService->generateStrongPassword();
+
+        $user->update([
+            'password' => Hash::make($plainPassword),
+            'failed_login_attempts' => 0,
+            'locked_until' => null,
+        ]);
+
+        $this->credentialVaultService->recordIssuedPassword(
+            $user,
+            $plainPassword,
+            'Issued via Admin Credentials Vault'
+        );
+
+        AuditService::log('user.password_issued_by_admin', $user, $user->id);
+
+        $request->session()->flash('issued_credential_once', [
+            'name' => $user->name,
+            'email' => $user->email,
+            'role' => $user->role?->name ?? 'Account',
+            'password' => $plainPassword,
+        ]);
+
+        return back()->with('success', "Updated login password for {$user->name} ({$user->email}).");
     }
 
     public function roles()

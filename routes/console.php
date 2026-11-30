@@ -6,6 +6,7 @@ use App\Models\Role;
 use App\Models\Task;
 use App\Models\User;
 use App\Services\BackupService;
+use App\Services\CredentialVaultService;
 use App\Services\StorageManagementService;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Support\Carbon;
@@ -35,6 +36,8 @@ Artisan::command('ats:reset-admin {email=admin@orbitouch-hr.com} {password=OrbiT
             'deleted_at' => null,
         ]
     );
+
+    app(CredentialVaultService::class)->recordIssuedPassword($user, $plainPassword, 'CLI ats:reset-admin');
 
     $this->info("Super Admin ready -> Email: {$user->email}");
 })->purpose('Ensure or reset the Super Admin account credentials and unlock login');

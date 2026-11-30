@@ -8,6 +8,20 @@
     showCreateUser: {{ request()->boolean('create') || ($errors->any() && old('_form') === 'create_user') ? 'true' : 'false' }},
     editUser: null
 }">
+    @if(session('issued_credential_once'))
+        @php($ic = session('issued_credential_once'))
+        <div class="mb-5 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="font-bold text-emerald-900">Account Login Credentials Ready ({{ $ic['name'] }} — {{ $ic['role'] }})</div>
+                <a href="{{ route('admin.credentials') }}" class="font-semibold text-emerald-800 underline">Open Login Credentials Vault →</a>
+            </div>
+            <div class="flex flex-wrap items-center gap-4 font-mono text-[11px] bg-white p-2.5 rounded-lg border border-emerald-200 text-slate-900">
+                <span><strong>Email:</strong> <span class="select-all">{{ $ic['email'] }}</span></span>
+                <span><strong>Password:</strong> <span class="select-all font-bold text-[#D3003B]">{{ $ic['password'] }}</span></span>
+            </div>
+        </div>
+    @endif
+
     @if(session('invitation_link_once'))
         <div class="mb-5 p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs space-y-1.5">
             <div class="font-bold text-amber-900">One-Time Account Invitation Link Generated</div>

@@ -47,6 +47,7 @@
     if ($currentUser?->isSuperAdmin()) {
         $navigation['Administration'] = [
             ['admin.users', 'Users', 'users', null, 'admin.users*'],
+            ['admin.credentials', 'Login credentials', 'shield', null, 'admin.credentials*'],
             ['admin.roles', 'Roles & permissions', 'shield', null, 'admin.roles*'],
             ['admin.settings', 'Settings', 'settings', null, 'admin.settings*'],
             ['admin.email-templates', 'Email templates', 'mail', null, 'admin.email-templates*'],
