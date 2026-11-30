@@ -720,21 +720,23 @@ class WorkspaceReliabilityTest extends TestCase
             'filesystems.disks.overflow.driver' => 'local',
         ]);
 
-        // Quota = 1000 bytes, Auto-Switch Threshold = 80% (800 bytes)
-        SystemSetting::setValue('storage_quota_bytes', 1000, 'storage', 'integer');
+        $storageSvc = app(StorageManagementService::class);
+        $baseDbBytes = (int) ($storageSvc->getStorageMetrics()['database_bytes'] ?? 0);
+        $quotaBytes = max(1000, $baseDbBytes * 2);
+
+        // Auto-Switch Threshold = 80% of quota (accounts for file-based SQLite DB bytes in CI)
+        SystemSetting::setValue('storage_quota_bytes', $quotaBytes, 'storage', 'integer');
         SystemSetting::setValue('overflow_switch_percent', '80', 'storage', 'string');
         SystemSetting::setValue('overflow_storage_enabled', '1', 'storage', 'boolean');
 
-        $storageSvc = app(StorageManagementService::class);
-
-        // File 1 (500 bytes -> 50% < 80%): must save to Storage #1 ('local')
-        $pdf1 = UploadedFile::fake()->createWithContent('resume_primary.pdf', str_repeat('A', 500));
+        // File 1 (+20% of quota -> <= 70% < 80%): must save to Storage #1 ('local')
+        $pdf1 = UploadedFile::fake()->createWithContent('resume_primary.pdf', str_repeat('A', (int) ($quotaBytes * 0.20)));
         $rec1 = $storageSvc->storePrivateFile($pdf1, 'resume');
         $this->assertSame('local', $rec1->disk);
         Storage::disk('local')->assertExists($rec1->file_path);
 
-        // File 2 (400 bytes -> projected 900/1000 = 90% >= 80%): must automatically overflow to Storage #2 ('overflow')!
-        $pdf2 = UploadedFile::fake()->createWithContent('resume_overflow.pdf', str_repeat('B', 400));
+        // File 2 (+65% of quota -> >= 85% >= 80%): must automatically overflow to Storage #2 ('overflow')!
+        $pdf2 = UploadedFile::fake()->createWithContent('resume_overflow.pdf', str_repeat('B', (int) ($quotaBytes * 0.65)));
         $rec2 = $storageSvc->storePrivateFile($pdf2, 'resume');
         $this->assertSame('overflow', $rec2->disk);
         Storage::disk('overflow')->assertExists($rec2->file_path);
