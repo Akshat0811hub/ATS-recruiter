@@ -26,6 +26,7 @@ use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
@@ -707,5 +708,77 @@ class WorkspaceReliabilityTest extends TestCase
             ->assertSee('Changed personally by user')
             ->assertDontSee('Recruiter@9988!')
             ->assertDontSee('MyPrivate@2026!');
+    }
+
+    public function test_tiered_auto_overflow_storage_switches_from_primary_local_to_overflow_disk_seamlessly(): void
+    {
+        Storage::fake('local');
+        Storage::fake('overflow');
+
+        config([
+            'ats.overflow_disk' => 'overflow',
+            'filesystems.disks.overflow.driver' => 'local',
+        ]);
+
+        // Quota = 1000 bytes, Auto-Switch Threshold = 80% (800 bytes)
+        SystemSetting::setValue('storage_quota_bytes', 1000, 'storage', 'integer');
+        SystemSetting::setValue('overflow_switch_percent', '80', 'storage', 'string');
+        SystemSetting::setValue('overflow_storage_enabled', '1', 'storage', 'boolean');
+
+        $storageSvc = app(StorageManagementService::class);
+
+        // File 1 (500 bytes -> 50% < 80%): must save to Storage #1 ('local')
+        $pdf1 = UploadedFile::fake()->createWithContent('resume_primary.pdf', str_repeat('A', 500));
+        $rec1 = $storageSvc->storePrivateFile($pdf1, 'resume');
+        $this->assertSame('local', $rec1->disk);
+        Storage::disk('local')->assertExists($rec1->file_path);
+
+        // File 2 (400 bytes -> projected 900/1000 = 90% >= 80%): must automatically overflow to Storage #2 ('overflow')!
+        $pdf2 = UploadedFile::fake()->createWithContent('resume_overflow.pdf', str_repeat('B', 400));
+        $rec2 = $storageSvc->storePrivateFile($pdf2, 'resume');
+        $this->assertSame('overflow', $rec2->disk);
+        Storage::disk('overflow')->assertExists($rec2->file_path);
+        Storage::disk('local')->assertMissing($rec2->file_path);
+
+        // Both Storage #1 and Storage #2 documents download seamlessly via DocumentController
+        $this->actingAs($this->superAdmin)->get("/documents/{$rec1->id}/download")->assertOk();
+        $this->actingAs($this->superAdmin)->get("/documents/{$rec2->id}/download")->assertOk();
+
+        // Storage dashboard displays both tiers accurately
+        $this->actingAs($this->superAdmin)->get('/admin/storage')
+            ->assertOk()
+            ->assertSee('Storage #1 · Hostinger')
+            ->assertSee('Storage #2 · Overflow');
+
+        // Verify Super Admin UI form saves encrypted S3/R2 credentials & AWS SigV4 adapter works end-to-end
+        Http::fake([
+            'https://test-account.r2.cloudflarestorage.com/*' => Http::response('MOCK-R2-PDF-BODY', 200, [
+                'Content-Type' => 'application/pdf',
+                'Content-Length' => '16',
+            ]),
+        ]);
+
+        Storage::forgetDisk('overflow');
+        config(['filesystems.disks.overflow.driver' => 's3_compatible']);
+
+        $this->actingAs($this->superAdmin)->post('/admin/storage/overflow', [
+            'overflow_switch_percent' => 75,
+            'endpoint' => 'https://test-account.r2.cloudflarestorage.com',
+            'bucket' => 'orbitouch-ats-overflow',
+            'region' => 'auto',
+            'key' => 'R2ACCESSKEY12345',
+            'secret' => 'R2SECRETKEY67890ABCDEF',
+        ])->assertSessionHasNoErrors();
+
+        $rawCredSetting = (string) SystemSetting::where('key', 'overflow_s3_credentials')->value('value');
+        $this->assertStringNotContainsString('R2SECRETKEY67890ABCDEF', $rawCredSetting);
+
+        Storage::disk('overflow')->put('vault/resume/sigv4_check.pdf', 'MOCK-R2-PDF-BODY');
+        $this->assertSame('MOCK-R2-PDF-BODY', Storage::disk('overflow')->get('vault/resume/sigv4_check.pdf'));
+
+        Http::assertSent(function ($request) {
+            return str_starts_with((string) $request->header('Authorization')[0], 'AWS4-HMAC-SHA256 Credential=R2ACCESSKEY12345/')
+                && str_contains($request->url(), 'orbitouch-ats-overflow/vault/resume/sigv4_check.pdf');
+        });
     }
 }

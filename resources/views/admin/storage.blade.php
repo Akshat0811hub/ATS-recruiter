@@ -1,101 +1,184 @@
 @extends('layouts.app')
 @section('title', 'Document storage')
-@section('page_title', 'Document storage')
-@section('page_subtitle', 'Review file usage and available space.')
+@section('page_title', 'Document Storage & Auto-Overflow')
+@section('page_subtitle', 'Monitor primary Hostinger 20 GB capacity and connect secondary S3 / Cloudflare R2 auto-overflow storage.')
 
 @section('content')
 @php
     $fmt = fn(int $b) => $b >= 1073741824 ? number_format($b / 1073741824, 2).' GB' : ($b >= 1048576 ? number_format($b / 1048576, 2).' MB' : number_format($b / 1024, 1).' KB');
 @endphp
 
-<!-- Quota Progress & Threshold Banner -->
-<div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6 mb-6 text-xs">
-    <div class="flex flex-wrap items-center justify-between gap-4 mb-3">
-        <div>
-            <h2 class="text-sm font-bold text-slate-900 dark:text-white">Hostinger Available CRM Quota Utilisation ({{ $metrics['utilisation_percent'] }}%)</h2>
-            <p class="text-slate-500">Used: <strong>{{ $fmt($metrics['total_used_bytes']) }}</strong> of <strong>{{ $fmt($metrics['quota_bytes']) }}</strong> • Remaining Capacity: <strong class="text-emerald-600">{{ $fmt($metrics['remaining_bytes']) }}</strong></p>
+<!-- Storage #1 & Storage #2 Tiered Overview -->
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-5 mb-6 text-xs">
+    <!-- Storage #1: Hostinger Primary Disk -->
+    <div class="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-6 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <div class="flex items-center gap-2">
+                    <h2 class="text-sm font-bold text-slate-900">Storage #1: Hostinger Primary Disk ({{ $metrics['utilisation_percent'] }}%)</h2>
+                    <span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">Primary</span>
+                </div>
+                <p class="text-slate-500 mt-0.5">Used: <strong>{{ $fmt($metrics['total_used_bytes']) }}</strong> of <strong>{{ $fmt($metrics['quota_bytes']) }}</strong> ({{ $metrics['local_files_count'] }} files) • Free: <strong class="text-emerald-600">{{ $fmt($metrics['remaining_bytes']) }}</strong></p>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase {{ $metrics['utilisation_percent'] >= 70 ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600' }}">70% Warn</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase {{ $metrics['utilisation_percent'] >= 85 ? 'bg-orange-100 text-orange-800' : 'bg-slate-100 text-slate-600' }}">85% High</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase {{ $metrics['utilisation_percent'] >= 95 ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-600' }}">95% Critical</span>
+            </div>
         </div>
-        <div class="flex items-center gap-2">
-            <span class="px-2.5 py-1 rounded text-[10px] font-bold uppercase {{ $metrics['utilisation_percent'] >= 70 ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600' }}">70% Warn</span>
-            <span class="px-2.5 py-1 rounded text-[10px] font-bold uppercase {{ $metrics['utilisation_percent'] >= 85 ? 'bg-orange-100 text-orange-800' : 'bg-slate-100 text-slate-600' }}">85% High</span>
-            <span class="px-2.5 py-1 rounded text-[10px] font-bold uppercase {{ $metrics['utilisation_percent'] >= 95 ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-600' }}">95% Critical</span>
+        <div class="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+            <div class="h-full {{ $metrics['utilisation_percent'] >= 85 ? 'bg-rose-600' : ($metrics['utilisation_percent'] >= 70 ? 'bg-amber-500' : 'bg-emerald-600') }}"
+                 style="width: {{ max(1, min(100, $metrics['utilisation_percent'])) }}%"></div>
         </div>
+        <p class="text-[11px] text-slate-500">All resumes and documents save to Storage #1 first until it reaches <strong>{{ $metrics['overflow_switch_percent'] }}%</strong>.</p>
     </div>
-    <div class="w-full h-3 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-        <div class="h-full {{ $metrics['utilisation_percent'] >= 85 ? 'bg-rose-600' : ($metrics['utilisation_percent'] >= 70 ? 'bg-amber-500' : 'bg-emerald-600') }}"
-             style="width: {{ max(1, min(100, $metrics['utilisation_percent'])) }}%"></div>
+
+    <!-- Storage #2: Auto-Overflow Cloud Vault -->
+    <div class="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-6 space-y-3">
+        <div class="flex items-start justify-between gap-2">
+            <div>
+                <h2 class="text-sm font-bold text-slate-900">Storage #2: Auto-Overflow Cloud Vault</h2>
+                <p class="text-slate-500 mt-0.5">Cloudflare R2 (10 GB Free) / AWS S3 / Backblaze B2</p>
+            </div>
+            @if($metrics['overflow_active'])
+                <span class="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[11px] font-bold">Active (Overflowing)</span>
+            @elseif($metrics['overflow_configured'])
+                <span class="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">Standby (Ready at {{ $metrics['overflow_switch_percent'] }}%)</span>
+            @else
+                <span class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold">Not Connected</span>
+            @endif
+        </div>
+
+        <div class="grid grid-cols-2 gap-3 p-3 rounded-lg bg-slate-50 border border-slate-100 tabular-nums">
+            <div>
+                <span class="text-[10px] text-slate-400 uppercase block">Overflow Files</span>
+                <strong class="text-sm text-slate-900">{{ $metrics['overflow_files_count'] }}</strong>
+            </div>
+            <div>
+                <span class="text-[10px] text-slate-400 uppercase block">Overflow Stored</span>
+                <strong class="text-sm text-blue-700">{{ $fmt($metrics['overflow_bytes']) }}</strong>
+            </div>
+        </div>
+
+        <details class="pt-1" @if($errors->any()) open @endif>
+            <summary class="text-xs font-semibold text-blue-700 hover:underline">
+                {{ $metrics['overflow_configured'] ? 'Update Storage #2 Credentials & Switch %' : '+ Connect Storage #2 (Cloudflare R2 / S3)' }}
+            </summary>
+            <form method="POST" action="{{ route('admin.storage.overflow') }}" class="mt-3 space-y-2.5 pt-3 border-t border-slate-100">
+                @csrf
+                <div class="grid grid-cols-2 gap-2.5">
+                    <div>
+                        <label class="block font-semibold text-slate-700 mb-1">Auto-Switch At (%) *</label>
+                        <input type="number" step="1" min="10" max="99" name="overflow_switch_percent" value="{{ old('overflow_switch_percent', $metrics['overflow_switch_percent']) }}" required class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white">
+                    </div>
+                    <div>
+                        <label class="block font-semibold text-slate-700 mb-1">Bucket Name *</label>
+                        <input type="text" name="bucket" value="{{ old('bucket', $savedOverflowMeta['bucket'] ?? '') }}" placeholder="orbitouch-ats-vault" required class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white">
+                    </div>
+                    <div class="col-span-2">
+                        <label class="block font-semibold text-slate-700 mb-1">S3 / R2 Endpoint URL</label>
+                        <input type="url" name="endpoint" value="{{ old('endpoint', $savedOverflowMeta['endpoint'] ?? '') }}" placeholder="https://<account_id>.r2.cloudflarestorage.com" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white">
+                    </div>
+                    <div>
+                        <label class="block font-semibold text-slate-700 mb-1">Region *</label>
+                        <input type="text" name="region" value="{{ old('region', $savedOverflowMeta['region'] ?? 'auto') }}" required class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white">
+                    </div>
+                    <div>
+                        <label class="block font-semibold text-slate-700 mb-1">Access Key ID *</label>
+                        <input type="text" name="key" required placeholder="Access Key" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white">
+                    </div>
+                    <div class="col-span-2">
+                        <label class="block font-semibold text-slate-700 mb-1">Secret Access Key *</label>
+                        <input type="password" name="secret" required placeholder="Encrypted with AES-256" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white">
+                    </div>
+                </div>
+                <div class="flex justify-end">
+                    <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-[#D3003B] text-white font-semibold">Save Storage #2</button>
+                </div>
+            </form>
+        </details>
     </div>
 </div>
 
 <!-- Category Breakdown Cards -->
 <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 mb-6 text-xs tabular-nums">
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-        <div class="text-[10px] text-slate-400 uppercase">Total CRM Used</div>
+    <div class="p-3.5 rounded-xl bg-white border border-slate-200">
+        <div class="text-[10px] text-slate-400 uppercase">Hostinger Used</div>
         <div class="text-sm font-bold mt-1">{{ $fmt($metrics['total_used_bytes']) }}</div>
     </div>
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+    <div class="p-3.5 rounded-xl bg-white border border-slate-200">
         <div class="text-[10px] text-slate-400 uppercase">Resume Vault</div>
         <div class="text-sm font-bold text-[#1E40AF] mt-1">{{ $fmt($metrics['resume_bytes']) }}</div>
     </div>
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+    <div class="p-3.5 rounded-xl bg-white border border-slate-200">
         <div class="text-[10px] text-slate-400 uppercase">JD Storage</div>
         <div class="text-sm font-bold mt-1">{{ $fmt($metrics['jd_bytes']) }}</div>
     </div>
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+    <div class="p-3.5 rounded-xl bg-white border border-slate-200">
         <div class="text-[10px] text-slate-400 uppercase">Offer Letters</div>
         <div class="text-sm font-bold mt-1">{{ $fmt($metrics['offer_bytes']) }}</div>
     </div>
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+    <div class="p-3.5 rounded-xl bg-white border border-slate-200">
         <div class="text-[10px] text-slate-400 uppercase">Other Docs</div>
         <div class="text-sm font-bold mt-1">{{ $fmt($metrics['other_bytes'] + $metrics['agreement_bytes'] + $metrics['joining_bytes']) }}</div>
     </div>
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+    <div class="p-3.5 rounded-xl bg-white border border-slate-200">
         <div class="text-[10px] text-slate-400 uppercase">Database Usage</div>
         <div class="text-sm font-bold mt-1">{{ $fmt($metrics['database_bytes']) }}</div>
     </div>
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-        <div class="text-[10px] text-slate-400 uppercase">Stored Files</div>
+    <div class="p-3.5 rounded-xl bg-white border border-slate-200">
+        <div class="text-[10px] text-slate-400 uppercase">Total Files</div>
         <div class="text-sm font-bold mt-1">{{ $metrics['total_files_count'] }}</div>
     </div>
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+    <div class="p-3.5 rounded-xl bg-white border border-slate-200">
         <div class="text-[10px] text-slate-400 uppercase">30-Day Growth</div>
         <div class="text-sm font-bold text-emerald-600 mt-1">+{{ $fmt($metrics['monthly_growth_bytes']) }}</div>
     </div>
 </div>
 
 <!-- Private Files Ledger -->
-<div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-    <div class="p-4 border-b border-slate-200 dark:border-slate-800">
-        <h3 class="text-sm font-bold text-slate-900 dark:text-white">Private File Storage Vault (SHA-256 Deduplicated)</h3>
+<div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
+    <div class="p-4 border-b border-slate-200">
+        <h3 class="text-sm font-bold text-slate-900">Private File Storage Vault (SHA-256 Deduplicated across Storage #1 & #2)</h3>
     </div>
-    <table class="w-full text-left text-xs">
-        <thead class="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase text-[10px]">
-            <tr>
-                <th class="px-4 py-3">Category</th>
-                <th class="px-4 py-3">Original Filename</th>
-                <th class="px-4 py-3">MIME & Size</th>
-                <th class="px-4 py-3">SHA-256 Checksum</th>
-                <th class="px-4 py-3">Uploaded By</th>
-                <th class="px-4 py-3 text-right">Download</th>
-            </tr>
-        </thead>
-        <tbody class="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
-            @forelse($recentFiles as $file)
+    <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+            <thead class="bg-slate-50 text-slate-500 uppercase text-[10px]">
                 <tr>
-                    <td class="px-4 py-3 uppercase font-bold text-[10px] text-[#D3003B]">{{ $file->category }}</td>
-                    <td class="px-4 py-3 font-semibold">{{ $file->original_name }}</td>
-                    <td class="px-4 py-3">{{ $file->mime_type }} • {{ $file->formattedSize() }}</td>
-                    <td class="px-4 py-3 font-mono text-[11px] text-slate-500">{{ substr($file->sha256_checksum, 0, 20) }}...</td>
-                    <td class="px-4 py-3">{{ $file->uploader?->name ?? 'System' }}</td>
-                    <td class="px-4 py-3 text-right">
-                        <a href="{{ route('documents.download', $file) }}" class="px-2.5 py-1 rounded bg-[#0B1528] text-white font-semibold text-[11px]">Download</a>
-                    </td>
+                    <th class="px-4 py-3">Category</th>
+                    <th class="px-4 py-3">Original Filename</th>
+                    <th class="px-4 py-3">Storage Tier</th>
+                    <th class="px-4 py-3">MIME & Size</th>
+                    <th class="px-4 py-3">SHA-256 Checksum</th>
+                    <th class="px-4 py-3">Uploaded By</th>
+                    <th class="px-4 py-3 text-right">Download</th>
                 </tr>
-            @empty
-                <tr><td colspan="6" class="px-4 py-8 text-center text-slate-400">No private documents uploaded yet.</td></tr>
-            @endforelse
-        </tbody>
-    </table>
-    <div class="p-4 border-t border-slate-100 dark:border-slate-800">{{ $recentFiles->links() }}</div>
+            </thead>
+            <tbody class="divide-y divide-slate-100 tabular-nums">
+                @forelse($recentFiles as $file)
+                    <tr class="hover:bg-slate-50">
+                        <td class="px-4 py-3 uppercase font-bold text-[10px] text-[#D3003B]">{{ $file->category }}</td>
+                        <td class="px-4 py-3 font-semibold">{{ $file->original_name }}</td>
+                        <td class="px-4 py-3 whitespace-nowrap">
+                            @if($file->disk === 'local')
+                                <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">Storage #1 · Hostinger</span>
+                            @else
+                                <span class="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-semibold">Storage #2 · Overflow</span>
+                            @endif
+                        </td>
+                        <td class="px-4 py-3 whitespace-nowrap">{{ $file->mime_type }} • {{ $file->formattedSize() }}</td>
+                        <td class="px-4 py-3 font-mono text-[11px] text-slate-500">{{ substr($file->sha256_checksum, 0, 20) }}...</td>
+                        <td class="px-4 py-3">{{ $file->uploader?->name ?? 'System' }}</td>
+                        <td class="px-4 py-3 text-right">
+                            <a href="{{ route('documents.download', $file) }}" class="px-2.5 py-1 rounded bg-[#0B1528] text-white font-semibold text-[11px]">Download</a>
+                        </td>
+                    </tr>
+                @empty
+                    <tr><td colspan="7" class="px-4 py-8 text-center text-slate-400">No private documents uploaded yet.</td></tr>
+                @endforelse
+            </tbody>
+        </table>
+    </div>
+    <div class="p-4 border-t border-slate-100">{{ $recentFiles->links() }}</div>
 </div>
 @endsection

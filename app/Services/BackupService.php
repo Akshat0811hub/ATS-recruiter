@@ -61,8 +61,11 @@ class BackupService
     public function isExternalDestinationConfigured(): bool
     {
         $externalDisk = config('ats.backup_external_disk') ?: SystemSetting::getValue('backup_external_disk');
+        if (! empty($externalDisk)) {
+            return true;
+        }
 
-        return ! empty($externalDisk);
+        return app(StorageManagementService::class)->isOverflowStorageConfigured();
     }
 
     /**
@@ -71,6 +74,8 @@ class BackupService
     public function createEncryptedBackup(string $type = 'full'): BackupLog
     {
         $backupCode = sprintf('BKP-%s-%s', now()->format('Ymd-His'), strtoupper(substr(md5(uniqid('', true)), 0, 4)));
+        $storageMgmt = app(StorageManagementService::class);
+        $overflowReady = $storageMgmt->isOverflowStorageConfigured();
         $externalConfigured = $this->isExternalDestinationConfigured();
         $destination = $externalConfigured ? 'external_vault' : 'local_vault';
 
@@ -79,21 +84,32 @@ class BackupService
             $tablesPayload[$table] = DB::table($table)->get()->map(fn ($r) => (array) $r)->all();
         }
 
-        // Include private storage file manifest & inline small critical documents if needed
+        // Include private storage file manifest & inline small critical local documents
         $documentsManifest = StorageRecord::withTrashed()->get()->map(function (StorageRecord $rec) {
-            $exists = Storage::disk($rec->disk)->exists($rec->file_path);
+            $diskName = $rec->disk ?: 'local';
+            $isLocal = $diskName === 'local';
+            $exists = false;
+            $contentB64 = null;
+
+            try {
+                $exists = $isLocal ? Storage::disk('local')->exists($rec->file_path) : true;
+                if ($isLocal && $exists && $rec->size_bytes <= 2097152) {
+                    $contentB64 = base64_encode((string) Storage::disk('local')->get($rec->file_path));
+                }
+            } catch (\Throwable) {
+                $exists = false;
+            }
 
             return [
                 'id' => $rec->id,
+                'disk' => $diskName,
                 'category' => $rec->category,
                 'file_path' => $rec->file_path,
                 'original_name' => $rec->original_name,
                 'sha256_checksum' => $rec->sha256_checksum,
                 'size_bytes' => $rec->size_bytes,
                 'exists' => $exists,
-                'content_b64' => ($exists && $rec->size_bytes <= 2097152)
-                    ? base64_encode((string) Storage::disk($rec->disk)->get($rec->file_path))
-                    : null,
+                'content_b64' => $contentB64,
             ];
         })->all();
 
@@ -118,6 +134,14 @@ class BackupService
 
         $archivePath = 'backups/'.now()->format('Y/m')."/{$backupCode}.ats.enc";
         Storage::disk('local')->put($archivePath, $encryptedPayload);
+
+        if ($overflowReady) {
+            try {
+                Storage::disk($storageMgmt->getOverflowDiskName())->put($archivePath, $encryptedPayload);
+            } catch (\Throwable) {
+                // Keep primary local encrypted backup intact even if cloud mirror is unreachable
+            }
+        }
 
         $sizeBytes = strlen($encryptedPayload);
 
@@ -193,8 +217,9 @@ class BackupService
 
                 foreach ($snapshot['documents_manifest'] ?? [] as $doc) {
                     if (! empty($doc['file_path']) && ! empty($doc['content_b64'])) {
-                        if (! Storage::disk('local')->exists($doc['file_path'])) {
-                            Storage::disk('local')->put($doc['file_path'], base64_decode($doc['content_b64']));
+                        $targetDisk = $doc['disk'] ?? 'local';
+                        if (! Storage::disk($targetDisk)->exists($doc['file_path'])) {
+                            Storage::disk($targetDisk)->put($doc['file_path'], base64_decode($doc['content_b64']));
                             $restoredFilesCount++;
                         }
                     }

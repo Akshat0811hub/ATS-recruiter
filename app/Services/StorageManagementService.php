@@ -9,6 +9,7 @@ use App\Models\SystemSetting;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -46,33 +47,92 @@ class StorageManagementService
         return $org?->storage_quota_bytes ?? (int) config('ats.max_storage_bytes', 19510000000);
     }
 
+    public function getOverflowDiskName(): string
+    {
+        return (string) config('ats.overflow_disk', 'overflow');
+    }
+
+    public function getOverflowSwitchPercent(): float
+    {
+        $saved = SystemSetting::getValue('overflow_switch_percent');
+        if ($saved !== null && $saved !== '' && is_numeric($saved)) {
+            return max(10.0, min(99.0, (float) $saved));
+        }
+
+        return max(10.0, min(99.0, (float) config('ats.overflow_switch_percent', 85)));
+    }
+
+    public function isOverflowStorageConfigured(): bool
+    {
+        $enabledSetting = SystemSetting::getValue('overflow_storage_enabled');
+        if ($enabledSetting !== null && filter_var($enabledSetting, FILTER_VALIDATE_BOOLEAN) === false) {
+            return false;
+        }
+
+        $diskName = $this->getOverflowDiskName();
+        $diskConfig = (array) config("filesystems.disks.{$diskName}", []);
+
+        if (($diskConfig['driver'] ?? '') === 'local' && filter_var($enabledSetting, FILTER_VALIDATE_BOOLEAN)) {
+            return true;
+        }
+
+        if (! empty($diskConfig['bucket']) && ! empty($diskConfig['key']) && ! empty($diskConfig['secret'])) {
+            return true;
+        }
+
+        try {
+            $encrypted = SystemSetting::getValue('overflow_s3_credentials');
+            if (! empty($encrypted)) {
+                $decoded = json_decode(Crypt::decryptString((string) $encrypted), true);
+
+                return is_array($decoded)
+                    && ! empty($decoded['bucket'])
+                    && ! empty($decoded['key'])
+                    && ! empty($decoded['secret']);
+            }
+        } catch (\Throwable) {
+            return false;
+        }
+
+        return false;
+    }
+
     public function getStorageMetrics(): array
     {
         $quotaBytes = $this->getQuotaBytes();
 
-        $byCategory = StorageRecord::query()
+        $byCategoryLocal = StorageRecord::query()
+            ->where('disk', 'local')
             ->select('category', DB::raw('SUM(size_bytes) as total_bytes'), DB::raw('COUNT(*) as file_count'))
             ->groupBy('category')
             ->get()
             ->keyBy('category');
 
-        $resumeBytes = (int) ($byCategory->get('resume')->total_bytes ?? 0);
-        $jdBytes = (int) ($byCategory->get('jd')->total_bytes ?? 0);
-        $offerBytes = (int) ($byCategory->get('offer_letter')->total_bytes ?? 0);
-        $agreementBytes = (int) ($byCategory->get('agreement')->total_bytes ?? 0);
-        $joiningBytes = (int) ($byCategory->get('joining_doc')->total_bytes ?? 0);
-        $backupBytes = (int) ($byCategory->get('backup')->total_bytes ?? 0);
-        $otherBytes = (int) ($byCategory->get('other')->total_bytes ?? 0);
+        $resumeBytes = (int) ($byCategoryLocal->get('resume')->total_bytes ?? 0);
+        $jdBytes = (int) ($byCategoryLocal->get('jd')->total_bytes ?? 0);
+        $offerBytes = (int) ($byCategoryLocal->get('offer_letter')->total_bytes ?? 0);
+        $agreementBytes = (int) ($byCategoryLocal->get('agreement')->total_bytes ?? 0);
+        $joiningBytes = (int) ($byCategoryLocal->get('joining_doc')->total_bytes ?? 0);
+        $backupBytes = (int) ($byCategoryLocal->get('backup')->total_bytes ?? 0);
+        $otherBytes = (int) ($byCategoryLocal->get('other')->total_bytes ?? 0);
 
-        $totalFileBytes = $resumeBytes + $jdBytes + $offerBytes + $agreementBytes + $joiningBytes + $backupBytes + $otherBytes;
-        $totalFileCount = (int) StorageRecord::count();
+        $localFileBytes = $resumeBytes + $jdBytes + $offerBytes + $agreementBytes + $joiningBytes + $backupBytes + $otherBytes;
+        $localFilesCount = (int) StorageRecord::where('disk', 'local')->count();
+
+        $overflowBytes = (int) StorageRecord::where('disk', '!=', 'local')->sum('size_bytes');
+        $overflowFilesCount = (int) StorageRecord::where('disk', '!=', 'local')->count();
+        $totalFileCount = $localFilesCount + $overflowFilesCount;
 
         $dbBytes = $this->estimateDatabaseBytes();
-        $totalUsedBytes = $totalFileBytes + $dbBytes;
+        $totalUsedBytes = $localFileBytes + $dbBytes;
         $remainingBytes = max(0, $quotaBytes - $totalUsedBytes);
         $utilisationPercent = $quotaBytes > 0 ? round(($totalUsedBytes / $quotaBytes) * 100, 2) : 0.0;
 
         $monthlyGrowthBytes = (int) StorageRecord::where('created_at', '>=', now()->subDays(30))->sum('size_bytes');
+
+        $overflowConfigured = $this->isOverflowStorageConfigured();
+        $overflowSwitchPercent = $this->getOverflowSwitchPercent();
+        $overflowActive = $overflowConfigured && $utilisationPercent >= $overflowSwitchPercent;
 
         $alertLevel = 'healthy';
         if ($utilisationPercent >= 95) {
@@ -86,7 +146,7 @@ class StorageManagementService
         return [
             'quota_bytes' => $quotaBytes,
             'total_used_bytes' => $totalUsedBytes,
-            'total_file_bytes' => $totalFileBytes,
+            'total_file_bytes' => $localFileBytes,
             'database_bytes' => $dbBytes,
             'resume_bytes' => $resumeBytes,
             'jd_bytes' => $jdBytes,
@@ -95,11 +155,30 @@ class StorageManagementService
             'joining_bytes' => $joiningBytes,
             'other_bytes' => $otherBytes + $backupBytes,
             'total_files_count' => $totalFileCount,
+            'local_files_count' => $localFilesCount,
+            'overflow_bytes' => $overflowBytes,
+            'overflow_files_count' => $overflowFilesCount,
+            'overflow_configured' => $overflowConfigured,
+            'overflow_switch_percent' => $overflowSwitchPercent,
+            'overflow_active' => $overflowActive,
             'remaining_bytes' => $remainingBytes,
             'utilisation_percent' => $utilisationPercent,
             'monthly_growth_bytes' => $monthlyGrowthBytes,
             'alert_level' => $alertLevel,
         ];
+    }
+
+    public function resolveTargetDisk(int $incomingBytes, ?array $metrics = null): string
+    {
+        $metrics ??= $this->getStorageMetrics();
+        $quotaBytes = max(1, (int) $metrics['quota_bytes']);
+        $projectedPercent = (($metrics['total_used_bytes'] + $incomingBytes) / $quotaBytes) * 100;
+
+        if ($this->isOverflowStorageConfigured() && $projectedPercent >= $metrics['overflow_switch_percent']) {
+            return $this->getOverflowDiskName();
+        }
+
+        return 'local';
     }
 
     public function storePrivateFile(
@@ -133,35 +212,42 @@ class StorageManagementService
 
         $sizeBytes = (int) $file->getSize();
         $metrics = $this->getStorageMetrics();
+        $disk = $this->resolveTargetDisk($sizeBytes, $metrics);
 
-        // Reserve 250 MB safety buffer on the hosting account
+        // Enforce 250 MB safety buffer on primary Hostinger disk only when not routing to Overflow Storage #2
         $safetyBuffer = 250 * 1024 * 1024;
-        if (($metrics['total_used_bytes'] + $sizeBytes) > max(1048576, $metrics['quota_bytes'] - $safetyBuffer) && $metrics['utilisation_percent'] >= 98) {
-            throw new RuntimeException('Storage capacity threshold reached. Upload blocked to protect hosting stability.');
+        if ($disk === 'local' && ($metrics['total_used_bytes'] + $sizeBytes) > max(1048576, $metrics['quota_bytes'] - $safetyBuffer) && $metrics['utilisation_percent'] >= 98) {
+            throw new RuntimeException('Primary Hostinger storage capacity reached. Connect Overflow Storage #2 in Administration → Storage to continue seamless uploads.');
         }
 
         $checksum = $realPath && file_exists($realPath)
             ? hash_file('sha256', $realPath)
-            : hash('sha256', $file->get());
+            : hash('sha256', (string) $file->get());
 
-        // Deduplicate physical binary storage if an identical verified file already exists in the same category
+        // Deduplicate physical binary storage per target disk if an identical verified file already exists
         $existingRecord = StorageRecord::where('sha256_checksum', $checksum)
             ->where('category', $category)
+            ->where('disk', $disk)
             ->where('is_quarantined', false)
             ->first();
 
-        $disk = 'local';
         if ($existingRecord && Storage::disk($disk)->exists($existingRecord->file_path)) {
             $storedPath = $existingRecord->file_path;
             $secureFilename = $existingRecord->secure_filename;
-            $recordedSize = 0; // Physical binary already stored; avoid double-storing identical resume bytes
+            $recordedSize = 0;
         } else {
             $secureFilename = sprintf('%s_%s.%s', now()->format('Ymd_His'), Str::random(24), $extension);
             $directory = 'vault/'.$category.'/'.now()->format('Y/m');
-            $storedPath = $file->storeAs($directory, $secureFilename, $disk);
-            if (! $storedPath) {
-                throw new RuntimeException('Unable to write file to private storage vault.');
+            $targetPath = "{$directory}/{$secureFilename}";
+            $binaryContents = $realPath && file_exists($realPath)
+                ? (string) file_get_contents($realPath)
+                : (string) $file->get();
+
+            $written = Storage::disk($disk)->put($targetPath, $binaryContents, ['ContentType' => $mime]);
+            if (! $written) {
+                throw new RuntimeException("Unable to write file to [{$disk}] private storage vault.");
             }
+            $storedPath = $targetPath;
             $recordedSize = $sizeBytes;
         }
 
@@ -210,10 +296,14 @@ class StorageManagementService
                 ->contains(fn (AtsNotification $n) => ($n->data['title'] ?? '') === $title);
 
             if (! $alreadyAlertedToday) {
+                $overflowNote = $metrics['overflow_active']
+                    ? ' Auto-Overflow to Storage #2 is active for new uploads.'
+                    : '';
+
                 AtsNotification::sendToUser(
                     $admin,
                     $title,
-                    "CRM storage utilisation is currently at {$percent}%. Review Storage Management for breakdown.",
+                    "Primary Hostinger storage is at {$percent}%.{$overflowNote}",
                     'storage_alert',
                     '/admin/storage'
                 );

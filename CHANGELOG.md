@@ -2,6 +2,12 @@
 
 All notable changes to **OrbiTouch ATS** (OrbiTouch HR & Recruitment Consultants / Orbitouch Outsourcing Private Limited) are documented in this file.
 
+## [1.2.0] - Tiered Auto-Overflow Cloud Storage & Super Admin Credentials Vault
+### Added & Improved
+- **Tiered Auto-Overflow Storage (`Storage #1 Hostinger 20 GB` → `Storage #2 Cloud S3/R2`):** Added zero-dependency AWS Signature V4 Flysystem adapter (`S3CompatibleFlysystemAdapter`) and upgraded `StorageManagementService` so uploads automatically fill Hostinger local storage up to the configurable threshold (default `85%`) and seamlessly switch to Storage #2 (Cloudflare R2 / AWS S3 / Backblaze B2 / DigitalOcean Spaces) without interrupting existing file downloads or daily encrypted backups.
+- **UI-Driven Encrypted Cloud Storage Setup:** Added live Storage #1 + Storage #2 quota cards and an AES-256 encrypted S3/R2 connection panel in `Administration → Storage` (`/admin/storage`), plus automatic cloud backup mirroring in `BackupService`.
+- **Super Admin Login Credentials Vault & Admin Recovery CLI:** Added AES-256 encrypted `CredentialVaultService` (`/admin/credentials`, `super_admin` only) recording admin-issued passwords for Recruiters/Managers/TLs/Client HR (auto-clearing when users set personal passwords) and `php artisan ats:reset-admin` CLI helper.
+
 ## [1.1.1] - Production Conflict Prevention, Config-Cache Safety & Workflow Guardrails
 ### Fixed & Hardened
 - **Production `config:cache` Compatibility:** Added `config/ats.php` and replaced all direct `env()` calls inside `app/` and `DatabaseSeeder` with `config('ats.*')` so production caching never resets 2FA enforcement, storage quotas, or external backup settings.

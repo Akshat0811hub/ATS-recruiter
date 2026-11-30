@@ -7,6 +7,8 @@ return [
     'storage_warn_70' => (int) env('ATS_STORAGE_WARN_70', 70),
     'storage_warn_85' => (int) env('ATS_STORAGE_WARN_85', 85),
     'storage_warn_95' => (int) env('ATS_STORAGE_WARN_95', 95),
+    'overflow_switch_percent' => (float) env('ATS_OVERFLOW_SWITCH_PERCENT', 85),
+    'overflow_disk' => env('ATS_OVERFLOW_DISK', 'overflow'),
     'max_upload_kb' => (int) env('ATS_MAX_UPLOAD_KB', 10240),
     'backup_enabled' => filter_var(env('ATS_BACKUP_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
     'backup_external_disk' => env('ATS_BACKUP_EXTERNAL_DISK'),

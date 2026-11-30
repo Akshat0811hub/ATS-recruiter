@@ -23,8 +23,10 @@ use App\Services\CredentialVaultService;
 use App\Services\StorageManagementService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class AdministrationController extends Controller
@@ -513,7 +515,64 @@ class AdministrationController extends Controller
         $metrics = $this->storageService->getStorageMetrics();
         $recentFiles = StorageRecord::with('uploader')->latest()->paginate(25);
 
-        return view('admin.storage', compact('metrics', 'recentFiles'));
+        $savedOverflowMeta = ['endpoint' => '', 'bucket' => '', 'region' => 'auto'];
+        try {
+            $enc = SystemSetting::getValue('overflow_s3_credentials');
+            if (! empty($enc)) {
+                $dec = json_decode(Crypt::decryptString((string) $enc), true);
+                if (is_array($dec)) {
+                    $savedOverflowMeta = [
+                        'endpoint' => (string) ($dec['endpoint'] ?? ''),
+                        'bucket' => (string) ($dec['bucket'] ?? ''),
+                        'region' => (string) ($dec['region'] ?? 'auto'),
+                    ];
+                }
+            }
+        } catch (\Throwable) {
+            // Ignore undecryptable legacy setting
+        }
+
+        return view('admin.storage', compact('metrics', 'recentFiles', 'savedOverflowMeta'));
+    }
+
+    public function updateOverflowStorage(Request $request)
+    {
+        $data = $request->validate([
+            'overflow_switch_percent' => ['required', 'numeric', 'min:10', 'max:99'],
+            'endpoint' => ['nullable', 'url', 'max:255'],
+            'bucket' => ['required', 'string', 'max:150'],
+            'region' => ['required', 'string', 'max:60'],
+            'key' => ['required', 'string', 'max:200'],
+            'secret' => ['required', 'string', 'max:255'],
+        ]);
+
+        $credentials = [
+            'endpoint' => $data['endpoint'] ?? '',
+            'bucket' => trim($data['bucket']),
+            'region' => trim($data['region']),
+            'key' => trim($data['key']),
+            'secret' => trim($data['secret']),
+            'use_path_style_endpoint' => true,
+        ];
+
+        SystemSetting::setValue('overflow_switch_percent', (string) $data['overflow_switch_percent'], 'storage', 'string', Auth::id());
+        SystemSetting::setValue('overflow_storage_enabled', '1', 'storage', 'boolean', Auth::id());
+        SystemSetting::setValue(
+            'overflow_s3_credentials',
+            Crypt::encryptString((string) json_encode($credentials)),
+            'storage',
+            'string',
+            Auth::id()
+        );
+        Storage::forgetDisk($this->storageService->getOverflowDiskName());
+
+        AuditService::log('storage.overflow_configured', 'SystemSetting', null, null, [
+            'bucket' => $credentials['bucket'],
+            'endpoint' => $credentials['endpoint'],
+            'switch_percent' => $data['overflow_switch_percent'],
+        ]);
+
+        return back()->with('success', "Storage #2 Auto-Overflow connected (Bucket: {$credentials['bucket']}, Auto-Switch at {$data['overflow_switch_percent']}%).");
     }
 
     public function backups()

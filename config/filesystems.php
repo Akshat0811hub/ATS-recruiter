@@ -48,15 +48,28 @@ return [
         ],
 
         's3' => [
-            'driver' => 's3',
+            'driver' => 's3_compatible',
             'key' => env('AWS_ACCESS_KEY_ID'),
             'secret' => env('AWS_SECRET_ACCESS_KEY'),
-            'region' => env('AWS_DEFAULT_REGION'),
+            'region' => env('AWS_DEFAULT_REGION', 'auto'),
             'bucket' => env('AWS_BUCKET'),
             'url' => env('AWS_URL'),
             'endpoint' => env('AWS_ENDPOINT'),
-            'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', false),
+            'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', true),
             'throw' => false,
+            'report' => false,
+        ],
+
+        'overflow' => [
+            'driver' => env('ATS_OVERFLOW_DRIVER', 's3_compatible'),
+            'root' => env('ATS_OVERFLOW_LOCAL_PATH', storage_path('app/overflow')),
+            'key' => env('ATS_OVERFLOW_KEY', env('AWS_ACCESS_KEY_ID')),
+            'secret' => env('ATS_OVERFLOW_SECRET', env('AWS_SECRET_ACCESS_KEY')),
+            'region' => env('ATS_OVERFLOW_REGION', env('AWS_DEFAULT_REGION', 'auto')),
+            'bucket' => env('ATS_OVERFLOW_BUCKET', env('AWS_BUCKET')),
+            'endpoint' => env('ATS_OVERFLOW_ENDPOINT', env('AWS_ENDPOINT')),
+            'use_path_style_endpoint' => env('ATS_OVERFLOW_PATH_STYLE', env('AWS_USE_PATH_STYLE_ENDPOINT', true)),
+            'throw' => true,
             'report' => false,
         ],
 
