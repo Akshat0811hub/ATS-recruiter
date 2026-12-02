@@ -610,6 +610,36 @@ class AdministrationController extends Controller
         return back()->with('success', "Storage #2 Auto-Overflow connected (Bucket: {$credentials['bucket']}, Auto-Switch at {$data['overflow_switch_percent']}%).");
     }
 
+    public function updateStorageLimits(Request $request)
+    {
+        $data = $request->validate([
+            'max_file_upload_mb' => ['required', 'numeric', 'min:0.5', 'max:50'],
+            'primary_quota_gb' => ['required', 'numeric', 'min:1', 'max:500'],
+            'overflow_quota_gb' => ['required', 'numeric', 'min:0', 'max:10000'],
+        ]);
+
+        $maxKb = (int) round(((float) $data['max_file_upload_mb']) * 1024);
+        $primaryBytes = (int) round(((float) $data['primary_quota_gb']) * 1073741824);
+        $overflowBytes = (int) round(((float) $data['overflow_quota_gb']) * 1073741824);
+
+        SystemSetting::setValue('max_file_upload_kb', (string) $maxKb, 'storage', 'integer', Auth::id());
+        SystemSetting::setValue('storage_quota_bytes', (string) $primaryBytes, 'storage', 'integer', Auth::id());
+        SystemSetting::setValue('overflow_quota_bytes', (string) $overflowBytes, 'storage', 'integer', Auth::id());
+
+        $org = Organisation::first();
+        if ($org) {
+            $org->update(['storage_quota_bytes' => $primaryBytes]);
+        }
+
+        AuditService::log('storage.limits_updated', 'SystemSetting', null, null, [
+            'max_file_upload_mb' => (float) $data['max_file_upload_mb'],
+            'primary_quota_gb' => (float) $data['primary_quota_gb'],
+            'overflow_quota_gb' => (float) $data['overflow_quota_gb'],
+        ]);
+
+        return back()->with('success', "Upload & Storage Guardrails saved: Max File Size = {$data['max_file_upload_mb']} MB, Storage #1 = {$data['primary_quota_gb']} GB.");
+    }
+
     public function backups()
     {
         $backups = BackupLog::with('triggerer')->latest()->paginate(20);

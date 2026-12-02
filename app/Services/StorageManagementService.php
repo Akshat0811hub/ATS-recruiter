@@ -47,6 +47,31 @@ class StorageManagementService
         return $org?->storage_quota_bytes ?? (int) config('ats.max_storage_bytes', 19510000000);
     }
 
+    public function getOverflowQuotaBytes(): int
+    {
+        $configured = SystemSetting::getValue('overflow_quota_bytes');
+        if ($configured !== null && $configured !== '' && is_numeric($configured)) {
+            return max(0, (int) $configured);
+        }
+
+        return max(0, (int) config('ats.overflow_quota_bytes', 10737418240));
+    }
+
+    public function getMaxFileUploadKb(): int
+    {
+        $configured = SystemSetting::getValue('max_file_upload_kb');
+        if ($configured !== null && $configured !== '' && is_numeric($configured) && (int) $configured > 0) {
+            return max(100, min(51200, (int) $configured));
+        }
+
+        return max(100, min(51200, (int) config('ats.max_upload_kb', 5120)));
+    }
+
+    public function getMaxFileUploadBytes(): int
+    {
+        return $this->getMaxFileUploadKb() * 1024;
+    }
+
     public function getOverflowDiskName(): string
     {
         return (string) config('ats.overflow_disk', 'overflow');
@@ -158,9 +183,12 @@ class StorageManagementService
             'local_files_count' => $localFilesCount,
             'overflow_bytes' => $overflowBytes,
             'overflow_files_count' => $overflowFilesCount,
+            'overflow_quota_bytes' => $this->getOverflowQuotaBytes(),
             'overflow_configured' => $overflowConfigured,
             'overflow_switch_percent' => $overflowSwitchPercent,
             'overflow_active' => $overflowActive,
+            'max_upload_kb' => $this->getMaxFileUploadKb(),
+            'max_upload_bytes' => $this->getMaxFileUploadBytes(),
             'remaining_bytes' => $remainingBytes,
             'utilisation_percent' => $utilisationPercent,
             'monthly_growth_bytes' => $monthlyGrowthBytes,
@@ -211,13 +239,34 @@ class StorageManagementService
         }
 
         $sizeBytes = (int) $file->getSize();
+        $maxFileBytes = $this->getMaxFileUploadBytes();
+        if ($sizeBytes > $maxFileBytes) {
+            $maxLabel = $maxFileBytes >= 1048576
+                ? round($maxFileBytes / 1048576, 2).' MB'
+                : round($maxFileBytes / 1024, 1).' KB';
+            $actualLabel = $sizeBytes >= 1048576
+                ? round($sizeBytes / 1048576, 2).' MB'
+                : round($sizeBytes / 1024, 1).' KB';
+
+            throw new RuntimeException("Upload blocked: File size ({$actualLabel}) exceeds the maximum allowed file limit of {$maxLabel}.");
+        }
+
         $metrics = $this->getStorageMetrics();
         $disk = $this->resolveTargetDisk($sizeBytes, $metrics);
 
-        // Enforce 250 MB safety buffer on primary Hostinger disk only when not routing to Overflow Storage #2
-        $safetyBuffer = 250 * 1024 * 1024;
-        if ($disk === 'local' && ($metrics['total_used_bytes'] + $sizeBytes) > max(1048576, $metrics['quota_bytes'] - $safetyBuffer) && $metrics['utilisation_percent'] >= 98) {
-            throw new RuntimeException('Primary Hostinger storage capacity reached. Connect Overflow Storage #2 in Administration → Storage to continue seamless uploads.');
+        if ($disk === 'local' && ($metrics['total_used_bytes'] + $sizeBytes) > $metrics['quota_bytes']) {
+            if ($this->isOverflowStorageConfigured()) {
+                $disk = $this->getOverflowDiskName();
+            } else {
+                throw new RuntimeException('Upload blocked: Primary Hostinger storage limit reached. Connect Overflow Storage #2 in Administration → Storage to continue uploading.');
+            }
+        }
+
+        if ($disk !== 'local') {
+            $overflowCap = (int) ($metrics['overflow_quota_bytes'] ?? 0);
+            if ($overflowCap > 0 && ($metrics['overflow_bytes'] + $sizeBytes) > $overflowCap) {
+                throw new RuntimeException('Upload blocked: Secondary Cloud Storage #2 quota limit reached. Increase the Storage #2 limit in Administration → Storage.');
+            }
         }
 
         $checksum = $realPath && file_exists($realPath)

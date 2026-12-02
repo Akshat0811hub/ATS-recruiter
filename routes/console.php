@@ -14,6 +14,17 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schedule;
 
+Artisan::command('ats:ensure-foundation', function () {
+    if (Role::count() > 0 && User::withTrashed()->count() > 0) {
+        $this->info('Existing workspace data detected — skipping initial foundation seed (zero records touched).');
+
+        return;
+    }
+
+    (new DatabaseSeeder)->seedCoreFoundation();
+    $this->info('Initial core foundation bootstrapped.');
+})->purpose('Bootstrap core roles, permissions, and initial admin ONLY once when database is completely empty');
+
 Artisan::command('ats:reset-admin {email=admin@orbitouch-hr.com} {password=OrbiTouch@2026!}', function () {
     $org = (new DatabaseSeeder)->seedCoreFoundation();
     $role = Role::where('slug', 'super_admin')->firstOrFail();

@@ -40,16 +40,15 @@ if [ -n "${DATABASE_URL:-}" ] || [ -n "${POSTGRES_URL:-}" ]; then
     export DB_CONNECTION="${DB_CONNECTION:-pgsql}"
     export DB_URL="${DB_URL:-${DATABASE_URL:-$POSTGRES_URL}}"
     php /var/www/html/artisan migrate --force --no-interaction
-    php /var/www/html/artisan db:seed --class=Database\\Seeders\\DatabaseSeeder --force --no-interaction || true
+    php /var/www/html/artisan ats:ensure-foundation --no-interaction || true
 elif [ -n "${DB_HOST:-}" ] && [ "${DB_CONNECTION:-}" = "mysql" ]; then
     php /var/www/html/artisan migrate --force --no-interaction
-    php /var/www/html/artisan db:seed --class=Database\\Seeders\\DatabaseSeeder --force --no-interaction || true
+    php /var/www/html/artisan ats:ensure-foundation --no-interaction || true
 else
     export DB_CONNECTION="sqlite"
     export DB_DATABASE="/tmp/db/database.sqlite"
     if [ ! -f /tmp/db/database.sqlite ]; then
         cp /opt/ats-seed/database.sqlite /tmp/db/database.sqlite
-        php /var/www/html/artisan ats:reset-admin "${SUPER_ADMIN_EMAIL:-admin@orbitouch-hr.com}" "${SUPER_ADMIN_PASSWORD:-Raamjii@001}" >/dev/null 2>&1 || true
     fi
 fi
 

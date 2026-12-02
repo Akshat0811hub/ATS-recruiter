@@ -594,12 +594,14 @@ class CandidateController extends Controller
 
     public function import(Request $request)
     {
+        $maxKb = $this->storageService->getMaxFileUploadKb();
+        $maxMb = round($maxKb / 1024, 1);
         $request->validate([
-            'import_file' => ['required', 'file', 'extensions:csv,txt', 'max:5120'],
+            'import_file' => ['required', 'file', 'extensions:csv,txt', "max:{$maxKb}"],
         ], [
             'import_file.required' => 'Select a CSV file before starting the import.',
             'import_file.extensions' => 'Upload a valid .csv or .txt file.',
-            'import_file.max' => 'The CSV file must be 5 MB or smaller.',
+            'import_file.max' => "The CSV file must be {$maxMb} MB or smaller.",
         ]);
 
         $file = $request->file('import_file');

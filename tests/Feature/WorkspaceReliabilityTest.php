@@ -10,6 +10,7 @@ use App\Models\ClientSubmission;
 use App\Models\JobAssignment;
 use App\Models\JobRequirement;
 use App\Models\JoiningRecord;
+use App\Models\Organisation;
 use App\Models\Placement;
 use App\Models\ReplacementRecord;
 use App\Models\ResumeVersion;
@@ -884,5 +885,84 @@ class WorkspaceReliabilityTest extends TestCase
 
         $this->actingAs($this->superAdmin)->delete("/admin/users/{$this->recruiter2->id}")->assertSessionHasNoErrors();
         $this->assertSoftDeleted('users', ['id' => $this->recruiter2->id]);
+    }
+
+    public function test_strict_file_upload_size_quota_guardrails_and_zero_overwrite_permanence_on_rerun(): void
+    {
+        Storage::fake('local');
+        Storage::fake('overflow');
+
+        // 1. Admin configures Max File Size = 0.5 MB (512 KB), Storage #1 = 2 GB, Storage #2 = 1 GB
+        $this->actingAs($this->superAdmin)->post('/admin/storage/limits', [
+            'max_file_upload_mb' => 0.5,
+            'primary_quota_gb' => 2,
+            'overflow_quota_gb' => 1,
+        ])->assertSessionHasNoErrors();
+
+        $storageSvc = app(StorageManagementService::class);
+        $this->assertSame(512, $storageSvc->getMaxFileUploadKb());
+
+        // Oversized file (600 KB > 512 KB) is strictly blocked before writing to disk
+        $oversizedPdf = UploadedFile::fake()->createWithContent('huge_resume.pdf', str_repeat('X', 600 * 1024));
+        try {
+            $storageSvc->storePrivateFile($oversizedPdf, 'resume');
+            $this->fail('Expected RuntimeException for oversized file was not thrown.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('exceeds the maximum allowed file limit', $e->getMessage());
+        }
+
+        // Valid 100 KB file succeeds
+        $validPdf = UploadedFile::fake()->createWithContent('clean_resume.pdf', str_repeat('Y', 100 * 1024));
+        $rec = $storageSvc->storePrivateFile($validPdf, 'resume');
+        $this->assertNotNull($rec->id);
+
+        // Hard Storage #1 + Storage #2 total cap blocks upload when both tiers are full
+        config(['ats.overflow_disk' => 'overflow', 'filesystems.disks.overflow.driver' => 'local']);
+        SystemSetting::setValue('overflow_storage_enabled', '1', 'storage', 'boolean');
+        SystemSetting::setValue('storage_quota_bytes', '100', 'storage', 'integer');
+        SystemSetting::setValue('overflow_quota_bytes', '50', 'storage', 'integer');
+
+        $capBlockedPdf = UploadedFile::fake()->createWithContent('cap_blocked.pdf', str_repeat('Z', 200));
+        try {
+            $storageSvc->storePrivateFile($capBlockedPdf, 'resume');
+            $this->fail('Expected RuntimeException when total Storage #1 + #2 cap is reached.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Upload blocked:', $e->getMessage());
+        }
+
+        // 2. Zero-overwrite & zero-demo-data permanence across reruns/redeploys
+        $org = Organisation::firstOrFail();
+        $org->update(['name' => 'OrbiTouch Custom 2036 Brand']);
+        $this->superAdmin->update([
+            'name' => 'Jinendra Jain',
+            'email' => 'jinendra@orbitouch.in',
+            'password' => Hash::make('TenYearPermanent@2036!'),
+        ]);
+
+        $recruiterRole = Role::where('slug', 'recruiter')->firstOrFail();
+        $customPermId = $recruiterRole->permissions()->firstOrFail()->id;
+        $recruiterRole->permissions()->sync([$customPermId]);
+
+        $usersBefore = User::withTrashed()->count();
+        $clientsBefore = Client::withTrashed()->count();
+        $candidatesBefore = Candidate::withTrashed()->count();
+
+        // Simulate production redeploy / rerun (`ats:ensure-foundation` + `seedCoreFoundation`)
+        $prevEnv = $this->app['env'];
+        $this->app['env'] = 'production';
+        try {
+            $this->artisan('ats:ensure-foundation')->assertExitCode(0);
+            (new DatabaseSeeder)->run();
+        } finally {
+            $this->app['env'] = $prevEnv;
+        }
+
+        $this->assertSame('OrbiTouch Custom 2036 Brand', $org->fresh()->name);
+        $this->assertSame('jinendra@orbitouch.in', $this->superAdmin->fresh()->email);
+        $this->assertTrue(Hash::check('TenYearPermanent@2036!', $this->superAdmin->fresh()->password));
+        $this->assertEquals([$customPermId], $recruiterRole->fresh()->permissions()->pluck('permissions.id')->all());
+        $this->assertSame($usersBefore, User::withTrashed()->count());
+        $this->assertSame($clientsBefore, Client::withTrashed()->count());
+        $this->assertSame($candidatesBefore, Candidate::withTrashed()->count());
     }
 }

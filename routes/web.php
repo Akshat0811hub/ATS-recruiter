@@ -184,6 +184,7 @@ Route::middleware(['auth'])->group(function () {
 
             Route::get('/audit-logs', [AdministrationController::class, 'auditLogs'])->name('audit-logs');
             Route::get('/storage', [AdministrationController::class, 'storage'])->name('storage');
+            Route::post('/storage/limits', [AdministrationController::class, 'updateStorageLimits'])->name('storage.limits');
             Route::post('/storage/overflow', [AdministrationController::class, 'updateOverflowStorage'])->name('storage.overflow');
 
             Route::get('/backups', [AdministrationController::class, 'backups'])->name('backups');

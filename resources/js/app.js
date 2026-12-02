@@ -160,6 +160,48 @@ document.querySelectorAll('label:not([for])').forEach((label, index) => {
     }
 });
 
+// Global strict file-size & format filter across all file inputs before upload starts.
+document.addEventListener('change', (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || input.type !== 'file' || !input.files?.length) return;
+
+    const maxBytes = Number(document.body?.dataset?.maxUploadBytes || 5242880);
+    const maxMb = document.body?.dataset?.maxUploadMb || (maxBytes / 1048576).toFixed(1);
+    const allowedExt = (document.body?.dataset?.allowedExtensions || 'pdf,doc,docx,rtf,txt,png,jpg,jpeg,csv,xlsx')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+
+    let alertEl = input.parentElement?.querySelector('[data-file-guard-alert]');
+    const showGuardError = (msg) => {
+        if (!alertEl && input.parentElement) {
+            alertEl = document.createElement('p');
+            alertEl.setAttribute('data-file-guard-alert', '1');
+            alertEl.setAttribute('role', 'alert');
+            alertEl.className = 'mt-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700';
+            input.insertAdjacentElement('afterend', alertEl);
+        }
+        if (alertEl) alertEl.textContent = msg;
+    };
+
+    if (alertEl) alertEl.remove();
+
+    for (const file of input.files) {
+        const ext = (file.name.split('.').pop() || '').toLowerCase();
+        if (allowedExt.length && !allowedExt.includes(ext)) {
+            input.value = '';
+            showGuardError(`Blocked: ".${ext}" files are not allowed. Allowed: ${allowedExt.join(', ').toUpperCase()}.`);
+            return;
+        }
+        if (file.size > maxBytes) {
+            const actualMb = (file.size / 1048576).toFixed(2);
+            input.value = '';
+            showGuardError(`Blocked: "${file.name}" (${actualMb} MB) exceeds the ${maxMb} MB maximum file size limit.`);
+            return;
+        }
+    }
+});
+
 // Keep keyboard focus within an open dialog.
 document.addEventListener('keydown', (event) => {
     if (event.key !== 'Tab') return;

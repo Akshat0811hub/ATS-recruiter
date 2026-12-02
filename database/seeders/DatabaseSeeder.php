@@ -37,28 +37,26 @@ class DatabaseSeeder extends Seeder
     {
         $org = $this->seedCoreFoundation();
 
-        if (! app()->environment('production')) {
+        if (app()->environment('testing') && Client::withTrashed()->count() === 0) {
             $this->seedOperationalShowcaseData($org);
         }
     }
 
     public function seedCoreFoundation(): Organisation
     {
-        $org = Organisation::firstOrCreate(
-            ['legal_name' => 'Orbitouch Outsourcing Private Limited'],
-            [
-                'name' => 'OrbiTouch HR & Recruitment Consultants',
-                'website' => 'https://www.orbitouch-hr.com/',
-                'crm_url' => 'https://crm.orbitouch-hr.com/',
-                'default_timezone' => 'Asia/Kolkata',
-                'default_currency' => 'INR',
-                'working_days' => ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
-                'work_start_time' => '10:00',
-                'work_end_time' => '18:30',
-                'default_replacement_days' => 90,
-                'storage_quota_bytes' => 19510000000,
-            ]
-        );
+        $org = Organisation::query()->first() ?: Organisation::create([
+            'legal_name' => 'Orbitouch Outsourcing Private Limited',
+            'name' => 'OrbiTouch HR & Recruitment Consultants',
+            'website' => 'https://www.orbitouch-hr.com/',
+            'crm_url' => 'https://crm.orbitverify.in/',
+            'default_timezone' => 'Asia/Kolkata',
+            'default_currency' => 'INR',
+            'working_days' => ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+            'work_start_time' => '10:00',
+            'work_end_time' => '18:30',
+            'default_replacement_days' => 90,
+            'storage_quota_bytes' => 19510000000,
+        ]);
 
         // Roles
         $rolesData = [
@@ -137,7 +135,11 @@ class DatabaseSeeder extends Seeder
         }
 
         foreach ($rolePermissionsMap as $rSlug => $permIds) {
-            $roles[$rSlug]->permissions()->sync($permIds);
+            if ($rSlug === 'super_admin') {
+                $roles[$rSlug]->permissions()->syncWithoutDetaching($permIds);
+            } elseif ($roles[$rSlug]->wasRecentlyCreated || $roles[$rSlug]->permissions()->count() === 0) {
+                $roles[$rSlug]->permissions()->sync($permIds);
+            }
         }
 
         // System Settings
@@ -265,27 +267,29 @@ class DatabaseSeeder extends Seeder
             ['field_label' => 'Shift Timing', 'field_type' => 'select', 'options' => ['Day Shift (IST)', 'UK Shift', 'US Overlapping Shift', 'Flexible'], 'is_required' => false, 'sort_order' => 1]
         );
 
-        // Super Admin user (always ensured)
-        $adminEmail = strtolower(trim((string) (config('ats.initial_admin_email') ?: 'admin@orbitouch-hr.com')));
-        $adminPassword = (string) (config('ats.initial_admin_password') ?: 'OrbiTouch@2026!');
+        // Initial Super Admin user — created ONLY once when database has zero user accounts (or in automated testing)
+        if (User::withTrashed()->count() === 0 || app()->environment('testing')) {
+            $adminEmail = strtolower(trim((string) (config('ats.initial_admin_email') ?: 'admin@orbitouch-hr.com')));
+            $adminPassword = (string) (config('ats.initial_admin_password') ?: 'OrbiTouch@2026!');
 
-        $adminUser = User::firstOrCreate(
-            ['email' => $adminEmail],
-            [
-                'employee_code' => 'ORB-ADM-001',
-                'organisation_id' => $org->id,
-                'role_id' => $roles['super_admin']->id,
-                'name' => 'Vikramaditya Singh (Super Admin)',
-                'phone' => '+91 9820011001',
-                'designation' => 'Managing Director & Super Admin',
-                'email_verified_at' => now(),
-                'password' => Hash::make($adminPassword),
-                'is_active' => true,
-            ]
-        );
+            $adminUser = User::firstOrCreate(
+                ['email' => $adminEmail],
+                [
+                    'employee_code' => 'ORB-ADM-001',
+                    'organisation_id' => $org->id,
+                    'role_id' => $roles['super_admin']->id,
+                    'name' => 'OrbiTouch Admin',
+                    'phone' => '+91 9820011001',
+                    'designation' => 'Managing Director & Super Admin',
+                    'email_verified_at' => now(),
+                    'password' => Hash::make($adminPassword),
+                    'is_active' => true,
+                ]
+            );
 
-        if ($adminUser->wasRecentlyCreated) {
-            app(CredentialVaultService::class)->recordIssuedPassword($adminUser, $adminPassword, 'Initial System Seed');
+            if ($adminUser->wasRecentlyCreated) {
+                app(CredentialVaultService::class)->recordIssuedPassword($adminUser, $adminPassword, 'Initial System Seed');
+            }
         }
 
         return $org;

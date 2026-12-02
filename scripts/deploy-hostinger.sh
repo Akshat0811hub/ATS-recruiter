@@ -49,10 +49,10 @@ if ! grep -q "^APP_KEY=base64:" .env; then
     "${PHP_BIN}" artisan key:generate --force
 fi
 
-# 5. Run non-destructive incremental database migrations (NEVER migrate:fresh)
-echo "=== [6/8] Applying incremental database migrations & core foundation seed ==="
+# 5. Run non-destructive incremental database migrations (NEVER migrate:fresh, NEVER overwrite existing data)
+echo "=== [6/8] Applying incremental database migrations ==="
 "${PHP_BIN}" artisan migrate --force
-"${PHP_BIN}" artisan db:seed --class="Database\\Seeders\\DatabaseSeeder" --force
+"${PHP_BIN}" artisan ats:ensure-foundation --no-interaction
 
 # 6. Optimize Laravel configuration, routes, and Blade views for 1-CPU / 2GB RAM shared hosting
 echo "=== [7/8] Caching configuration, routes, and views ==="

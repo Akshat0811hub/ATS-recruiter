@@ -8,6 +8,7 @@ All notable changes to **OrbiTouch ATS** (OrbiTouch HR & Recruitment Consultants
 - **Manage Team Employee CRUD (`/admin/users`):** Enabled editing employee email addresses, phone numbers, roles (`Recruiter`, `Team Leader`, `Manager`, `Super Admin`, `Client HR`), and passwords with inline Vault reveal toggle plus safe employee deletion (`DELETE /admin/users/{user}`).
 - **Manage Job Openings Cards & Team Assignment (`/jobs`):** Added 4-column job opening cards with 5-filter bar, Active/Archive vault toggle, 3-dots menu (`Edit`, `Clone`, `Archive`, `Delete`), and one-click `Assign Team` modal supporting `Select All Recruiters`, `Only Selected Recruiters`, and `Clear All`.
 - **9-Step Guided Add/Edit New Job Wizard (`/jobs/create`, `/jobs/{job}/edit`):** Added vertical 9-step workflow (`1. Select/Create Client` → `2. Create Job` with CTC in Lakhs → `3. Additional Info` → `4. Screening Questions` → `5. Interview Rounds` → `6. Assign Team` → `7. HR POC Details` → `8. Set Commercial` → `9. Publish Job`).
+- **Strict File-Size & Quota Guardrails + Zero-Overwrite Data Permanence:** Added instant client-side + backend file-size blocker (`Max 5 MB` default, configurable in `Administration → Storage`), Storage #1 + Storage #2 hard quota caps, and `ats:ensure-foundation` / `DatabaseSeeder` safeguards guaranteeing zero overwrites and zero demo-data injection across refreshes, restarts, or future deployments.
 
 ## [1.2.0] - Tiered Auto-Overflow Cloud Storage & Super Admin Credentials Vault
 ### Added & Improved

@@ -8,6 +8,40 @@
     $fmt = fn(int $b) => $b >= 1073741824 ? number_format($b / 1073741824, 2).' GB' : ($b >= 1048576 ? number_format($b / 1048576, 2).' MB' : number_format($b / 1024, 1).' KB');
 @endphp
 
+<!-- Strict File Upload Filter & Quota Guardrails Panel -->
+<div class="mb-6 rounded-xl border border-violet-200 bg-gradient-to-r from-violet-50/70 via-white to-emerald-50/50 p-5 text-xs shadow-2xs">
+    <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+        <div>
+            <h2 class="text-sm font-bold text-slate-900">Strict File Size & Total Storage Guardrails</h2>
+            <p class="text-slate-500 mt-0.5">
+                Any file larger than <strong>{{ round($metrics['max_upload_kb'] / 1024, 1) }} MB</strong> (or outside allowed formats: PDF, DOC, DOCX, RTF, TXT, PNG, JPG, CSV, XLSX) is automatically blocked before upload.
+            </p>
+        </div>
+        <span class="rounded-full bg-emerald-100 px-3 py-1 text-[11px] font-bold text-emerald-800">
+            Active Filter: Max {{ round($metrics['max_upload_kb'] / 1024, 1) }} MB / File
+        </span>
+    </div>
+
+    <form method="POST" action="{{ route('admin.storage.limits') }}" class="grid grid-cols-1 gap-3 sm:grid-cols-4 items-end">
+        @csrf
+        <div>
+            <label class="block font-semibold text-slate-700 mb-1">Max Single File Size (MB) *</label>
+            <input type="number" step="0.5" min="0.5" max="50" name="max_file_upload_mb" value="{{ round($metrics['max_upload_kb'] / 1024, 1) }}" required class="field text-xs">
+        </div>
+        <div>
+            <label class="block font-semibold text-slate-700 mb-1">Storage #1 Hostinger Cap (GB) *</label>
+            <input type="number" step="0.5" min="1" max="500" name="primary_quota_gb" value="{{ round($metrics['quota_bytes'] / 1073741824, 2) }}" required class="field text-xs">
+        </div>
+        <div>
+            <label class="block font-semibold text-slate-700 mb-1">Storage #2 Cloud Cap (GB · 0 = Unlimited) *</label>
+            <input type="number" step="0.5" min="0" max="10000" name="overflow_quota_gb" value="{{ round(($metrics['overflow_quota_bytes'] ?? 0) / 1073741824, 2) }}" required class="field text-xs">
+        </div>
+        <div>
+            <button type="submit" class="btn-primary w-full text-xs">Save Upload & Storage Limits</button>
+        </div>
+    </form>
+</div>
+
 <!-- Storage #1 & Storage #2 Tiered Overview -->
 <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 mb-6 text-xs">
     <!-- Storage #1: Hostinger Primary Disk -->

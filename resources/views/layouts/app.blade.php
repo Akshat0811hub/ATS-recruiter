@@ -8,7 +8,17 @@
     <title>@yield('title', 'Home') — OrbiTouch ATS</title>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
-<body class="bg-[#F4F6FB] font-sans text-slate-800 antialiased selection:bg-violet-100 selection:text-violet-900" x-data="orbitShell" :class="{ 'overflow-hidden': mobileMenuOpen || commandPaletteOpen || previewDrawerOpen }">
+@php
+    $maxUploadKbGlobal = app(\App\Services\StorageManagementService::class)->getMaxFileUploadKb();
+    $maxUploadBytesGlobal = $maxUploadKbGlobal * 1024;
+    $maxUploadMbGlobal = round($maxUploadKbGlobal / 1024, 1);
+@endphp
+<body class="bg-[#F4F6FB] font-sans text-slate-800 antialiased selection:bg-violet-100 selection:text-violet-900"
+      data-max-upload-bytes="{{ $maxUploadBytesGlobal }}"
+      data-max-upload-mb="{{ $maxUploadMbGlobal }}"
+      data-allowed-extensions="pdf,doc,docx,rtf,txt,png,jpg,jpeg,csv,xlsx"
+      x-data="orbitShell"
+      :class="{ 'overflow-hidden': mobileMenuOpen || commandPaletteOpen || previewDrawerOpen }">
 <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-white focus:p-3 focus:shadow-lg">Skip to content</a>
 @php
     $currentUser = auth()->user();
