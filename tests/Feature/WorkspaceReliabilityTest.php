@@ -1117,4 +1117,71 @@ class WorkspaceReliabilityTest extends TestCase
         $this->actingAs($this->superAdmin)->get('/admin/credentials/download/txt')->assertOk();
         $this->actingAs($this->recruiter1)->get('/admin/credentials/download/csv')->assertForbidden();
     }
+
+    public function test_role_scoped_view_as_tl_recruiter_assignment_and_clean_employee_portals(): void
+    {
+        $tlRole = Role::where('slug', 'team_leader')->firstOrFail();
+        $teamLeader = User::create([
+            'employee_code' => 'ORB-TL-901',
+            'organisation_id' => $this->superAdmin->organisation_id,
+            'role_id' => $tlRole->id,
+            'name' => 'Jyoti TL Test',
+            'email' => 'jyoti.tl.test@orbitouch-hr.com',
+            'password' => Hash::make('Jyoti@1234'),
+            'is_active' => true,
+        ]);
+
+        // 1. Admin assigns ONLY recruiter1 under teamLeader
+        $this->actingAs($this->superAdmin)
+            ->post("/admin/users/{$teamLeader->id}/assign-recruiters", [
+                'recruiter_ids' => [$this->recruiter1->id],
+            ])
+            ->assertRedirect();
+
+        $this->assertSame($teamLeader->id, $this->recruiter1->fresh()->reporting_manager_id);
+        $this->assertNull($this->recruiter2->fresh()->reporting_manager_id);
+
+        // 2. Recruiter dashboard must hide View As, Manage Team, Knowledge Center, Recruiter Report & Admin Settings
+        $recDash = $this->actingAs($this->recruiter1)->get('/dashboard');
+        $recDash->assertOk();
+        $recDash->assertDontSee('View As');
+        $recDash->assertDontSee('Manage Team');
+        $recDash->assertDontSee('Knowledge Center');
+        $recDash->assertDontSee('Recruiter Report');
+        $recDash->assertDontSee('Settings &amp; Access Control', false);
+
+        // Recruiter attempting POST /view-as is strictly forbidden
+        $this->actingAs($this->recruiter1)
+            ->post('/view-as', ['user_id' => $this->recruiter2->id])
+            ->assertForbidden();
+
+        // 3. Team Leader sees View As Recruiter ONLY for assigned recruiter1, NOT Manage Team or Knowledge Center
+        $tlDash = $this->actingAs($teamLeader)->get('/dashboard');
+        $tlDash->assertOk();
+        $tlDash->assertSee('View As Recruiter');
+        $tlDash->assertSee($this->recruiter1->name);
+        $tlDash->assertDontSee('Manage Team');
+        $tlDash->assertDontSee('Knowledge Center');
+
+        // TL CAN switch View As assigned recruiter1
+        $this->actingAs($teamLeader)
+            ->post('/view-as', ['user_id' => $this->recruiter1->id])
+            ->assertRedirect('/dashboard');
+        $this->assertSame($this->recruiter1->id, session('view_as_user_id'));
+
+        // TL CANNOT switch View As unassigned recruiter2 or Super Admin
+        $this->actingAs($teamLeader)
+            ->post('/view-as', ['user_id' => $this->recruiter2->id])
+            ->assertForbidden();
+        $this->actingAs($teamLeader)
+            ->post('/view-as', ['user_id' => $this->superAdmin->id])
+            ->assertForbidden();
+
+        // 4. Super Admin sees full Admin portal (Manage Team, Knowledge Center, View As)
+        $adminDash = $this->actingAs($this->superAdmin)->get('/dashboard');
+        $adminDash->assertOk();
+        $adminDash->assertSee('Manage Team');
+        $adminDash->assertSee('Knowledge Center');
+        $adminDash->assertSee('View As');
+    }
 }

@@ -4,7 +4,8 @@
 
 @section('content')
 @php
-    $user = auth()->user();
+    $authUser = auth()->user();
+    $user = $effectiveUser ?? $authUser;
     $periodLabels = [
         'this_month' => 'This month',
         'today' => 'Today',
@@ -15,9 +16,6 @@
     ];
     $currentPeriodLabel = $periodLabels[$effectivePeriod] ?? 'This month';
     $maxTimelineCount = max(1, (int) ($cvsSentTimeline->max('count') ?? 1));
-    $manageTeamUrl = $user->isSuperAdmin()
-        ? route('admin.users')
-        : ($user->hasPermission('teams.manage') ? route('admin.teams') : route('my-work'));
 @endphp
 
 <div x-data="{
@@ -34,7 +32,7 @@
                 <span>Welcome to your upgraded <strong>OrbiTouch Workspace</strong> — built with your team’s familiar quick-actions, cards, and guided job workflow.</span>
             </div>
             <div class="flex items-center gap-2">
-                @if($user->hasRole(['super_admin', 'manager', 'team_leader']))
+                @if($user->isSuperAdmin() || $user->hasPermission('jobs.create'))
                     <a href="{{ route('jobs.create') }}" class="rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-violet-700">
                         + Add New Job
                     </a>
@@ -71,20 +69,22 @@
         @endforeach
     </div>
 
-    <!-- 8 Quick-Navigation Action Tiles (2 Rows — Exact IntelloHire Layout) -->
+    <!-- Role-Scoped Quick-Navigation Action Tiles (Admin sees all 8; TL sees TL tiles; Recruiter sees ONLY working tiles) -->
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <a href="{{ $manageTeamUrl }}" class="action-tile group">
-            <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-violet-100 text-violet-700 transition group-hover:bg-violet-600 group-hover:text-white">
-                <x-icon name="users" class="size-4" />
-            </span>
-            <span class="truncate">{{ $user->isSuperAdmin() ? 'Manage Team' : ($user->hasPermission('teams.manage') ? 'Manage Team' : 'My Workspace') }}</span>
-        </a>
+        @if($user->isSuperAdmin())
+            <a href="{{ route('admin.users') }}" class="action-tile group">
+                <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-violet-100 text-violet-700 transition group-hover:bg-violet-600 group-hover:text-white">
+                    <x-icon name="users" class="size-4" />
+                </span>
+                <span class="truncate">Manage Team</span>
+            </a>
+        @endif
 
         <a href="{{ route('jobs.index') }}" class="action-tile group">
             <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 transition group-hover:bg-indigo-600 group-hover:text-white">
                 <x-icon name="briefcase" class="size-4" />
             </span>
-            <span class="truncate">Manage Job Openings</span>
+            <span class="truncate">{{ $user->isRecruiter() ? 'My Assigned Jobs' : 'Manage Job Openings' }}</span>
         </a>
 
         <a href="{{ route('candidates.index') }}" class="action-tile group">
@@ -108,19 +108,23 @@
             <span class="truncate">Import Candidates</span>
         </a>
 
-        <a href="{{ $user->hasPermission('reports.view') ? route('management.recruiter-performance') : route('my-work') }}" class="action-tile group">
-            <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-fuchsia-100 text-fuchsia-700 transition group-hover:bg-fuchsia-600 group-hover:text-white">
-                <x-icon name="chart" class="size-4" />
-            </span>
-            <span class="truncate">Recruiter Report</span>
-        </a>
+        @if($user->hasRole(['super_admin', 'manager', 'team_leader']))
+            <a href="{{ route('management.recruiter-performance') }}" class="action-tile group">
+                <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-fuchsia-100 text-fuchsia-700 transition group-hover:bg-fuchsia-600 group-hover:text-white">
+                    <x-icon name="chart" class="size-4" />
+                </span>
+                <span class="truncate">Recruiter Report</span>
+            </a>
+        @endif
 
-        <button type="button" @click="showKnowledgeModal = true" class="action-tile group text-left">
-            <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-teal-100 text-teal-700 transition group-hover:bg-teal-600 group-hover:text-white">
-                <x-icon name="bulb" class="size-4" />
-            </span>
-            <span class="truncate">Knowledge Center</span>
-        </button>
+        @if($user->isSuperAdmin())
+            <button type="button" @click="showKnowledgeModal = true" class="action-tile group text-left">
+                <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-teal-100 text-teal-700 transition group-hover:bg-teal-600 group-hover:text-white">
+                    <x-icon name="bulb" class="size-4" />
+                </span>
+                <span class="truncate">Knowledge Center</span>
+            </button>
+        @endif
 
         <a href="{{ route('notifications.index') }}" class="action-tile group justify-between">
             <span class="flex min-w-0 items-center gap-3">
@@ -135,40 +139,45 @@
         </a>
     </div>
 
-    <!-- "View As" Recruiter Selector Bar (For Admin / Manager / Team Leader) -->
-    @if(!$user->isRecruiter())
-        @if($user->isSuperAdmin())
-            <form method="POST" action="{{ route('view-as.switch') }}" class="flex flex-wrap items-center gap-2.5">
-                @csrf
-                <select name="user_id" aria-label="Select employee to view portal as" class="h-9 min-w-52 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 shadow-2xs">
-                    <option value="{{ $user->id }}">{{ $user->name }} (Admin — All Team)</option>
-                    @foreach($recruiters as $rec)
-                        <option value="{{ $rec->id }}" @selected(($viewingAsUser?->id ?? '') == $rec->id)>{{ $rec->name }}</option>
-                    @endforeach
-                </select>
-                <button type="submit" class="h-9 rounded-lg border border-emerald-500 bg-emerald-50/70 px-4 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
-                    View As
-                </button>
-                @if($viewingAsUser)
-                    <span class="inline-flex items-center gap-2 rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-800">
-                        Viewing as: {{ $viewingAsUser->name }}
-                    </span>
-                @endif
-            </form>
-        @else
-            <form method="GET" action="{{ route('dashboard') }}" class="flex flex-wrap items-center gap-2.5">
-                <input type="hidden" name="period" value="{{ $effectivePeriod }}">
-                <select name="recruiter_id" aria-label="Select recruiter to view as" class="h-9 min-w-48 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 shadow-2xs">
-                    <option value="">All Team Members</option>
-                    @foreach($recruiters as $rec)
-                        <option value="{{ $rec->id }}" @selected(($filters['recruiter_id'] ?? '') == $rec->id)>{{ $rec->name }}</option>
-                    @endforeach
-                </select>
-                <button type="submit" class="h-9 rounded-lg border border-emerald-500 bg-emerald-50/70 px-4 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
-                    View As
-                </button>
-            </form>
-        @endif
+    {{-- View As Selector Bar: ONLY for Super Admin & Team Leaders (their assigned recruiters only). --}}
+    @if($authUser->isSuperAdmin())
+        <form method="POST" action="{{ route('view-as.switch') }}" class="flex flex-wrap items-center gap-2.5">
+            @csrf
+            <select name="user_id" aria-label="Select employee to view portal as" class="h-9 min-w-56 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 shadow-2xs">
+                <option value="{{ $authUser->id }}">{{ $authUser->name }} (Admin — All Team)</option>
+                @foreach($viewAsCandidates ?? [] as $candUser)
+                    <option value="{{ $candUser->id }}" @selected(($viewingAsUser?->id ?? '') == $candUser->id)>
+                        {{ $candUser->name }} ({{ $candUser->role?->name ?? 'Employee' }})
+                    </option>
+                @endforeach
+            </select>
+            <button type="submit" class="h-9 rounded-lg border border-emerald-500 bg-emerald-50/70 px-4 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
+                View As
+            </button>
+            @if($viewingAsUser)
+                <span class="inline-flex items-center gap-2 rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-800">
+                    Viewing as: {{ $viewingAsUser->name }}
+                </span>
+            @endif
+        </form>
+    @elseif($authUser->isTeamLeader())
+        <form method="POST" action="{{ route('view-as.switch') }}" class="flex flex-wrap items-center gap-2.5">
+            @csrf
+            <select name="user_id" aria-label="Select assigned recruiter to view dashboard as" class="h-9 min-w-56 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 shadow-2xs">
+                <option value="{{ $authUser->id }}">{{ $authUser->name }} (Team Leader — My Team)</option>
+                @foreach($viewAsCandidates ?? [] as $assignedRec)
+                    <option value="{{ $assignedRec->id }}" @selected(($viewingAsUser?->id ?? '') == $assignedRec->id)>
+                        {{ $assignedRec->name }} (Recruiter)
+                    </option>
+                @endforeach
+            </select>
+            <button type="submit" class="h-9 rounded-lg border border-emerald-500 bg-emerald-50/70 px-4 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
+                View As Recruiter
+            </button>
+            @if(($viewAsCandidates ?? collect())->isEmpty())
+                <span class="text-xs text-slate-400">No recruiters assigned under you yet.</span>
+            @endif
+        </form>
     @endif
 
     <!-- Analytics Section: Date Filter + # CVs Sent Timeline + 6 KPI Cards -->
@@ -609,7 +618,8 @@
         </template>
     </div>
 
-    <!-- Knowledge Center Modal -->
+    @if($user->isSuperAdmin())
+    {{-- Knowledge Center Modal (Super Admin Only) --}}
     <div x-show="showKnowledgeModal" x-cloak role="dialog" aria-modal="true" @keydown.escape.window="showKnowledgeModal = false" class="dialog-backdrop">
         <div @click.away="showKnowledgeModal = false" class="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div class="flex items-center justify-between border-b border-slate-200 pb-3">
@@ -647,5 +657,6 @@
             </div>
         </div>
     </div>
+    @endif
 </div>
 @endsection

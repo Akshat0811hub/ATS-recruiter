@@ -59,6 +59,16 @@ class User extends Authenticatable
         return $this->belongsTo(Team::class);
     }
 
+    public function teamLeader(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'reporting_manager_id');
+    }
+
+    public function managedRecruiters(): HasMany
+    {
+        return $this->hasMany(self::class, 'reporting_manager_id');
+    }
+
     public function teams(): BelongsToMany
     {
         return $this->belongsToMany(Team::class, 'team_members')
@@ -151,6 +161,26 @@ class User extends Authenticatable
     public function isInternalStaff(): bool
     {
         return ! $this->isClient();
+    }
+
+    /**
+     * Only Super Admin (any active internal user) and Team Leader (their assigned recruiters only) can use View As.
+     */
+    public function canViewAs(self $target): bool
+    {
+        if (! $target->is_active || $target->id === $this->id) {
+            return false;
+        }
+
+        if ($this->isSuperAdmin()) {
+            return ! $target->isClient();
+        }
+
+        if ($this->isTeamLeader()) {
+            return $target->isRecruiter() && (int) $target->reporting_manager_id === (int) $this->id;
+        }
+
+        return false;
     }
 
     public function hasPermission(string $permissionSlug): bool

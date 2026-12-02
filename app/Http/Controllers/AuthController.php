@@ -469,24 +469,31 @@ class AuthController extends Controller
 
     public function switchViewAs(Request $request)
     {
-        $admin = Auth::user();
-        if (! $admin || ! $admin->isSuperAdmin()) {
-            abort(403, 'Only Admin can switch portal view as another employee.');
+        $actor = Auth::user();
+        if (! $actor || (! $actor->isSuperAdmin() && ! $actor->isTeamLeader())) {
+            abort(403, 'Only Admin and Team Leaders can switch portal view.');
         }
 
         $data = $request->validate([
             'user_id' => ['nullable', 'integer', 'exists:users,id'],
         ]);
 
-        if (empty($data['user_id']) || (int) $data['user_id'] === $admin->id) {
+        if (empty($data['user_id']) || (int) $data['user_id'] === $actor->id) {
             $request->session()->forget('view_as_user_id');
 
-            return redirect()->route('dashboard')->with('status', 'Returned to your Admin workspace view.');
+            return redirect()->route('dashboard')->with('status', 'Returned to your own workspace view.');
         }
 
         $target = User::with('role')->findOrFail($data['user_id']);
+        if (! $actor->canViewAs($target)) {
+            abort(403, 'You can only view dashboards of recruiters assigned under you.');
+        }
+
         $request->session()->put('view_as_user_id', $target->id);
-        AuditService::log('admin.view_as_switched', $target, $target->id, null, ['viewed_user' => $target->email]);
+        AuditService::log('admin.view_as_switched', $target, $target->id, null, [
+            'actor_id' => $actor->id,
+            'viewed_user' => $target->email,
+        ]);
 
         return redirect()->route('dashboard')->with('status', "Now viewing portal as {$target->name} ({$target->role?->name}). Click 'Exit View As' anytime to return.");
     }
@@ -495,7 +502,7 @@ class AuthController extends Controller
     {
         $request->session()->forget('view_as_user_id');
 
-        return redirect()->route('dashboard')->with('status', 'Switched back to your Admin view.');
+        return redirect()->route('dashboard')->with('status', 'Switched back to your own workspace view.');
     }
 
     public function logout(Request $request)

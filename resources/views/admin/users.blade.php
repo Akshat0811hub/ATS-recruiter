@@ -7,6 +7,8 @@
     showCreateUser: {{ request()->boolean('create') || ($errors->any() && old('_form') === 'create_user') ? 'true' : 'false' }},
     editUser: null,
     deleteTarget: null,
+    assignTlTarget: null,
+    assignRecruiterIds: [],
     revealedPasswords: {}
 }" class="space-y-5">
 
@@ -147,9 +149,32 @@
                                 <span class="inline-flex rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase {{ $roleBadgeClass }}">
                                     {{ $u->role?->name ?? 'Recruiter' }}
                                 </span>
-                                <div class="mt-1 text-[11px] text-slate-500">
-                                    {{ $u->team?->name ?? $u->client?->company_name ?? 'All General Pool' }}
-                                </div>
+                                @if($roleSlug === 'recruiter')
+                                    <div class="mt-1 text-[11px]">
+                                        @if($u->teamLeader)
+                                            <span class="inline-flex items-center gap-1 rounded bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-800 border border-sky-200">
+                                                Under TL: {{ $u->teamLeader->name }}
+                                            </span>
+                                        @else
+                                            <span class="text-slate-400">No TL assigned</span>
+                                        @endif
+                                    </div>
+                                @elseif($roleSlug === 'team_leader')
+                                    <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                        <span class="inline-flex rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-800 border border-emerald-200">
+                                            {{ $u->managed_recruiters_count ?? 0 }} Recruiters
+                                        </span>
+                                        <button type="button"
+                                                @click="assignTlTarget = {{ Js::from(['id' => $u->id, 'name' => $u->name]) }}; assignRecruiterIds = {{ Js::from($u->managedRecruiters->pluck('id')->map(fn ($id) => (int) $id)->values()->all()) }}"
+                                                class="rounded border border-violet-300 bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-700 hover:bg-violet-600 hover:text-white">
+                                            Assign Recruiters
+                                        </button>
+                                    </div>
+                                @else
+                                    <div class="mt-1 text-[11px] text-slate-500">
+                                        {{ $u->team?->name ?? $u->client?->company_name ?? 'All General Pool' }}
+                                    </div>
+                                @endif
                             </td>
 
                             <td class="px-4 py-3.5 text-center">
@@ -189,6 +214,7 @@
                                                 'designation' => $u->designation ?? '',
                                                 'role_id' => $u->role_id,
                                                 'team_id' => $u->team_id ?? '',
+                                                'reporting_manager_id' => $u->reporting_manager_id ?? '',
                                                 'client_id' => $u->client_id ?? '',
                                                 'daily_sourcing_target' => $u->daily_sourcing_target,
                                                 'daily_call_target' => $u->daily_call_target,
@@ -279,6 +305,15 @@
                         <input type="text" name="designation" value="{{ old('designation', 'Talent Acquisition Executive') }}" class="field text-xs">
                     </div>
                     <div>
+                        <label class="mb-1 block font-semibold text-slate-700">Assign Under Team Leader (For Recruiters)</label>
+                        <select name="reporting_manager_id" class="field text-xs">
+                            <option value="">-- No Team Leader Assigned --</option>
+                            @foreach($teamLeaders ?? [] as $tl)
+                                <option value="{{ $tl->id }}" @selected(old('reporting_manager_id') == $tl->id)>{{ $tl->name }} (TL)</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    <div>
                         <label class="mb-1 block font-semibold text-slate-700">Team (Optional)</label>
                         <select name="team_id" class="field text-xs">
                             <option value="">-- General Recruitment Pool --</option>
@@ -357,6 +392,15 @@
                             <input type="text" name="designation" x-model="editUser.designation" class="field text-xs">
                         </div>
                         <div>
+                            <label class="mb-1 block font-semibold text-slate-700">Assign Under Team Leader (For Recruiters)</label>
+                            <select name="reporting_manager_id" x-model="editUser.reporting_manager_id" class="field text-xs">
+                                <option value="">-- No Team Leader Assigned --</option>
+                                @foreach($teamLeaders ?? [] as $tl)
+                                    <option value="{{ $tl->id }}">{{ $tl->name }} (TL)</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div>
                             <label class="mb-1 block font-semibold text-slate-700">Team</label>
                             <select name="team_id" x-model="editUser.team_id" class="field text-xs">
                                 <option value="">-- General Pool --</option>
@@ -387,6 +431,75 @@
                     <div class="flex justify-end gap-2 border-t border-slate-200 pt-3.5">
                         <button type="button" @click="editUser = null" class="btn-secondary text-xs">Cancel</button>
                         <button type="submit" class="btn-primary text-xs">Save Employee Changes</button>
+                    </div>
+                </form>
+            </div>
+        </template>
+    </div>
+
+    <!-- Assign Recruiters Under Team Leader Modal -->
+    <div x-show="assignTlTarget !== null" x-cloak role="dialog" aria-modal="true" aria-label="Assign recruiters under team leader" @keydown.escape.window="assignTlTarget = null" class="dialog-backdrop">
+        <template x-if="assignTlTarget">
+            <div @click.away="assignTlTarget = null" class="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 text-xs shadow-2xl">
+                <div class="flex items-center justify-between border-b border-slate-200 pb-3">
+                    <div>
+                        <h3 class="text-base font-bold text-slate-900">Assign Recruiters Under Team Leader</h3>
+                        <p class="text-xs text-slate-500">
+                            Team Leader: <strong class="text-violet-700" x-text="assignTlTarget.name"></strong> — selected recruiters will appear in this TL's dashboard & View As list.
+                        </p>
+                    </div>
+                    <button type="button" @click="assignTlTarget = null" class="icon-button">✕</button>
+                </div>
+
+                <form method="POST" :action="'{{ url('/admin/users') }}/' + assignTlTarget.id + '/assign-recruiters'" class="mt-4 space-y-4">
+                    @csrf
+                    <div class="flex items-center justify-between">
+                        <span class="font-semibold text-slate-700">Select Recruiters (<span x-text="assignRecruiterIds.length"></span> selected)</span>
+                        <div class="flex gap-2">
+                            <button type="button"
+                                    @click="assignRecruiterIds = {{ Js::from(($allRecruiters ?? collect())->pluck('id')->map(fn ($id) => (int) $id)->values()->all()) }}"
+                                    class="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white">
+                                Select All
+                            </button>
+                            <button type="button"
+                                    @click="assignRecruiterIds = []"
+                                    class="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100">
+                                Clear
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
+                        @forelse($allRecruiters ?? [] as $rec)
+                            <label class="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-violet-50/50">
+                                <span class="flex items-center gap-2.5">
+                                    <input type="checkbox"
+                                           name="recruiter_ids[]"
+                                           value="{{ $rec->id }}"
+                                           :checked="assignRecruiterIds.includes({{ $rec->id }})"
+                                           @change="if ($event.target.checked) { if (!assignRecruiterIds.includes({{ $rec->id }})) assignRecruiterIds.push({{ $rec->id }}); } else { assignRecruiterIds = assignRecruiterIds.filter(i => i !== {{ $rec->id }}); }"
+                                           class="size-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500">
+                                    <span>
+                                        <span class="block font-semibold text-slate-900">{{ $rec->name }}</span>
+                                        <span class="block text-[11px] text-slate-500">{{ $rec->email }}</span>
+                                    </span>
+                                </span>
+                                @if($rec->teamLeader)
+                                    <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                        Current TL: {{ $rec->teamLeader->name }}
+                                    </span>
+                                @else
+                                    <span class="text-[10px] text-slate-400">Unassigned</span>
+                                @endif
+                            </label>
+                        @empty
+                            <div class="px-4 py-6 text-center text-slate-400">No active recruiters found.</div>
+                        @endforelse
+                    </div>
+
+                    <div class="flex justify-end gap-2 border-t border-slate-200 pt-3.5">
+                        <button type="button" @click="assignTlTarget = null" class="btn-secondary text-xs">Cancel</button>
+                        <button type="submit" class="btn-emerald text-xs">Save TL Assignment</button>
                     </div>
                 </form>
             </div>

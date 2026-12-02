@@ -40,11 +40,11 @@ class RecruitmentAccess
             return null;
         }
 
-        if ($authUser->isSuperAdmin() && session()->has('view_as_user_id')) {
+        if (($authUser->isSuperAdmin() || $authUser->isTeamLeader()) && session()->has('view_as_user_id')) {
             $viewAsId = (int) session('view_as_user_id');
             if ($viewAsId > 0 && $viewAsId !== $authUser->id) {
                 $target = User::with('role.permissions')->find($viewAsId);
-                if ($target && $target->is_active) {
+                if ($target && $authUser->canViewAs($target)) {
                     return $target;
                 }
             }
@@ -184,7 +184,8 @@ class RecruitmentAccess
         return User::query()->select('users.id')->where(function (Builder $staff) use ($user): void {
             $staff->where('users.id', $user->id);
             if ($user->hasRole(['manager', 'team_leader'])) {
-                $staff->orWhereIn('team_id', self::teamIds($user))
+                $staff->orWhere('reporting_manager_id', $user->id)
+                    ->orWhereIn('team_id', self::teamIds($user))
                     ->orWhereHas('teams', fn (Builder $teams) => $teams->whereIn('teams.id', self::teamIds($user))->where('team_members.is_active', true));
             }
         });

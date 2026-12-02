@@ -212,12 +212,31 @@ class DashboardController extends Controller
             ->limit(10)
             ->get();
 
+        $authUser = Auth::user();
+        $viewAsCandidates = collect();
+        if ($authUser?->isSuperAdmin()) {
+            $viewAsCandidates = User::with('role')
+                ->where('is_active', true)
+                ->where('id', '!=', $authUser->id)
+                ->whereHas('role', fn ($q) => $q->where('slug', '!=', 'client'))
+                ->orderBy('name')
+                ->get(['id', 'name', 'email', 'role_id', 'reporting_manager_id']);
+        } elseif ($authUser?->isTeamLeader()) {
+            $viewAsCandidates = User::with('role')
+                ->where('is_active', true)
+                ->where('reporting_manager_id', $authUser->id)
+                ->whereHas('role', fn ($q) => $q->where('slug', 'recruiter'))
+                ->orderBy('name')
+                ->get(['id', 'name', 'email', 'role_id', 'reporting_manager_id']);
+        }
+
         return view('dashboard.index', compact(
             'analytics',
             'organisation',
             'filters',
             'effectivePeriod',
             'viewingAsUser',
+            'viewAsCandidates',
             'cvsSentTimeline',
             'homeKpis',
             'scheduledCalls',

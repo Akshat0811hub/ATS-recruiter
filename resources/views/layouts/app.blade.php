@@ -25,7 +25,7 @@
     $activeUser = $effectiveUser ?? $currentUser;
     $homeRoute = $activeUser?->isClient() ? 'portal.dashboard' : 'dashboard';
     $orgLabel = 'orbitouch outsourcing private limited';
-    $navigation = $currentUser?->isClient() ? [
+    $navigation = $activeUser?->isClient() ? [
         'Client workspace' => [
             ['portal.dashboard', 'Dashboard', 'grid', null, 'portal.dashboard'],
             ['portal.compare', 'Compare candidates', 'users', null, 'portal.compare'],
@@ -34,7 +34,7 @@
     ] : [
         'Core Modules' => [
             ['dashboard', 'Home Dashboard', 'home', null, 'dashboard'],
-            ['jobs.index', 'Manage Job Openings', 'briefcase', 'jobs.view', 'jobs.*'],
+            ['jobs.index', $activeUser?->isRecruiter() ? 'My Assigned Jobs' : 'Manage Job Openings', 'briefcase', 'jobs.view', 'jobs.*'],
             ['candidates.index', 'Talent Pool', 'users', 'candidates.view', 'candidates.*'],
             ['applications.index', 'Application Tracker', 'document', 'candidates.view', 'applications.*'],
             ['pipeline.index', 'Visual Pipeline', 'pipeline', 'candidates.view', 'pipeline.*'],
@@ -44,17 +44,17 @@
             ['joinings.index', 'Joinings & Placements', 'check', 'joinings.manage', 'joinings.*'],
             ['clients.index', 'Clients & POCs', 'building', 'clients.view', 'clients.*'],
         ],
-        'Reports & Productivity' => [
+        'Reports & Productivity' => array_values(array_filter([
             ['my-work', 'My Daily Work', 'briefcase', null, 'my-work'],
             ['tasks.index', 'Tasks & Follow-ups', 'check', 'tasks.manage', 'tasks.*'],
             ['calendar', 'Interview Calendar', 'calendar', null, 'calendar'],
-            ['management.recruiter-performance', 'Recruiter Report', 'chart', 'reports.view', 'management.recruiter-performance'],
-            ['management.client-performance', 'Client Analytics', 'chart', 'reports.view', 'management.client-performance'],
-            ['reports.index', 'All 18 Operational Reports', 'chart', 'reports.view', 'reports.*'],
-            ['admin.teams', 'Teams & Targets', 'users', 'teams.manage', 'admin.teams*'],
-        ],
+            $activeUser?->isRecruiter() ? null : ['management.recruiter-performance', 'Recruiter Report', 'chart', 'reports.view', 'management.recruiter-performance'],
+            $activeUser?->isRecruiter() ? null : ['management.client-performance', 'Client Analytics', 'chart', 'reports.view', 'management.client-performance'],
+            $activeUser?->isRecruiter() ? null : ['reports.index', 'All 18 Operational Reports', 'chart', 'reports.view', 'reports.*'],
+            $activeUser?->isSuperAdmin() ? ['admin.teams', 'Teams & Targets', 'users', 'teams.manage', 'admin.teams*'] : null,
+        ])),
     ];
-    if ($currentUser?->isSuperAdmin()) {
+    if ($activeUser?->isSuperAdmin()) {
         $navigation['Admin & Security'] = [
             ['admin.users', 'Manage Team (Employees)', 'users', null, 'admin.users*'],
             ['admin.credentials', 'Login Credentials Vault', 'shield', null, 'admin.credentials*'],
@@ -102,10 +102,10 @@
                 <x-icon name="search" class="size-5" />
             </button>
 
-            <!-- Online Team Presence Badge & Dropdown (IntelloHire Screenshot 4) -->
-            @if($currentUser && !$currentUser->isClient())
+            <!-- Online Team Presence Badge & Dropdown (Admin sees all team; TL sees ONLY assigned recruiters; Hidden for Recruiters) -->
+            @if($currentUser && ($currentUser->isSuperAdmin() || $currentUser->isTeamLeader()))
                 <div class="relative" x-data="{ onlineOpen: false }" @click.outside="onlineOpen = false">
-                    <button type="button" @click="onlineOpen = !onlineOpen" class="topbar-icon-btn" title="Online Team Members ({{ $onlineUsersCount ?? 1 }} online)" aria-label="Online team members">
+                    <button type="button" @click="onlineOpen = !onlineOpen" class="topbar-icon-btn" title="{{ $currentUser->isSuperAdmin() ? 'Online Team Members' : 'My Online Recruiters' }} ({{ $onlineUsersCount ?? 1 }} online)" aria-label="Online team members">
                         <x-icon name="users" class="size-5" />
                         <span class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-400 px-1 text-[10px] font-bold text-slate-950 shadow-xs">
                             {{ $onlineUsersCount ?? 1 }}
@@ -114,7 +114,7 @@
 
                     <div x-show="onlineOpen" x-cloak class="absolute right-0 z-50 mt-2 w-64 overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-2xl">
                         <div class="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs">
-                            <span class="font-bold text-slate-800">Online Now ({{ $onlineUsersCount ?? 1 }})</span>
+                            <span class="font-bold text-slate-800">{{ $currentUser->isSuperAdmin() ? 'Online Now' : 'My Team Online' }} ({{ $onlineUsersCount ?? 1 }})</span>
                             @if($currentUser->isSuperAdmin())
                                 <a href="{{ route('admin.users') }}" class="font-semibold text-violet-700 hover:underline">Manage Team</a>
                             @endif
@@ -129,7 +129,7 @@
                                             <div class="truncate text-[10px] text-slate-400">{{ $ou->role?->name ?? 'Employee' }}</div>
                                         </div>
                                     </div>
-                                    @if($currentUser->isSuperAdmin() && $ou->id !== $currentUser->id)
+                                    @if($currentUser->canViewAs($ou))
                                         <form method="POST" action="{{ route('view-as.switch') }}">
                                             @csrf
                                             <input type="hidden" name="user_id" value="{{ $ou->id }}">
@@ -157,12 +157,16 @@
                 @endif
             </a>
 
-            <!-- Settings Gear (IntelloHire Top-Right #2) -->
-            <a href="{{ $currentUser?->isSuperAdmin() ? route('admin.settings') : route('profile.show') }}"
-               class="topbar-icon-btn"
-               title="{{ $currentUser?->isSuperAdmin() ? 'Settings & Preferences' : 'Account Profile & 2FA' }}">
-                <x-icon name="settings" class="size-5" />
-            </a>
+            <!-- Settings Gear (Super Admin ONLY; Non-admins see clean My Profile icon) -->
+            @if($activeUser?->isSuperAdmin())
+                <a href="{{ route('admin.settings') }}" class="topbar-icon-btn" title="Settings & Access Control">
+                    <x-icon name="settings" class="size-5" />
+                </a>
+            @else
+                <a href="{{ route('profile.show') }}" class="topbar-icon-btn" title="My Profile & Password">
+                    <x-icon name="user" class="size-5" />
+                </a>
+            @endif
 
             <!-- All Modules App Grid Drawer (IntelloHire Top-Right #3) -->
             <button type="button" @click="mobileMenuOpen = !mobileMenuOpen" class="topbar-icon-btn" title="All ATS Modules" aria-label="Open all modules" :aria-expanded="mobileMenuOpen">

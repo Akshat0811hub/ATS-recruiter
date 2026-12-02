@@ -68,18 +68,27 @@ class AppServiceProvider extends ServiceProvider
                 : 0;
 
             $onlineUsers = collect();
-            if ($authUser && ! $authUser->isClient()) {
+            if ($authUser && ($authUser->isSuperAdmin() || $authUser->isTeamLeader())) {
                 try {
-                    $onlineUsers = User::with('role')
+                    $onlineQuery = User::with('role')
                         ->where('is_active', true)
                         ->whereHas('role', fn ($q) => $q->where('slug', '!=', 'client'))
                         ->where(function ($q) use ($authUser) {
                             $q->where('last_seen_at', '>=', now()->subMinutes(10))
                                 ->orWhere('id', $authUser->id);
-                        })
+                        });
+
+                    if ($authUser->isTeamLeader()) {
+                        $onlineQuery->where(function ($q) use ($authUser) {
+                            $q->where('id', $authUser->id)
+                                ->orWhere('reporting_manager_id', $authUser->id);
+                        });
+                    }
+
+                    $onlineUsers = $onlineQuery
                         ->orderByDesc('last_seen_at')
                         ->limit(30)
-                        ->get(['id', 'name', 'email', 'role_id', 'last_seen_at']);
+                        ->get(['id', 'name', 'email', 'role_id', 'reporting_manager_id', 'last_seen_at']);
                 } catch (\Throwable) {
                     $onlineUsers = collect();
                 }

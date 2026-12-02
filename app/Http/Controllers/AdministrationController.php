@@ -40,9 +40,10 @@ class AdministrationController extends Controller
 
     public function users(Request $request)
     {
-        $query = User::with(['role', 'team', 'client'])
+        $query = User::with(['role', 'team', 'client', 'teamLeader', 'managedRecruiters'])
             ->withCount([
                 'jobAssignments as active_jobs_count' => fn ($q) => $q->where('status', 'active'),
+                'managedRecruiters as managed_recruiters_count',
             ]);
 
         if ($search = $request->query('search')) {
@@ -61,9 +62,18 @@ class AdministrationController extends Controller
         $roles = Role::orderBy('id')->get();
         $teams = Team::orderBy('name')->get();
         $clients = Client::orderBy('company_name')->get();
+        $teamLeaders = User::whereHas('role', fn ($q) => $q->where('slug', 'team_leader'))
+            ->where('is_active', true)
+            ->orderBy('name')
+            ->get(['id', 'name', 'email']);
+        $allRecruiters = User::with('teamLeader:id,name')
+            ->whereHas('role', fn ($q) => $q->where('slug', 'recruiter'))
+            ->where('is_active', true)
+            ->orderBy('name')
+            ->get(['id', 'name', 'email', 'reporting_manager_id']);
         $vaultMap = $this->credentialVaultService->getVaultMap();
 
-        return view('admin.users', compact('users', 'roles', 'teams', 'clients', 'vaultMap'));
+        return view('admin.users', compact('users', 'roles', 'teams', 'clients', 'teamLeaders', 'allRecruiters', 'vaultMap'));
     }
 
     public function storeUser(Request $request)
@@ -75,6 +85,7 @@ class AdministrationController extends Controller
             'designation' => ['nullable', 'string', 'max:100'],
             'role_id' => ['required', 'exists:roles,id'],
             'team_id' => ['nullable', 'exists:teams,id'],
+            'reporting_manager_id' => ['nullable', 'exists:users,id'],
             'client_id' => ['nullable', 'exists:clients,id'],
             'password' => ['nullable', 'string', 'min:8'],
             'daily_sourcing_target' => ['nullable', 'integer', 'min:0'],
@@ -100,6 +111,7 @@ class AdministrationController extends Controller
             'organisation_id' => $org?->id,
             'role_id' => $role->id,
             'team_id' => $role->slug === 'client' ? null : ($data['team_id'] ?? null),
+            'reporting_manager_id' => $role->slug === 'recruiter' ? ($data['reporting_manager_id'] ?? null) : null,
             'client_id' => $role->slug === 'client' ? ($data['client_id'] ?? null) : null,
             'name' => $data['name'],
             'email' => strtolower(trim($data['email'])),
@@ -156,6 +168,7 @@ class AdministrationController extends Controller
             'designation' => ['nullable', 'string', 'max:100'],
             'role_id' => ['required', 'exists:roles,id'],
             'team_id' => ['nullable', 'exists:teams,id'],
+            'reporting_manager_id' => ['nullable', 'exists:users,id'],
             'client_id' => ['nullable', 'exists:clients,id'],
             'password' => ['nullable', 'string', 'min:8'],
             'daily_sourcing_target' => ['nullable', 'integer', 'min:0'],
@@ -179,6 +192,7 @@ class AdministrationController extends Controller
             'designation' => $data['designation'] ?? null,
             'role_id' => $role->id,
             'team_id' => $role->slug === 'client' ? null : ($data['team_id'] ?? null),
+            'reporting_manager_id' => $role->slug === 'recruiter' ? ($data['reporting_manager_id'] ?? null) : null,
             'client_id' => $role->slug === 'client' ? ($data['client_id'] ?? null) : null,
             'daily_sourcing_target' => $data['daily_sourcing_target'] ?? $user->daily_sourcing_target,
             'daily_call_target' => $data['daily_call_target'] ?? $user->daily_call_target,
@@ -218,6 +232,46 @@ class AdministrationController extends Controller
         AuditService::log('user.updated', $user, $user->id, $oldValues, collect($payload)->except('password')->all());
 
         return back()->with('success', "Updated employee details for {$user->name}.");
+    }
+
+    public function assignRecruitersToTeamLeader(Request $request, User $user)
+    {
+        if (! $user->isTeamLeader()) {
+            return back()->withErrors(['team_leader' => 'Recruiters can only be assigned under a Team Leader account.']);
+        }
+
+        $data = $request->validate([
+            'recruiter_ids' => ['nullable', 'array'],
+            'recruiter_ids.*' => ['integer', 'exists:users,id'],
+        ]);
+
+        $selectedIds = collect($data['recruiter_ids'] ?? [])
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values();
+
+        $validRecruiterIds = User::whereIn('id', $selectedIds)
+            ->whereHas('role', fn ($q) => $q->where('slug', 'recruiter'))
+            ->pluck('id')
+            ->all();
+
+        DB::transaction(function () use ($user, $validRecruiterIds) {
+            User::where('reporting_manager_id', $user->id)
+                ->whereNotIn('id', $validRecruiterIds)
+                ->update(['reporting_manager_id' => null]);
+
+            if (! empty($validRecruiterIds)) {
+                User::whereIn('id', $validRecruiterIds)
+                    ->update(['reporting_manager_id' => $user->id]);
+            }
+        });
+
+        AuditService::log('team_leader.recruiters_assigned', $user, $user->id, null, [
+            'recruiter_ids' => $validRecruiterIds,
+            'count' => count($validRecruiterIds),
+        ]);
+
+        return back()->with('success', 'Assigned '.count($validRecruiterIds)." recruiter(s) under Team Leader {$user->name}.");
     }
 
     public function destroyUser(User $user)

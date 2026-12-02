@@ -171,6 +171,7 @@ Route::middleware(['auth'])->group(function () {
             Route::get('/users', [AdministrationController::class, 'users'])->name('users');
             Route::post('/users', [AdministrationController::class, 'storeUser'])->name('users.store');
             Route::put('/users/{user}', [AdministrationController::class, 'updateUser'])->name('users.update');
+            Route::post('/users/{user}/assign-recruiters', [AdministrationController::class, 'assignRecruitersToTeamLeader'])->name('users.assign-recruiters');
             Route::delete('/users/{user}', [AdministrationController::class, 'destroyUser'])->name('users.destroy');
             Route::post('/users/{user}/toggle-status', [AdministrationController::class, 'toggleUserStatus'])->name('users.toggle-status');
 
