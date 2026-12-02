@@ -175,6 +175,9 @@ Route::middleware(['auth'])->group(function () {
             Route::post('/users/{user}/toggle-status', [AdministrationController::class, 'toggleUserStatus'])->name('users.toggle-status');
 
             Route::get('/credentials', [AdministrationController::class, 'credentials'])->name('credentials');
+            Route::get('/credentials/download/{format?}', [AdministrationController::class, 'downloadCredentialsFile'])
+                ->where('format', 'csv|txt')
+                ->name('credentials.download');
             Route::post('/credentials/{user}/reset', [AdministrationController::class, 'issueUserPassword'])->name('credentials.reset');
 
             Route::get('/roles', [AdministrationController::class, 'roles'])->name('roles');

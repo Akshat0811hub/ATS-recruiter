@@ -37,7 +37,15 @@
                 <a href="{{ route('admin.credentials') }}" class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 font-semibold hover:bg-slate-50">Reset</a>
             @endif
         </form>
-        <a href="{{ route('admin.users', ['create' => 1]) }}" class="px-4 py-2 rounded-lg bg-[#D3003B] text-white font-semibold">+ Add Recruiter / User</a>
+        <div class="flex flex-wrap items-center gap-2">
+            <a href="{{ route('admin.credentials.download', ['format' => 'csv']) }}" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">
+                ↓ Download Live Credentials (CSV)
+            </a>
+            <a href="{{ route('admin.credentials.download', ['format' => 'txt']) }}" class="px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white font-semibold">
+                ↓ Download TXT Table
+            </a>
+            <a href="{{ route('admin.users', ['create' => 1]) }}" class="px-4 py-2 rounded-lg bg-[#D3003B] text-white font-semibold">+ Add Recruiter / User</a>
+        </div>
     </div>
 
     <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">

@@ -22,6 +22,14 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5">
+            <a href="{{ route('admin.credentials.download', ['format' => 'csv']) }}" class="btn-secondary text-xs">
+                <x-icon name="download" class="size-4 text-emerald-600" />
+                Credentials File (CSV)
+            </a>
+            <a href="{{ route('admin.credentials.download', ['format' => 'txt']) }}" class="btn-secondary text-xs">
+                <x-icon name="document" class="size-4 text-violet-600" />
+                Credentials TXT
+            </a>
             <a href="{{ route('admin.credentials') }}" class="btn-secondary text-xs">
                 <x-icon name="shield" class="size-4 text-violet-600" />
                 Password Vault

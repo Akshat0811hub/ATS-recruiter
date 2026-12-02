@@ -20,6 +20,7 @@ use App\Models\SystemSetting;
 use App\Models\Task;
 use App\Models\Team;
 use App\Models\User;
+use App\Services\CredentialVaultService;
 use App\Services\PipelineService;
 use App\Services\StorageManagementService;
 use App\Services\TeamProvisioningService;
@@ -1073,5 +1074,47 @@ class WorkspaceReliabilityTest extends TestCase
         $res2 = $provisioner->ensureCompanyTeamRoster(false);
         $this->assertSame(0, $res2['created']);
         $this->assertSame('9999999999', $sakshi->fresh()->phone);
+    }
+
+    public function test_live_credentials_file_auto_updates_on_new_user_and_downloads_for_admin_only(): void
+    {
+        $recruiterRole = Role::where('slug', 'recruiter')->firstOrFail();
+
+        $this->actingAs($this->superAdmin)->post('/admin/users', [
+            'name' => 'Riya Verma',
+            'email' => 'riya.verma@orbitouch-hr.com',
+            'phone' => '9811223344',
+            'role_id' => $recruiterRole->id,
+            'password' => 'Riya@1234',
+        ])->assertRedirect();
+
+        $csv = (string) Storage::disk('local')->get(CredentialVaultService::LIVE_CSV_PATH);
+        $txt = (string) Storage::disk('local')->get(CredentialVaultService::LIVE_TXT_PATH);
+
+        $this->assertStringContainsString('Riya Verma', $csv);
+        $this->assertStringContainsString('riya.verma@orbitouch-hr.com', $csv);
+        $this->assertStringContainsString('Riya@1234', $csv);
+        $this->assertStringContainsString('Riya Verma', $txt);
+        $this->assertStringContainsString('riya.verma@orbitouch-hr.com', $txt);
+        $this->assertStringContainsString('Riya@1234', $txt);
+
+        // Updating user email & password auto-updates the live files
+        $riya = User::where('email', 'riya.verma@orbitouch-hr.com')->firstOrFail();
+        $this->actingAs($this->superAdmin)->put("/admin/users/{$riya->id}", [
+            'name' => 'Riya Verma',
+            'email' => 'riya.v@orbitouch-hr.com',
+            'phone' => '9811223344',
+            'role_id' => $recruiterRole->id,
+            'password' => 'RiyaNew@5678',
+        ])->assertRedirect();
+
+        $updatedCsv = (string) Storage::disk('local')->get(CredentialVaultService::LIVE_CSV_PATH);
+        $this->assertStringContainsString('riya.v@orbitouch-hr.com', $updatedCsv);
+        $this->assertStringContainsString('RiyaNew@5678', $updatedCsv);
+
+        // Super Admin can download both CSV and TXT live files; Recruiter gets 403
+        $this->actingAs($this->superAdmin)->get('/admin/credentials/download/csv')->assertOk();
+        $this->actingAs($this->superAdmin)->get('/admin/credentials/download/txt')->assertOk();
+        $this->actingAs($this->recruiter1)->get('/admin/credentials/download/csv')->assertForbidden();
     }
 }

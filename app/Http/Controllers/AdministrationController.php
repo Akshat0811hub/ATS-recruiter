@@ -205,6 +205,8 @@ class AdministrationController extends Controller
                 'role' => $role->name,
                 'password' => $data['password'],
             ]);
+        } else {
+            $this->credentialVaultService->syncCredentialsFiles();
         }
 
         if ($role->slug !== 'client' && ! empty($data['team_id'])) {
@@ -234,6 +236,8 @@ class AdministrationController extends Controller
             $user->delete();
         });
 
+        $this->credentialVaultService->syncCredentialsFiles();
+
         AuditService::log('user.deleted', 'User', $user->id, ['name' => $deletedName, 'email' => $deletedEmail], ['deleted' => true]);
 
         return back()->with('success', "Removed employee {$deletedName} ({$deletedEmail}) from team.");
@@ -254,6 +258,8 @@ class AdministrationController extends Controller
         if (! $user->is_active) {
             DB::table('sessions')->where('user_id', $user->id)->delete();
         }
+
+        $this->credentialVaultService->syncCredentialsFiles();
 
         AuditService::log(
             $user->is_active ? 'user.activated' : 'user.deactivated',
@@ -325,6 +331,23 @@ class AdministrationController extends Controller
         ]);
 
         return back()->with('success', "Updated login password for {$user->name} ({$user->email}).");
+    }
+
+    public function downloadCredentialsFile(string $format = 'csv')
+    {
+        $format = in_array(strtolower($format), ['csv', 'txt'], true) ? strtolower($format) : 'csv';
+        $path = $this->credentialVaultService->getLiveCredentialsFilePath($format);
+        $downloadName = $format === 'txt'
+            ? 'OrbiTouch-Team-Login-Credentials.txt'
+            : 'OrbiTouch-Team-Login-Credentials.csv';
+        $contentType = $format === 'txt' ? 'text/plain; charset=UTF-8' : 'text/csv; charset=UTF-8';
+
+        AuditService::log('admin.credentials_file_downloaded', 'CredentialVault', null, null, ['format' => $format]);
+
+        return response()->download($path, $downloadName, [
+            'Content-Type' => $contentType,
+            'Cache-Control' => 'no-store, no-cache, must-revalidate, private',
+        ]);
     }
 
     public function roles()
