@@ -19,6 +19,7 @@ return new class extends Migration
     {
         if (Schema::hasColumn('users', 'last_seen_at')) {
             Schema::table('users', function (Blueprint $table) {
+                $table->dropIndex(['last_seen_at']);
                 $table->dropColumn('last_seen_at');
             });
         }
