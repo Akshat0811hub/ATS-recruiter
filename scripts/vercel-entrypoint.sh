@@ -49,6 +49,10 @@ else
     export DB_DATABASE="/tmp/db/database.sqlite"
     if [ ! -f /tmp/db/database.sqlite ]; then
         cp /opt/ats-seed/database.sqlite /tmp/db/database.sqlite
+        ADMIN_PASS="${ATS_INITIAL_ADMIN_PASSWORD:-${SUPER_ADMIN_PASSWORD:-}}"
+        if [ -n "${ADMIN_PASS}" ]; then
+            php /var/www/html/artisan ats:reset-admin "jinendra@orbitouch-hr.com" "${ADMIN_PASS}" --no-interaction >/dev/null 2>&1 || true
+        fi
     fi
 fi
 

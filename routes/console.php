@@ -36,14 +36,16 @@ Artisan::command('ats:reset-admin {email=admin@orbitouch-hr.com} {password=OrbiT
     $email = strtolower(trim((string) $this->argument('email')));
     $plainPassword = (string) $this->argument('password');
 
+    $existing = User::withTrashed()->where('email', $email)->first();
+
     $user = User::withTrashed()->updateOrCreate(
         ['email' => $email],
         [
-            'employee_code' => 'ORB-ADM-001',
+            'employee_code' => $existing?->employee_code ?: 'ORB-ADM-001',
             'organisation_id' => $org->id,
             'role_id' => $role->id,
-            'name' => 'Super Admin',
-            'designation' => 'Managing Director & Super Admin',
+            'name' => $existing?->name ?: 'Super Admin',
+            'designation' => $existing?->designation ?: 'Managing Director & Super Admin',
             'email_verified_at' => now(),
             'password' => Hash::make($plainPassword),
             'is_active' => true,
