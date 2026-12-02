@@ -22,7 +22,8 @@
 <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-white focus:p-3 focus:shadow-lg">Skip to content</a>
 @php
     $currentUser = auth()->user();
-    $homeRoute = $currentUser?->isClient() ? 'portal.dashboard' : 'dashboard';
+    $activeUser = $effectiveUser ?? $currentUser;
+    $homeRoute = $activeUser?->isClient() ? 'portal.dashboard' : 'dashboard';
     $orgLabel = 'orbitouch outsourcing private limited';
     $navigation = $currentUser?->isClient() ? [
         'Client workspace' => [
@@ -101,18 +102,51 @@
                 <x-icon name="search" class="size-5" />
             </button>
 
-            <!-- Team / Alerts Icon with Badge (IntelloHire Top-Right #1) -->
+            <!-- Online Team Presence Badge & Dropdown (IntelloHire Screenshot 4) -->
             @if($currentUser && !$currentUser->isClient())
-                <a href="{{ $currentUser->isSuperAdmin() ? route('admin.users') : ($currentUser->hasPermission('teams.manage') ? route('admin.teams') : route('my-work')) }}"
-                   class="topbar-icon-btn"
-                   title="{{ $currentUser->isSuperAdmin() ? 'Manage Team' : 'My Team & Work' }}">
-                    <x-icon name="users" class="size-5" />
-                    @if($unreadNotificationsCount)
+                <div class="relative" x-data="{ onlineOpen: false }" @click.outside="onlineOpen = false">
+                    <button type="button" @click="onlineOpen = !onlineOpen" class="topbar-icon-btn" title="Online Team Members ({{ $onlineUsersCount ?? 1 }} online)" aria-label="Online team members">
+                        <x-icon name="users" class="size-5" />
                         <span class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-400 px-1 text-[10px] font-bold text-slate-950 shadow-xs">
-                            {{ $unreadNotificationsCount > 99 ? '99+' : $unreadNotificationsCount }}
+                            {{ $onlineUsersCount ?? 1 }}
                         </span>
-                    @endif
-                </a>
+                    </button>
+
+                    <div x-show="onlineOpen" x-cloak class="absolute right-0 z-50 mt-2 w-64 overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-2xl">
+                        <div class="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs">
+                            <span class="font-bold text-slate-800">Online Now ({{ $onlineUsersCount ?? 1 }})</span>
+                            @if($currentUser->isSuperAdmin())
+                                <a href="{{ route('admin.users') }}" class="font-semibold text-violet-700 hover:underline">Manage Team</a>
+                            @endif
+                        </div>
+                        <div class="max-h-72 divide-y divide-slate-100 overflow-y-auto py-1 text-xs">
+                            @forelse($onlineUsers ?? [] as $ou)
+                                <div class="flex items-center justify-between gap-2 px-3.5 py-2 hover:bg-violet-50/60">
+                                    <div class="flex min-w-0 items-center gap-2.5">
+                                        <span class="size-2.5 shrink-0 rounded-full bg-emerald-500 ring-2 ring-emerald-200"></span>
+                                        <div class="min-w-0">
+                                            <div class="truncate font-semibold text-slate-900">{{ $ou->name }}</div>
+                                            <div class="truncate text-[10px] text-slate-400">{{ $ou->role?->name ?? 'Employee' }}</div>
+                                        </div>
+                                    </div>
+                                    @if($currentUser->isSuperAdmin() && $ou->id !== $currentUser->id)
+                                        <form method="POST" action="{{ route('view-as.switch') }}">
+                                            @csrf
+                                            <input type="hidden" name="user_id" value="{{ $ou->id }}">
+                                            <button type="submit" class="shrink-0 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-600 hover:text-white">
+                                                View As
+                                            </button>
+                                        </form>
+                                    @elseif($ou->id === $currentUser->id)
+                                        <span class="shrink-0 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-700">You</span>
+                                    @endif
+                                </div>
+                            @empty
+                                <div class="px-3.5 py-4 text-center text-slate-400">No active users detected.</div>
+                            @endforelse
+                        </div>
+                    </div>
+                </div>
             @endif
 
             <!-- Notifications Bell -->
@@ -144,6 +178,21 @@
             </form>
         </div>
     </header>
+
+    @if(!empty($viewAsUser))
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-950 sm:px-6">
+            <div class="flex items-center gap-2">
+                <span class="size-2.5 rounded-full bg-amber-500"></span>
+                <span>Viewing Portal As: <strong>{{ $viewAsUser->name }}</strong> ({{ $viewAsUser->role?->name ?? 'Employee' }}) — Showing their exact workspace & permissions.</span>
+            </div>
+            <form method="POST" action="{{ route('view-as.exit') }}">
+                @csrf
+                <button type="submit" class="rounded-lg bg-slate-900 px-3 py-1 text-xs font-bold text-white hover:bg-slate-800">
+                    ← Exit View As (Return to Admin)
+                </button>
+            </form>
+        </div>
+    @endif
 
     <!-- Slide-Over All Modules Navigation Drawer -->
     <div x-show="mobileMenuOpen" x-cloak @click="mobileMenuOpen = false" class="fixed inset-0 z-40 bg-slate-950/35 backdrop-blur-2xs" aria-hidden="true"></div>

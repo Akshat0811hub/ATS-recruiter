@@ -91,6 +91,12 @@ RUN mkdir -p \
        ATS_INITIAL_ADMIN_EMAIL="admin@orbitouch-hr.com" \
        ATS_INITIAL_ADMIN_PASSWORD="Raamjii@001" \
        php artisan migrate --force --seed --no-interaction \
+    && APP_ENV=production \
+       APP_KEY="base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" \
+       DB_CONNECTION=sqlite \
+       DB_DATABASE=/opt/ats-seed/database.sqlite \
+       ATS_INITIAL_ADMIN_PASSWORD="Raamjii@001" \
+       php artisan ats:provision-team --force --no-interaction \
     && cp scripts/vercel-entrypoint.sh /usr/local/bin/vercel-entrypoint.sh \
     && sed -i 's/\r$//' /usr/local/bin/vercel-entrypoint.sh \
     && chmod +x /usr/local/bin/vercel-entrypoint.sh

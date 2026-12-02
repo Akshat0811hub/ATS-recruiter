@@ -137,24 +137,38 @@
 
     <!-- "View As" Recruiter Selector Bar (For Admin / Manager / Team Leader) -->
     @if(!$user->isRecruiter())
-        <form method="GET" action="{{ route('dashboard') }}" class="flex flex-wrap items-center gap-2.5">
-            <input type="hidden" name="period" value="{{ $effectivePeriod }}">
-            <select name="recruiter_id" aria-label="Select recruiter to view as" class="h-9 min-w-48 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 shadow-2xs">
-                <option value="">All Team Members</option>
-                @foreach($recruiters as $rec)
-                    <option value="{{ $rec->id }}" @selected(($filters['recruiter_id'] ?? '') == $rec->id)>{{ $rec->name }}</option>
-                @endforeach
-            </select>
-            <button type="submit" class="h-9 rounded-lg border border-emerald-500 bg-emerald-50/70 px-4 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
-                View As
-            </button>
-            @if($viewingAsUser)
-                <span class="inline-flex items-center gap-2 rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-800">
-                    Viewing dashboard as: {{ $viewingAsUser->name }}
-                    <a href="{{ route('dashboard', ['period' => $effectivePeriod]) }}" class="text-violet-500 hover:text-violet-900" title="Clear View As">✕</a>
-                </span>
-            @endif
-        </form>
+        @if($user->isSuperAdmin())
+            <form method="POST" action="{{ route('view-as.switch') }}" class="flex flex-wrap items-center gap-2.5">
+                @csrf
+                <select name="user_id" aria-label="Select employee to view portal as" class="h-9 min-w-52 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 shadow-2xs">
+                    <option value="{{ $user->id }}">{{ $user->name }} (Admin — All Team)</option>
+                    @foreach($recruiters as $rec)
+                        <option value="{{ $rec->id }}" @selected(($viewingAsUser?->id ?? '') == $rec->id)>{{ $rec->name }}</option>
+                    @endforeach
+                </select>
+                <button type="submit" class="h-9 rounded-lg border border-emerald-500 bg-emerald-50/70 px-4 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
+                    View As
+                </button>
+                @if($viewingAsUser)
+                    <span class="inline-flex items-center gap-2 rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-800">
+                        Viewing as: {{ $viewingAsUser->name }}
+                    </span>
+                @endif
+            </form>
+        @else
+            <form method="GET" action="{{ route('dashboard') }}" class="flex flex-wrap items-center gap-2.5">
+                <input type="hidden" name="period" value="{{ $effectivePeriod }}">
+                <select name="recruiter_id" aria-label="Select recruiter to view as" class="h-9 min-w-48 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 shadow-2xs">
+                    <option value="">All Team Members</option>
+                    @foreach($recruiters as $rec)
+                        <option value="{{ $rec->id }}" @selected(($filters['recruiter_id'] ?? '') == $rec->id)>{{ $rec->name }}</option>
+                    @endforeach
+                </select>
+                <button type="submit" class="h-9 rounded-lg border border-emerald-500 bg-emerald-50/70 px-4 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
+                    View As
+                </button>
+            </form>
+        @endif
     @endif
 
     <!-- Analytics Section: Date Filter + # CVs Sent Timeline + 6 KPI Cards -->

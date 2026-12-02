@@ -152,9 +152,70 @@
     </div>
 
 
-    <div x-show="showCreateModal" x-cloak role="dialog" aria-modal="true" aria-labelledby="add-candidate-title" @click.self="showCreateModal = false" @keydown.escape.window="showCreateModal = false" class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/30 p-4 pt-[5vh]">
-        <section class="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl">
-            <div class="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-6 py-4"><div><h2 id="add-candidate-title" class="text-lg font-semibold">Add candidate</h2><p class="mt-1 text-sm text-slate-500">Start with the essentials. Add more details when you have them.</p></div><button type="button" @click="showCreateModal = false" class="icon-button" aria-label="Close candidate form"><x-icon name="close" /></button></div>
+    <div x-show="showCreateModal" x-cloak role="dialog" aria-modal="true" aria-labelledby="add-candidate-title" @click.self="showCreateModal = false" @keydown.escape.window="showCreateModal = false" class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/35 p-4 pt-[4vh]">
+        <section class="w-full max-w-2xl max-h-[92dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl"
+                 x-data="{
+                    parsingResume: false,
+                    parseMessage: '',
+                    parseError: '',
+                    async autoParseResume(event) {
+                        const input = event.target;
+                        if (!input.files || !input.files.length) return;
+                        const file = input.files[0];
+                        this.parsingResume = true;
+                        this.parseMessage = '';
+                        this.parseError = '';
+                        try {
+                            const fd = new FormData();
+                            fd.append('resume_file', file);
+                            const res = await fetch('{{ route('candidates.parse-resume') }}', {
+                                method: 'POST',
+                                headers: {
+                                    'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]')?.content || '',
+                                    'Accept': 'application/json'
+                                },
+                                body: fd
+                            });
+                            if (!res.ok) {
+                                const errJson = await res.json().catch(() => ({}));
+                                throw new Error(errJson.message || 'Could not auto-read this resume file.');
+                            }
+                            const json = await res.json();
+                            const d = json.data || {};
+                            const form = input.closest('form');
+                            const setVal = (name, val) => {
+                                if (val === null || val === undefined || val === '') return;
+                                const el = form.querySelector('[name=' + name + ']');
+                                if (el && !el.value) el.value = val;
+                            };
+                            setVal('full_name', d.full_name);
+                            setVal('mobile_number', d.mobile_number);
+                            setVal('email', d.email);
+                            setVal('current_location', d.current_location);
+                            setVal('total_experience', d.total_experience);
+                            setVal('notice_period_days', d.notice_period_days);
+                            setVal('current_ctc', d.current_ctc);
+                            setVal('expected_ctc', d.expected_ctc);
+                            setVal('skills_csv', d.skills_csv);
+
+                            if (d.current_ctc !== null || d.expected_ctc !== null || d.total_experience !== null || d.skills_csv) {
+                                const det = form.querySelector('details');
+                                if (det) det.open = true;
+                            }
+
+                            if (d.detected_fields && d.detected_fields.length) {
+                                this.parseMessage = '✦ Auto-fetched from resume: ' + d.detected_fields.join(', ') + '. Please review and click Save.';
+                            } else {
+                                this.parseMessage = 'Resume attached! This appears to be a scanned/image PDF — please enter details manually.';
+                            }
+                        } catch (e) {
+                            this.parseError = e.message;
+                        } finally {
+                            this.parsingResume = false;
+                        }
+                    }
+                 }">
+            <div class="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-6 py-4"><div><h2 id="add-candidate-title" class="text-lg font-bold text-slate-900">Add Candidate (Auto-Fill from Resume)</h2><p class="mt-0.5 text-xs text-slate-500">Upload a resume first to automatically fetch Name, Phone, Email, Current CTC, Expected CTC & Skills.</p></div><button type="button" @click="showCreateModal = false" class="icon-button" aria-label="Close candidate form"><x-icon name="close" /></button></div>
             <form method="POST" action="{{ route('candidates.store') }}" enctype="multipart/form-data" class="space-y-5 p-6">
                 @csrf
                 <input type="hidden" name="_form" value="candidate_create">
@@ -167,7 +228,18 @@
                         <ul class="mt-1 list-inside list-disc">@foreach($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul>
                     </div>
                 @endif
-                <p class="text-sm text-slate-500">Fields marked * are required.</p>
+
+                <!-- Smart Resume Auto-Parse Dropzone -->
+                <div class="rounded-xl border-2 border-dashed border-violet-300 bg-gradient-to-r from-violet-50/70 to-emerald-50/40 p-4">
+                    <label class="block text-xs font-bold text-violet-950">
+                        ⚡ Upload Resume to Auto-Fetch Details <span class="font-normal text-slate-500">(PDF, DOC, DOCX, RTF, TXT)</span>
+                        <input type="file" name="resume_file" accept=".pdf,.doc,.docx,.rtf,.txt" @change="autoParseResume($event)" class="mt-2 block w-full rounded-lg border border-violet-200 bg-white p-2.5 text-xs">
+                    </label>
+                    <p x-show="parsingResume" x-cloak class="mt-2 text-xs font-semibold text-violet-700">Reading resume and extracting Name, Phone, Email & CTC…</p>
+                    <p x-show="parseMessage" x-cloak x-text="parseMessage" class="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800"></p>
+                    <p x-show="parseError" x-cloak x-text="parseError" class="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700"></p>
+                </div>
+
                 <div class="grid gap-4 sm:grid-cols-2">
                     <label class="text-sm font-medium">Full name *<input type="text" name="full_name" value="{{ old('full_name') }}" autocomplete="name" required class="field mt-1"></label>
                     <label class="text-sm font-medium">Mobile number *<input type="tel" name="mobile_number" value="{{ old('mobile_number') }}" autocomplete="tel" required class="field mt-1" placeholder="e.g. +91 98765 43210"></label>
@@ -176,9 +248,8 @@
                     <label class="text-sm font-medium">Source<select name="source" class="field mt-1">@foreach((array) $sources as $source)<option value="{{ $source }}" @selected(old('source') === $source)>{{ $source }}</option>@endforeach</select></label>
                     <label class="text-sm font-medium">Add to a job<select name="job_requirement_id" class="field mt-1"><option value="">Choose later</option>@foreach($activeJobs as $job)<option value="{{ $job->id }}" @selected(old('job_requirement_id') == $job->id)>{{ $job->title }} · {{ $job->client?->company_name }}</option>@endforeach</select></label>
                 </div>
-                <label class="block text-sm font-medium">Resume <span class="font-normal text-slate-500">(optional)</span><input type="file" name="resume_file" accept=".pdf,.doc,.docx" class="mt-2 block w-full rounded-lg border border-dashed border-slate-300 p-3 text-sm"><span class="mt-1 block text-xs font-normal text-slate-500">PDF, DOC or DOCX. Up to 10 MB. @if($errors->any())Please select the file again before saving.@endif</span></label>
                 <label class="block text-sm font-medium">Candidate consent<select name="consent_status" class="field mt-1"><option value="pending" @selected(old('consent_status', 'pending') === 'pending')>Consent pending</option><option value="granted" @selected(old('consent_status') === 'granted')>Candidate has given consent</option></select><span class="mt-1 block text-xs font-normal text-slate-500">Record consent only after the candidate has agreed.</span></label>
-                <details class="rounded-lg border border-slate-200" @if($errors->any()) open @endif><summary class="p-4 text-sm font-semibold text-slate-700">Experience, salary & other details <span class="font-normal text-slate-500">(optional)</span></summary><div class="grid gap-4 border-t border-slate-200 p-4 sm:grid-cols-2">
+                <details class="rounded-lg border border-slate-200" @if($errors->any()) open @endif><summary class="p-4 text-sm font-semibold text-slate-700">Experience, salary & other details <span class="font-normal text-slate-500">(auto-filled if present in resume)</span></summary><div class="grid gap-4 border-t border-slate-200 p-4 sm:grid-cols-2">
                     @foreach([
                         ['alternate_number', 'Alternate phone', 'tel'], ['preferred_location', 'Preferred location', 'text'], ['current_employer', 'Current employer', 'text'], ['current_designation', 'Current role', 'text'], ['qualifications', 'Qualifications', 'text'], ['total_experience', 'Total experience (years)', 'number'], ['relevant_experience', 'Relevant experience (years)', 'number'], ['notice_period_days', 'Notice period (days)', 'number'], ['current_ctc', 'Current annual CTC (INR)', 'number'], ['expected_ctc', 'Expected annual CTC (INR)', 'number'],
                     ] as [$field, $label, $type])

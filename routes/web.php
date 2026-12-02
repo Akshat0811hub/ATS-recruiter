@@ -29,6 +29,8 @@ Route::post('/invite/{token}', [AuthController::class, 'acceptInvite'])->name('i
 // Authenticated Routes
 Route::middleware(['auth'])->group(function () {
     Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
+    Route::post('/view-as', [AuthController::class, 'switchViewAs'])->name('view-as.switch');
+    Route::post('/view-as/exit', [AuthController::class, 'exitViewAs'])->name('view-as.exit');
     Route::get('/two-factor/challenge', [AuthController::class, 'showTwoFactorChallenge'])->name('two-factor.challenge');
     Route::post('/two-factor/challenge', [AuthController::class, 'verifyTwoFactorChallenge'])->name('two-factor.verify');
 
@@ -78,32 +80,37 @@ Route::middleware(['auth'])->group(function () {
         // Clients
         Route::get('/clients', [ClientController::class, 'index'])->name('clients.index');
         Route::get('/clients/{client}', [ClientController::class, 'show'])->name('clients.show');
-        Route::middleware(['role_or_permission:clients.manage,super_admin,manager'])->group(function () {
+        Route::middleware(['role_or_permission:clients.manage,clients.create'])->group(function () {
             Route::post('/clients', [ClientController::class, 'store'])->name('clients.store');
             Route::put('/clients/{client}', [ClientController::class, 'update'])->name('clients.update');
             Route::post('/clients/{client}/contacts', [ClientController::class, 'storeContact'])->name('clients.contacts.store');
         });
 
-        // Job Requirements & Assignments
+        // Job Requirements & Assignments (dynamically governed by Settings -> Access Control)
         Route::get('/jobs', [JobRequirementController::class, 'index'])->name('jobs.index');
-        Route::middleware(['role_or_permission:jobs.create,super_admin,manager,team_leader'])->group(function () {
+        Route::middleware(['role_or_permission:jobs.create'])->group(function () {
             Route::get('/jobs/create', [JobRequirementController::class, 'create'])->name('jobs.create');
             Route::post('/jobs', [JobRequirementController::class, 'store'])->name('jobs.store');
+            Route::post('/jobs/{job}/duplicate', [JobRequirementController::class, 'duplicate'])->name('jobs.duplicate');
+        });
+        Route::middleware(['role_or_permission:jobs.update,jobs.create'])->group(function () {
             Route::get('/jobs/{job}/edit', [JobRequirementController::class, 'edit'])->name('jobs.edit');
             Route::put('/jobs/{job}', [JobRequirementController::class, 'update'])->name('jobs.update');
             Route::delete('/jobs/{job}', [JobRequirementController::class, 'destroy'])->name('jobs.destroy');
             Route::post('/jobs/{job}/archive', [JobRequirementController::class, 'toggleArchive'])->name('jobs.archive');
-            Route::post('/jobs/{job}/assign', [JobRequirementController::class, 'assignRecruiters'])->name('jobs.assign');
-            Route::post('/jobs/{job}/assign-team', [JobRequirementController::class, 'syncTeamAssignments'])->name('jobs.assign-team');
             Route::post('/jobs/{job}/commercial', [JobRequirementController::class, 'updateCommercial'])->name('jobs.commercial');
             Route::post('/jobs/{job}/interview-rounds', [JobRequirementController::class, 'addInterviewRoundDefinition'])->name('jobs.interview-rounds.store');
-            Route::post('/jobs/{job}/duplicate', [JobRequirementController::class, 'duplicate'])->name('jobs.duplicate');
+        });
+        Route::middleware(['role_or_permission:jobs.assign'])->group(function () {
+            Route::post('/jobs/{job}/assign', [JobRequirementController::class, 'assignRecruiters'])->name('jobs.assign');
+            Route::post('/jobs/{job}/assign-team', [JobRequirementController::class, 'syncTeamAssignments'])->name('jobs.assign-team');
         });
         Route::get('/jobs/{job}', [JobRequirementController::class, 'show'])->name('jobs.show');
 
         // Candidates & Duplicate Detection
         Route::get('/candidates', [CandidateController::class, 'index'])->name('candidates.index');
         Route::get('/candidates/check-duplicates', [CandidateController::class, 'checkDuplicates'])->name('candidates.check-duplicates');
+        Route::post('/candidates/parse-resume', [CandidateController::class, 'parseResume'])->name('candidates.parse-resume');
         Route::get('/candidates/import-template', [CandidateController::class, 'downloadImportTemplate'])->name('candidates.import-template');
         Route::post('/candidates/import', [CandidateController::class, 'import'])->middleware('role_or_permission:candidates.import,super_admin,manager,team_leader')->name('candidates.import');
         Route::get('/candidates/export', [CandidateController::class, 'export'])->middleware('role_or_permission:candidates.export,super_admin,manager')->name('candidates.export');
@@ -171,10 +178,13 @@ Route::middleware(['auth'])->group(function () {
             Route::post('/credentials/{user}/reset', [AdministrationController::class, 'issueUserPassword'])->name('credentials.reset');
 
             Route::get('/roles', [AdministrationController::class, 'roles'])->name('roles');
+            Route::post('/roles', [AdministrationController::class, 'storeRole'])->name('roles.store');
             Route::put('/roles/{role}/permissions', [AdministrationController::class, 'updateRolePermissions'])->name('roles.permissions.update');
+            Route::put('/access-control', [AdministrationController::class, 'updateAccessControl'])->name('access-control.update');
 
             Route::get('/settings', [AdministrationController::class, 'settings'])->name('settings');
             Route::put('/settings', [AdministrationController::class, 'updateSettings'])->name('settings.update');
+            Route::put('/settings/module', [AdministrationController::class, 'updateModuleSettings'])->name('settings.module');
 
             Route::get('/email-templates', [AdministrationController::class, 'emailTemplates'])->name('email-templates');
             Route::put('/email-templates/{emailTemplate}', [AdministrationController::class, 'updateEmailTemplate'])->name('email-templates.update');

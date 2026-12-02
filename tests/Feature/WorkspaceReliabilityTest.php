@@ -22,6 +22,7 @@ use App\Models\Team;
 use App\Models\User;
 use App\Services\PipelineService;
 use App\Services\StorageManagementService;
+use App\Services\TeamProvisioningService;
 use App\Services\TwoFactorService;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -964,5 +965,113 @@ class WorkspaceReliabilityTest extends TestCase
         $this->assertSame($usersBefore, User::withTrashed()->count());
         $this->assertSame($clientsBefore, Client::withTrashed()->count());
         $this->assertSame($candidatesBefore, Candidate::withTrashed()->count());
+    }
+
+    public function test_part2_recruiter_report_online_view_as_access_control_resume_parser_and_18_team_roster(): void
+    {
+        // 1. Recruiter Report 4 sub-tabs render cleanly
+        foreach (['recruiter', 'interview', 'revenue', 'funnel'] as $tab) {
+            $this->actingAs($this->superAdmin)
+                ->get("/management/recruiter-performance?tab={$tab}&period=all")
+                ->assertOk();
+        }
+        $this->actingAs($this->superAdmin)
+            ->get('/management/recruiter-performance?tab=recruiter&period=all')
+            ->assertSee('# CVs sent to client by Recruiter')
+            ->assertSee('Candidates Source Pie Chart');
+
+        // 2. Global View As Switcher + Online Presence Heartbeat
+        $this->actingAs($this->superAdmin)
+            ->post('/view-as', ['user_id' => $this->recruiter1->id])
+            ->assertRedirect('/dashboard');
+
+        $this->actingAs($this->superAdmin)
+            ->get('/dashboard')
+            ->assertOk()
+            ->assertSee('Viewing Portal As:')
+            ->assertSee($this->recruiter1->name);
+
+        $this->actingAs($this->superAdmin)
+            ->post('/view-as/exit')
+            ->assertRedirect('/dashboard');
+
+        // 3. Settings -> Access Control + Custom Role dynamically governs who can Add Job
+        $this->actingAs($this->superAdmin)
+            ->get('/admin/settings?tab=access_control')
+            ->assertOk()
+            ->assertSee('Access Control')
+            ->assertSee('Add Job')
+            ->assertSee('Restrict Talent Pool');
+
+        $this->actingAs($this->superAdmin)
+            ->post('/admin/roles', ['name' => 'Senior Recruiter', 'description' => 'Senior sourcing specialist'])
+            ->assertRedirect('/admin/settings?tab=access_control');
+        $this->assertDatabaseHas('roles', ['slug' => 'senior_recruiter']);
+
+        $recruiterRole = Role::where('slug', 'recruiter')->firstOrFail();
+
+        // Initially recruiter cannot access /jobs/create (403)
+        $this->actingAs($this->recruiter1)->get('/jobs/create')->assertForbidden();
+
+        // Admin grants "Add Job" (jobs.create) to Recruiter via Access Control matrix
+        $this->actingAs($this->superAdmin)->put('/admin/access-control', [
+            'matrix' => [
+                $recruiterRole->id => [
+                    'jobs.create' => '1',
+                ],
+            ],
+        ])->assertRedirect('/admin/settings?tab=access_control');
+
+        $this->recruiter1->refresh();
+        $this->actingAs($this->recruiter1)->get('/jobs/create')->assertOk();
+
+        // 4. Smart Resume Auto-Parser extracts Name, Phone, Email, Current CTC, Expected CTC, Experience, Notice, Location & Skills
+        $resumeContent = implode("\n", [
+            'ROHIT VERMA',
+            'Email: rohit.verma@example.com | Mobile: +91 98765 43210',
+            'Location: Noida',
+            'Total Experience: 4.5 years',
+            'Current CTC: 5.5 LPA',
+            'Expected CTC: 8.0 LPA',
+            'Notice Period: 30 days',
+            'Skills: PHP, Laravel, MySQL, B2B Sales, Excel',
+        ]);
+        $resumeFile = UploadedFile::fake()->createWithContent('rohit_verma_cv.txt', $resumeContent);
+
+        $parseResp = $this->actingAs($this->recruiter1)
+            ->post('/candidates/parse-resume', ['resume_file' => $resumeFile])
+            ->assertOk()
+            ->json('data');
+
+        $this->assertSame('Rohit Verma', $parseResp['full_name']);
+        $this->assertSame('9876543210', $parseResp['mobile_number']);
+        $this->assertSame('rohit.verma@example.com', $parseResp['email']);
+        $this->assertSame(550000, $parseResp['current_ctc']);
+        $this->assertSame(800000, $parseResp['expected_ctc']);
+        $this->assertSame(4.5, (float) $parseResp['total_experience']);
+        $this->assertSame(30, $parseResp['notice_period_days']);
+        $this->assertSame('Noida', $parseResp['current_location']);
+        $this->assertStringContainsString('Laravel', $parseResp['skills_csv']);
+
+        // 5. 18-Employee OrbiTouch Team Roster Provisioning (non-overwriting)
+        $provisioner = app(TeamProvisioningService::class);
+        $res = $provisioner->ensureCompanyTeamRoster(true);
+        $this->assertSame(18, $res['created']);
+
+        $jinendra = User::where('email', 'jinendra@orbitouch-hr.com')->firstOrFail();
+        $sakshi = User::where('email', 'sakshi@orbitouch-hr.com')->firstOrFail();
+        $jyoti = User::where('email', 'jyoti.shah@orbitouch-hr.com')->firstOrFail();
+
+        $this->assertSame('super_admin', $jinendra->roleSlug());
+        $this->assertSame('recruiter', $sakshi->roleSlug());
+        $this->assertSame('team_leader', $jyoti->roleSlug());
+        $this->assertTrue(Hash::check('Sakshi@1234', $sakshi->password));
+        $this->assertTrue(Hash::check('Jyoti@1234', $jyoti->password));
+
+        // Second run must touch 0 accounts even if Sakshi changed her phone
+        $sakshi->update(['phone' => '9999999999']);
+        $res2 = $provisioner->ensureCompanyTeamRoster(false);
+        $this->assertSame(0, $res2['created']);
+        $this->assertSame('9999999999', $sakshi->fresh()->phone);
     }
 }

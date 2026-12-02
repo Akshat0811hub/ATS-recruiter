@@ -116,6 +116,7 @@ class AuthController extends Controller
             'failed_login_attempts' => 0,
             'locked_until' => null,
             'last_login_at' => now(),
+            'last_seen_at' => now(),
             'last_login_ip' => $request->ip(),
         ]);
 
@@ -466,10 +467,46 @@ class AuthController extends Controller
         return back()->with('success', 'All other active browser sessions have been revoked.');
     }
 
+    public function switchViewAs(Request $request)
+    {
+        $admin = Auth::user();
+        if (! $admin || ! $admin->isSuperAdmin()) {
+            abort(403, 'Only Admin can switch portal view as another employee.');
+        }
+
+        $data = $request->validate([
+            'user_id' => ['nullable', 'integer', 'exists:users,id'],
+        ]);
+
+        if (empty($data['user_id']) || (int) $data['user_id'] === $admin->id) {
+            $request->session()->forget('view_as_user_id');
+
+            return redirect()->route('dashboard')->with('status', 'Returned to your Admin workspace view.');
+        }
+
+        $target = User::with('role')->findOrFail($data['user_id']);
+        $request->session()->put('view_as_user_id', $target->id);
+        AuditService::log('admin.view_as_switched', $target, $target->id, null, ['viewed_user' => $target->email]);
+
+        return redirect()->route('dashboard')->with('status', "Now viewing portal as {$target->name} ({$target->role?->name}). Click 'Exit View As' anytime to return.");
+    }
+
+    public function exitViewAs(Request $request)
+    {
+        $request->session()->forget('view_as_user_id');
+
+        return redirect()->route('dashboard')->with('status', 'Switched back to your Admin view.');
+    }
+
     public function logout(Request $request)
     {
         $user = Auth::user();
         if ($user) {
+            try {
+                User::whereKey($user->id)->update(['last_seen_at' => null]);
+            } catch (\Throwable) {
+                // Ignore if column not yet migrated
+            }
             LoginActivity::create([
                 'user_id' => $user->id,
                 'email' => $user->email,
@@ -481,6 +518,7 @@ class AuthController extends Controller
             AuditService::log('auth.logout', $user, $user->id);
         }
 
+        $request->session()->forget('view_as_user_id');
         Auth::logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();

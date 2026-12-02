@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\User;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -22,6 +23,15 @@ class EnsureActiveUser
                 return redirect()->route('login')->withErrors([
                     'email' => 'Your account has been deactivated by an administrator.',
                 ]);
+            }
+
+            // Lightweight online presence heartbeat (at most once per 60 seconds per user)
+            if (! $user->last_seen_at || $user->last_seen_at->lt(now()->subSeconds(60))) {
+                try {
+                    User::whereKey($user->id)->update(['last_seen_at' => now()]);
+                } catch (\Throwable) {
+                    // Safe before migration runs
+                }
             }
 
             // Enforce 2FA verification when enabled on user or mandatory for Super Admin in production

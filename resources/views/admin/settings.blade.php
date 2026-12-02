@@ -1,65 +1,350 @@
 @extends('layouts.app')
 @section('title', 'Settings')
-@section('page_title', 'Settings')
-@section('page_subtitle', 'Manage company details and recruitment preferences.')
+@section('hide_page_header', true)
 
 @section('content')
-<div class="max-w-4xl bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6 text-xs">
-    <form method="POST" action="{{ route('admin.settings.update') }}" class="space-y-4">
-        @csrf
-        @method('PUT')
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-                <label class="block font-semibold mb-1">Company Brand Name *</label>
-                <input type="text" name="company_name" value="{{ $organisation?->name ?? 'OrbiTouch HR & Recruitment Consultants' }}" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-            </div>
-            <div>
-                <label class="block font-semibold mb-1">Legal Entity Name *</label>
-                <input type="text" name="legal_name" value="{{ $organisation?->legal_name ?? 'Orbitouch Outsourcing Private Limited' }}" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-            </div>
-            <div>
-                <label class="block font-semibold mb-1">Default Timezone *</label>
-                <input type="text" name="default_timezone" value="{{ $organisation?->default_timezone ?? 'Asia/Kolkata' }}" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-            </div>
-            <div>
-                <label class="block font-semibold mb-1">Default Currency *</label>
-                <input type="text" name="default_currency" value="{{ $organisation?->default_currency ?? 'INR' }}" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-            </div>
-            <div>
-                <label class="block font-semibold mb-1">Work Day Start (Mon–Sat IST) *</label>
-                <input type="text" name="work_start_time" value="{{ $organisation?->work_start_time ?? '10:00' }}" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-            </div>
-            <div>
-                <label class="block font-semibold mb-1">Work Day End (Mon–Sat IST) *</label>
-                <input type="text" name="work_end_time" value="{{ $organisation?->work_end_time ?? '18:30' }}" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-            </div>
-            <div>
-                <label class="block font-semibold mb-1">Standard Replacement Period (Days) *</label>
-                <input type="number" name="default_replacement_days" value="{{ $organisation?->default_replacement_days ?? 90 }}" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-            </div>
-            <div>
-                <label class="block font-semibold mb-1">DPDP Candidate Data Retention (Months) *</label>
-                <input type="number" name="dpdp_retention_months" value="{{ \App\Models\SystemSetting::getValue('dpdp_retention_months', 36) }}" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-            </div>
-        </div>
+@php
+    $navTabs = [
+        'profile' => ['Profile', 'users'],
+        'company' => ['Company Details', 'building'],
+        'access_control' => ['Access Control', 'settings'],
+        'whatsapp' => ['WhatsApp Configuration', 'send'],
+        'email' => ['Email Configuration', 'mail'],
+        'job_form' => ['Job Form Configuration', 'briefcase'],
+        'candidate_form' => ['Candidate Form Configuration', 'document'],
+        'reminders' => ['Interview Reminder Settings', 'bell'],
+        'finance' => ['Finance Configuration', 'chart'],
+        'publish_job' => ['Publish Job Configuration', 'check'],
+    ];
+    $roleDisplayName = fn ($role) => match ($role->slug) {
+        'team_leader' => 'Team Lead',
+        'manager' => 'BUSINESS MANAGER',
+        default => $role->name,
+    };
+@endphp
 
-        <div>
-            <label class="block font-semibold mb-1">Configurable Candidate Sources (Comma separated)</label>
-            <input type="text" name="candidate_sources"
-                   value="{{ implode(', ', (array)\App\Models\SystemSetting::getValue('candidate_sources', ['Direct Sourcing', 'Naukri', 'LinkedIn Recruiter', 'Employee Referral'])) }}"
-                   class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-        </div>
+<div x-data="{ showNewRoleModal: false }" class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+    <!-- Left Settings Navigation Sidebar (Exact Screenshot 5) -->
+    <aside class="lg:col-span-3">
+        <div class="panel overflow-hidden p-2">
+            <nav class="space-y-0.5 text-xs">
+                @foreach($navTabs as $tKey => [$tLabel, $tIcon])
+                    <a href="{{ route('admin.settings', ['tab' => $tKey]) }}"
+                       class="flex items-center gap-3 rounded-lg px-3.5 py-2.5 font-semibold transition {{ $activeTab === $tKey ? 'bg-violet-50 text-violet-900 shadow-2xs ring-1 ring-violet-200' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900' }}">
+                        <x-icon :name="$tIcon" class="size-4 {{ $activeTab === $tKey ? 'text-violet-700' : 'text-slate-400' }}" />
+                        <span>{{ $tLabel }}</span>
+                    </a>
+                @endforeach
+            </nav>
 
-        <div>
-            <label class="block font-semibold mb-1">Configurable Rejection Reasons (Comma separated)</label>
-            <input type="text" name="rejection_reasons"
-                   value="{{ implode(', ', (array)\App\Models\SystemSetting::getValue('rejection_reasons', ['Technical Skills Gap', 'Salary Expectation Mismatch', 'Notice Period Too Long'])) }}"
-                   class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
+            <div class="mt-3 border-t border-slate-100 pt-3 px-2 space-y-1 text-xs">
+                <a href="{{ route('admin.storage') }}" class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium text-slate-600 hover:bg-slate-50 hover:text-violet-700">
+                    <x-icon name="archive" class="size-4 text-emerald-600" />
+                    <span>Storage #1 / #2 & File Limits</span>
+                </a>
+                <a href="{{ route('admin.credentials') }}" class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium text-slate-600 hover:bg-slate-50 hover:text-violet-700">
+                    <x-icon name="shield" class="size-4 text-violet-600" />
+                    <span>Login Password Vault</span>
+                </a>
+            </div>
         </div>
+    </aside>
 
-        <div class="flex justify-end pt-3 border-t border-slate-200 dark:border-slate-800">
-            <button type="submit" class="px-5 py-2 rounded-lg bg-[#D3003B] text-white font-semibold">Save Business Settings</button>
+    <!-- Right Active Settings Panel -->
+    <section class="lg:col-span-9">
+        @if($activeTab === 'access_control')
+            <!-- ACCESS CONTROL MATRIX (Exact Screenshot 5) -->
+            <div class="panel p-6">
+                <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h1 class="text-xl font-bold text-slate-900">Access Control</h1>
+                        <p class="mt-0.5 text-xs text-slate-500">Control exactly who can Add Job, Edit Job, Add Client, Assign JDs, or browse Talent Pool across your team.</p>
+                    </div>
+                    <button type="button" @click="showNewRoleModal = true" class="btn-emerald text-xs">
+                        <x-icon name="plus" class="size-4" />
+                        New Role
+                    </button>
+                </div>
+
+                <form method="POST" action="{{ route('admin.access-control.update') }}">
+                    @csrf
+                    @method('PUT')
+                    <div class="overflow-x-auto rounded-xl border border-slate-200">
+                        <table class="w-full text-left text-xs">
+                            <thead class="border-b border-slate-200 bg-slate-50 text-slate-700">
+                                <tr>
+                                    <th class="px-5 py-3.5 font-bold">Permissions</th>
+                                    @foreach($accessRoles as $role)
+                                        <th class="px-4 py-3.5 text-center font-bold whitespace-nowrap">{{ $roleDisplayName($role) }}</th>
+                                    @endforeach
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100">
+                                @foreach($accessMatrix as $row)
+                                    @php $inverted = (bool) ($row['inverted'] ?? false); @endphp
+                                    <tr class="transition hover:bg-violet-50/35">
+                                        <td class="px-5 py-3 font-medium text-slate-800">{{ $row['label'] }}</td>
+                                        @foreach($accessRoles as $role)
+                                            @php
+                                                $hasPerm = $role->permissions->contains('slug', $row['slug']);
+                                                $checked = $inverted ? ! $hasPerm : $hasPerm;
+                                            @endphp
+                                            <td class="px-4 py-3 text-center">
+                                                <input type="checkbox"
+                                                       name="matrix[{{ $role->id }}][{{ $row['slug'] }}]"
+                                                       value="1"
+                                                       @checked($checked)
+                                                       class="size-4 cursor-pointer rounded border-slate-300 text-slate-900 accent-slate-900 focus:ring-violet-500">
+                                            </td>
+                                        @endforeach
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div class="mt-5 flex items-center justify-between">
+                        <span class="text-xs text-slate-500">Super Admin (Jinendra Jain) always retains full system access.</span>
+                        <button type="submit" class="btn-primary text-xs">Save Access Control</button>
+                    </div>
+                </form>
+            </div>
+
+        @elseif($activeTab === 'company')
+            <div class="panel p-6 text-xs">
+                <h1 class="mb-4 text-xl font-bold text-slate-900">Company Details</h1>
+                <form method="POST" action="{{ route('admin.settings.update') }}" class="space-y-4">
+                    @csrf
+                    @method('PUT')
+                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                            <label class="mb-1 block font-semibold">Company Brand Name *</label>
+                            <input type="text" name="company_name" value="{{ $organisation?->name ?? 'OrbiTouch HR & Recruitment Consultants' }}" required class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold">Legal Entity Name *</label>
+                            <input type="text" name="legal_name" value="{{ $organisation?->legal_name ?? 'Orbitouch Outsourcing Private Limited' }}" required class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold">Default Timezone *</label>
+                            <input type="text" name="default_timezone" value="{{ $organisation?->default_timezone ?? 'Asia/Kolkata' }}" required class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold">Default Currency *</label>
+                            <input type="text" name="default_currency" value="{{ $organisation?->default_currency ?? 'INR' }}" required class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold">Work Start Time *</label>
+                            <input type="text" name="work_start_time" value="{{ $organisation?->work_start_time ?? '10:00' }}" required class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold">Work End Time *</label>
+                            <input type="text" name="work_end_time" value="{{ $organisation?->work_end_time ?? '18:30' }}" required class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold">Default Replacement Days *</label>
+                            <input type="number" name="default_replacement_days" value="{{ $organisation?->default_replacement_days ?? 90 }}" required class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold">DPDP Retention (Months) *</label>
+                            <input type="number" name="dpdp_retention_months" value="{{ \App\Models\SystemSetting::getValue('dpdp_retention_months', 36) }}" required class="field text-xs">
+                        </div>
+                    </div>
+                    <div class="flex justify-end pt-3 border-t border-slate-100">
+                        <button type="submit" class="btn-primary text-xs">Save Company Details</button>
+                    </div>
+                </form>
+            </div>
+
+        @elseif($activeTab === 'profile')
+            <div class="panel p-6 text-xs">
+                <div class="flex items-center justify-between border-b border-slate-100 pb-4">
+                    <div>
+                        <h1 class="text-xl font-bold text-slate-900">Your Profile & Security</h1>
+                        <p class="mt-0.5 text-slate-500">{{ auth()->user()->name }} · {{ auth()->user()->email }}</p>
+                    </div>
+                    <a href="{{ route('profile.show') }}" class="btn-primary text-xs">Open Full Profile & 2FA Settings →</a>
+                </div>
+                <dl class="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div class="rounded-xl border border-slate-200 p-4"><dt class="text-slate-400">Role</dt><dd class="mt-1 font-bold text-slate-900">{{ auth()->user()->role?->name }}</dd></div>
+                    <div class="rounded-xl border border-slate-200 p-4"><dt class="text-slate-400">Phone</dt><dd class="mt-1 font-bold text-slate-900">{{ auth()->user()->phone ?: 'Not set' }}</dd></div>
+                    <div class="rounded-xl border border-slate-200 p-4"><dt class="text-slate-400">Two-Factor Auth</dt><dd class="mt-1 font-bold text-emerald-700">{{ auth()->user()->two_factor_enabled ? 'Active' : 'Optional' }}</dd></div>
+                </dl>
+            </div>
+
+        @elseif($activeTab === 'whatsapp')
+            <div class="panel p-6 text-xs">
+                <h1 class="mb-4 text-xl font-bold text-slate-900">WhatsApp Configuration</h1>
+                <form method="POST" action="{{ route('admin.settings.module') }}" class="space-y-4">
+                    @csrf @method('PUT')
+                    <input type="hidden" name="tab" value="whatsapp">
+                    <div>
+                        <label class="mb-1 block font-semibold">Click-to-WhatsApp Candidate Outreach</label>
+                        <select name="whatsapp_enabled" class="field max-w-xs text-xs">
+                            <option value="1" @selected($moduleSettings['whatsapp_enabled'] == '1')>Enabled</option>
+                            <option value="0" @selected($moduleSettings['whatsapp_enabled'] == '0')>Disabled</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="mb-1 block font-semibold">Default WhatsApp Greeting Template</label>
+                        <textarea name="whatsapp_greeting" rows="3" class="field text-xs">{{ $moduleSettings['whatsapp_greeting'] }}</textarea>
+                    </div>
+                    <div class="flex justify-end"><button type="submit" class="btn-primary text-xs">Save WhatsApp Settings</button></div>
+                </form>
+            </div>
+
+        @elseif($activeTab === 'email')
+            <div class="panel p-6 text-xs space-y-4">
+                <div class="flex items-center justify-between">
+                    <div>
+                        <h1 class="text-xl font-bold text-slate-900">Email Configuration & Templates</h1>
+                        <p class="mt-0.5 text-slate-500">Active Mailer: <strong>{{ config('mail.default') }}</strong> · From: <strong>{{ config('mail.from.address') }}</strong></p>
+                    </div>
+                    <a href="{{ route('admin.email-templates') }}" class="btn-primary text-xs">Edit All {{ $emailTemplates->count() }} Email Templates →</a>
+                </div>
+                <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    @foreach($emailTemplates->take(6) as $tpl)
+                        <div class="rounded-xl border border-slate-200 p-3.5">
+                            <div class="font-bold text-slate-900">{{ $tpl->name }}</div>
+                            <div class="mt-0.5 truncate text-[11px] text-slate-500">{{ $tpl->subject }}</div>
+                        </div>
+                    @endforeach
+                </div>
+            </div>
+
+        @elseif($activeTab === 'job_form' || $activeTab === 'candidate_form')
+            <div class="panel p-6 text-xs space-y-5">
+                <div class="flex items-center justify-between">
+                    <div>
+                        <h1 class="text-xl font-bold text-slate-900">{{ $activeTab === 'job_form' ? 'Job Form Configuration' : 'Candidate Form Configuration' }}</h1>
+                        <p class="mt-0.5 text-slate-500">Manage custom fields, resume auto-parsing, and file upload size limits.</p>
+                    </div>
+                    <a href="{{ route('admin.custom-fields') }}" class="btn-secondary text-xs">Manage Custom Fields →</a>
+                </div>
+
+                @if($activeTab === 'candidate_form')
+                    <form method="POST" action="{{ route('admin.settings.module') }}" class="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
+                        @csrf @method('PUT')
+                        <input type="hidden" name="tab" value="candidate_form">
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                                <div class="font-bold text-emerald-950">Smart Resume Auto-Fetch (Name, Phone, Email, Current CTC, Expected CTC)</div>
+                                <div class="text-[11px] text-slate-600">Automatically extracts candidate fields the moment a PDF/DOCX resume is selected.</div>
+                            </div>
+                            <select name="resume_auto_parse_enabled" class="field w-36 text-xs">
+                                <option value="1" @selected($moduleSettings['resume_auto_parse_enabled'] == '1')>Enabled</option>
+                                <option value="0" @selected($moduleSettings['resume_auto_parse_enabled'] == '0')>Disabled</option>
+                            </select>
+                        </div>
+                        <div class="flex justify-end"><button type="submit" class="btn-emerald text-xs">Save Candidate Form Config</button></div>
+                    </form>
+                @endif
+
+                <div class="space-y-2">
+                    @foreach($customFields->where('entity_type', $activeTab === 'job_form' ? 'job_requirement' : 'candidate') as $cf)
+                        <div class="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-2.5">
+                            <div><strong>{{ $cf->field_label }}</strong> <span class="ml-1 font-mono text-[10px] text-slate-400">({{ $cf->field_type }})</span></div>
+                            <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-bold">{{ $cf->is_required ? 'Required' : 'Optional' }}</span>
+                        </div>
+                    @endforeach
+                </div>
+            </div>
+
+        @elseif($activeTab === 'reminders')
+            <div class="panel p-6 text-xs">
+                <h1 class="mb-4 text-xl font-bold text-slate-900">Interview Reminder Settings</h1>
+                <form method="POST" action="{{ route('admin.settings.module') }}" class="space-y-4">
+                    @csrf @method('PUT')
+                    <input type="hidden" name="tab" value="reminders">
+                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                            <label class="mb-1 block font-semibold">Reminder Lead Time (Hours Before Interview)</label>
+                            <input type="number" min="1" max="48" name="interview_reminder_hours" value="{{ $moduleSettings['interview_reminder_hours'] }}" class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold">Daily Morning Digest Time (IST)</label>
+                            <input type="text" name="interview_daily_digest_time" value="{{ $moduleSettings['interview_daily_digest_time'] }}" class="field text-xs">
+                        </div>
+                    </div>
+                    <div class="flex justify-end"><button type="submit" class="btn-primary text-xs">Save Reminder Settings</button></div>
+                </form>
+            </div>
+
+        @elseif($activeTab === 'finance')
+            <div class="panel p-6 text-xs">
+                <h1 class="mb-4 text-xl font-bold text-slate-900">Finance Configuration</h1>
+                <form method="POST" action="{{ route('admin.settings.module') }}" class="space-y-4">
+                    @csrf @method('PUT')
+                    <input type="hidden" name="tab" value="finance">
+                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                        <div>
+                            <label class="mb-1 block font-semibold">Default Placement Fee (%)</label>
+                            <input type="number" step="0.01" name="finance_default_fee_pct" value="{{ $moduleSettings['finance_default_fee_pct'] }}" class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold">GST Tax Rate (%)</label>
+                            <input type="number" step="0.01" name="finance_gst_pct" value="{{ $moduleSettings['finance_gst_pct'] }}" class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold">Default Payment Terms (Days)</label>
+                            <input type="number" name="finance_payment_terms_days" value="{{ $moduleSettings['finance_payment_terms_days'] }}" class="field text-xs">
+                        </div>
+                    </div>
+                    <div class="flex justify-end"><button type="submit" class="btn-primary text-xs">Save Finance Configuration</button></div>
+                </form>
+            </div>
+
+        @elseif($activeTab === 'publish_job')
+            <div class="panel p-6 text-xs">
+                <h1 class="mb-4 text-xl font-bold text-slate-900">Publish Job Configuration</h1>
+                <form method="POST" action="{{ route('admin.settings.module') }}" class="space-y-4">
+                    @csrf @method('PUT')
+                    <input type="hidden" name="tab" value="publish_job">
+                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                            <label class="mb-1 block font-semibold">Default Status When Job Published</label>
+                            <select name="publish_default_status" class="field text-xs">
+                                <option value="approved" @selected($moduleSettings['publish_default_status'] === 'approved')>Approved / Live Immediately</option>
+                                <option value="draft" @selected($moduleSettings['publish_default_status'] === 'draft')>Draft (Requires Admin Approval)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold">Auto-Notify Assigned Recruiters on Publish</label>
+                            <select name="publish_notify_recruiters" class="field text-xs">
+                                <option value="1" @selected($moduleSettings['publish_notify_recruiters'] == '1')>Yes — Notify Immediately</option>
+                                <option value="0" @selected($moduleSettings['publish_notify_recruiters'] == '0')>No — Silent Assignment</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="flex justify-end"><button type="submit" class="btn-primary text-xs">Save Publish Configuration</button></div>
+                </form>
+            </div>
+        @endif
+    </section>
+
+    <!-- + New Role Modal -->
+    <div x-show="showNewRoleModal" x-cloak role="dialog" aria-modal="true" @keydown.escape.window="showNewRoleModal = false" class="dialog-backdrop">
+        <div @click.away="showNewRoleModal = false" class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-xs shadow-2xl">
+            <div class="flex items-center justify-between border-b border-slate-200 pb-3">
+                <h3 class="text-base font-bold text-slate-900">Create New Custom Role</h3>
+                <button type="button" @click="showNewRoleModal = false" class="icon-button">✕</button>
+            </div>
+            <form method="POST" action="{{ route('admin.roles.store') }}" class="mt-4 space-y-3.5">
+                @csrf
+                <div>
+                    <label class="mb-1 block font-semibold text-slate-700">Role Name *</label>
+                    <input type="text" name="name" required placeholder="e.g. Senior Recruiter / Account Executive" class="field text-xs">
+                </div>
+                <div>
+                    <label class="mb-1 block font-semibold text-slate-700">Description</label>
+                    <input type="text" name="description" placeholder="Short description of this role's responsibilities" class="field text-xs">
+                </div>
+                <div class="flex justify-end gap-2 border-t border-slate-100 pt-3">
+                    <button type="button" @click="showNewRoleModal = false" class="btn-secondary text-xs">Cancel</button>
+                    <button type="submit" class="btn-emerald text-xs">Create Role</button>
+                </div>
+            </form>
         </div>
-    </form>
+    </div>
 </div>
 @endsection

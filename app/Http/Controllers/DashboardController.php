@@ -13,6 +13,9 @@ use App\Models\JobRequirement;
 use App\Models\JoiningRecord;
 use App\Models\Offer;
 use App\Models\Organisation;
+use App\Models\Placement;
+use App\Models\ReplacementRecord;
+use App\Models\ScreeningRecord;
 use App\Models\Task;
 use App\Models\Team;
 use App\Models\User;
@@ -48,6 +51,11 @@ class DashboardController extends Controller
         ]);
         if ($user->isRecruiter()) {
             $filters['recruiter_id'] = $user->id;
+        } else {
+            $effective = RecruitmentAccess::effectiveUser();
+            if ($effective && $effective->id !== $user->id && empty($filters['recruiter_id'])) {
+                $filters['recruiter_id'] = $effective->id;
+            }
         }
         $effectivePeriod = $filters['period'] ?? 'this_month';
         $filtersForAnalytics = array_merge($filters, ['period' => $filters['period'] ?? 'all']);
@@ -306,11 +314,231 @@ class DashboardController extends Controller
         ));
     }
 
-    public function recruiterPerformance()
+    public function recruiterPerformance(Request $request)
     {
+        $filters = $request->validate([
+            'tab' => ['nullable', 'in:recruiter,interview,revenue,funnel'],
+            'period' => ['nullable', 'in:all,today,yesterday,this_week,this_month,last_30_days'],
+            'team_lead_id' => ['nullable', 'integer'],
+            'recruiter_id' => ['nullable', 'integer'],
+            'job_id' => ['nullable', 'integer'],
+            'client_id' => ['nullable', 'integer'],
+        ]);
+
+        $activeTab = $filters['tab'] ?? 'recruiter';
+        $period = $filters['period'] ?? 'this_week';
+
+        $now = Carbon::now('Asia/Kolkata');
+        [$startDate, $endDate] = match ($period) {
+            'today' => [$now->copy()->startOfDay(), $now->copy()->endOfDay()],
+            'yesterday' => [$now->copy()->subDay()->startOfDay(), $now->copy()->subDay()->endOfDay()],
+            'this_week' => [$now->copy()->startOfWeek(), $now->copy()->endOfWeek()],
+            'this_month' => [$now->copy()->startOfMonth(), $now->copy()->endOfMonth()],
+            'last_30_days' => [$now->copy()->subDays(30)->startOfDay(), $now->copy()->endOfDay()],
+            default => [null, null],
+        };
+
+        $recruiterId = ! empty($filters['recruiter_id']) ? (int) $filters['recruiter_id'] : null;
+        $teamLeadId = ! empty($filters['team_lead_id']) ? (int) $filters['team_lead_id'] : null;
+        $jobId = ! empty($filters['job_id']) ? (int) $filters['job_id'] : null;
+        $clientId = ! empty($filters['client_id']) ? (int) $filters['client_id'] : null;
+
+        $teamLeadMemberIds = null;
+        if ($teamLeadId) {
+            $leadTeams = Team::where('team_leader_id', $teamLeadId)->pluck('id');
+            $teamLeadMemberIds = User::where('id', $teamLeadId)
+                ->orWhereIn('team_id', $leadTeams)
+                ->pluck('id')
+                ->all();
+        }
+
+        $applyRecruiterScope = function ($query, string $col = 'recruiter_id') use ($recruiterId, $teamLeadMemberIds): void {
+            if ($recruiterId) {
+                $query->where($col, $recruiterId);
+            } elseif ($teamLeadMemberIds !== null) {
+                $query->whereIn($col, $teamLeadMemberIds);
+            }
+        };
+
+        // Submissions in scope
+        $subsQuery = RecruitmentAccess::query(ClientSubmission::class)
+            ->when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
+            ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
+            ->when($startDate && $endDate, fn ($q) => $q->whereBetween('submitted_at', [$startDate, $endDate]));
+        $applyRecruiterScope($subsQuery, 'recruiter_id');
+
+        $totalClientSubmissions = (clone $subsQuery)->count();
+        $pendingClientReview = (clone $subsQuery)->where('client_decision', 'pending_review')->count();
+        $clientShortlisted = (clone $subsQuery)->whereIn('client_decision', ['shortlisted', 'interview_requested'])->count();
+
+        // # CVs sent to client by Recruiter (for interactive Donut Chart + dark hover table)
+        $palette = [
+            '#3B82F6', '#2563EB', '#84CC16', '#65A30D', '#A78BFA', '#8B5CF6',
+            '#F87171', '#EF4444', '#FBBF24', '#F59E0B', '#FB923C', '#EA580C',
+            '#2DD4BF', '#14B8A6', '#06B6D4', '#6366F1', '#EC4899', '#10B981',
+        ];
+        $cvByRecruiterRows = (clone $subsQuery)
+            ->select('recruiter_id', DB::raw('COUNT(*) as cv_count'))
+            ->whereNotNull('recruiter_id')
+            ->groupBy('recruiter_id')
+            ->orderByDesc('cv_count')
+            ->get();
+
+        $recruiterNames = User::whereIn('id', $cvByRecruiterRows->pluck('recruiter_id'))->pluck('name', 'id');
+        $cvTotalForDonut = max(0, (int) $cvByRecruiterRows->sum('cv_count'));
+        $cvByRecruiter = $cvByRecruiterRows->values()->map(function ($row, $idx) use ($recruiterNames, $cvTotalForDonut, $palette) {
+            $count = (int) $row->cv_count;
+
+            return [
+                'recruiter_id' => $row->recruiter_id,
+                'name' => $recruiterNames[$row->recruiter_id] ?? 'Recruiter #'.$row->recruiter_id,
+                'count' => $count,
+                'percent' => $cvTotalForDonut > 0 ? round(($count / $cvTotalForDonut) * 100, 2) : 0.0,
+                'color' => $palette[$idx % count($palette)],
+            ];
+        });
+
+        // Applications in scope
+        $appsQuery = RecruitmentAccess::query(CandidateApplication::class)
+            ->when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
+            ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
+            ->when($startDate && $endDate, fn ($q) => $q->whereBetween('created_at', [$startDate, $endDate]));
+        $applyRecruiterScope($appsQuery, 'recruiter_id');
+
+        $pendingInternalScreening = (clone $appsQuery)->whereIn('pipeline_stage', ['sourced', 'called'])->count();
+        $sentToInternalScreening = (clone $appsQuery)->whereNotIn('pipeline_stage', ['sourced'])->count();
+        $closedRejectedLeads = (clone $appsQuery)->whereIn('pipeline_stage', ['rejected', 'withdrawn', 'did_not_join'])->count();
+
+        // Candidates sourced & source breakdown (for Candidates Source Pie Chart)
+        $candsQuery = RecruitmentAccess::query(Candidate::class)
+            ->when($startDate && $endDate, fn ($q) => $q->whereBetween('created_at', [$startDate, $endDate]));
+        $applyRecruiterScope($candsQuery, 'assigned_recruiter_id');
+        if ($jobId) {
+            $candsQuery->whereHas('applications', fn ($q) => $q->where('job_requirement_id', $jobId));
+        }
+        if ($clientId) {
+            $candsQuery->whereHas('applications', fn ($q) => $q->where('client_id', $clientId));
+        }
+
+        $candidatesSourced = (clone $candsQuery)->count();
+        $sourceRows = (clone $candsQuery)
+            ->select('source', DB::raw('COUNT(*) as total'))
+            ->groupBy('source')
+            ->orderByDesc('total')
+            ->get();
+        $sourceTotal = max(0, (int) $sourceRows->sum('total'));
+        $sourceColors = ['#7DD3C0', '#4A9BE8', '#F2A663', '#8B8F99', '#A78BFA', '#34D399', '#F472B6'];
+        $sourceBreakdown = $sourceRows->values()->map(function ($row, $idx) use ($sourceTotal, $sourceColors) {
+            $label = $row->source ?: 'By Recruiter';
+            if (strtolower($label) === 'direct sourcing') {
+                $label = 'By Recruiter';
+            }
+            $cnt = (int) $row->total;
+
+            return [
+                'label' => $label,
+                'count' => $cnt,
+                'percent' => $sourceTotal > 0 ? round(($cnt / $sourceTotal) * 100, 2) : 0.0,
+                'color' => $sourceColors[$idx % count($sourceColors)],
+            ];
+        });
+
+        // Calls, Screenings, Interviews, Offers, Joinings, Drops
+        $callsQuery = RecruitmentAccess::query(CallLog::class)
+            ->when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
+            ->when($startDate && $endDate, fn ($q) => $q->whereBetween('called_at', [$startDate, $endDate]));
+        $applyRecruiterScope($callsQuery, 'recruiter_id');
+        $candidateCallsCount = $callsQuery->count();
+
+        $screeningsQuery = ScreeningRecord::query()
+            ->when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
+            ->when($startDate && $endDate, fn ($q) => $q->whereBetween('screened_at', [$startDate, $endDate]));
+        $applyRecruiterScope($screeningsQuery, 'recruiter_id');
+        $screeningEvaluationsCount = $screeningsQuery->count();
+
+        $offersQuery = RecruitmentAccess::query(Offer::class)
+            ->when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
+            ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
+            ->when($startDate && $endDate, fn ($q) => $q->whereBetween('created_at', [$startDate, $endDate]));
+        $applyRecruiterScope($offersQuery, 'recruiter_id');
+        $offeredCount = (clone $offersQuery)->count();
+        $offerRejectedCount = (clone $offersQuery)->whereIn('status', ['offer_declined', 'declined', 'rejected', 'withdrawn'])->count();
+
+        $joiningsQuery = RecruitmentAccess::query(JoiningRecord::class)
+            ->when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
+            ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
+            ->when($startDate && $endDate, fn ($q) => $q->whereBetween('created_at', [$startDate, $endDate]));
+        $applyRecruiterScope($joiningsQuery, 'recruiter_id');
+        $joiningsCount = (clone $joiningsQuery)->whereIn('status', ['joined', 'placement_completed'])->count();
+        $dropsCount = (clone $joiningsQuery)->where('status', 'did_not_join')->count()
+            + ReplacementRecord::when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
+                ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
+                ->when($startDate && $endDate, fn ($q) => $q->whereBetween('created_at', [$startDate, $endDate]))
+                ->count();
+
+        $interviewsQuery = RecruitmentAccess::query(InterviewRecord::class)
+            ->with(['candidate', 'jobRequirement', 'client', 'candidateApplication.recruiter'])
+            ->when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
+            ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
+            ->when($startDate && $endDate, fn ($q) => $q->whereBetween('interview_date', [$startDate->toDateString(), $endDate->toDateString()]));
+        if ($recruiterId) {
+            $interviewsQuery->whereHas('candidateApplication', fn ($q) => $q->where('recruiter_id', $recruiterId));
+        } elseif ($teamLeadMemberIds !== null) {
+            $interviewsQuery->whereHas('candidateApplication', fn ($q) => $q->whereIn('recruiter_id', $teamLeadMemberIds));
+        }
+        $interviewsList = (clone $interviewsQuery)->orderByDesc('interview_date')->limit(50)->get();
+        $feedbackPendingCount = (clone $interviewsQuery)->whereIn('status', ['scheduled', 'rescheduled'])->count();
+
+        // Revenue tab metrics
+        $placements = RecruitmentAccess::query(Placement::class)
+            ->with(['client', 'candidate', 'jobRequirement', 'recruiter'])
+            ->when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
+            ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
+            ->when($recruiterId, fn ($q) => $q->where('recruiter_id', $recruiterId))
+            ->when($startDate && $endDate, fn ($q) => $q->whereBetween('joined_date', [$startDate->toDateString(), $endDate->toDateString()]))
+            ->latest('joined_date')
+            ->get();
+
+        $reportKpis = [
+            'pending_internal_screening' => $pendingInternalScreening,
+            'pending_client_review' => $pendingClientReview,
+            'offered_candidates' => $offeredCount,
+            'sent_to_internal_screening' => $sentToInternalScreening,
+            'client_submissions' => $totalClientSubmissions,
+            'joinings' => $joiningsCount,
+            'candidates_sourced' => $candidatesSourced,
+            'candidate_calls' => $candidateCallsCount,
+            'drops_after_joining' => $dropsCount,
+            'offer_rejected' => $offerRejectedCount,
+            'lead_closed_total' => $closedRejectedLeads,
+            'feedback_pending' => $feedbackPendingCount,
+            'screening_evaluations' => $screeningEvaluationsCount,
+            'client_shortlisted' => $clientShortlisted,
+            'interviews_total' => $interviewsList->count(),
+            'total_billable_revenue' => (float) $placements->sum('billable_fee'),
+        ];
+
         $analytics = $this->analyticsService->getExecutiveAnalytics();
+        $teamLeads = User::whereHas('role', fn ($q) => $q->where('slug', 'team_leader'))->where('is_active', true)->orderBy('name')->get(['id', 'name']);
+        $allRecruiters = User::whereHas('role', fn ($q) => $q->whereIn('slug', ['recruiter', 'team_leader']))->where('is_active', true)->orderBy('name')->get(['id', 'name']);
+        $allJobs = RecruitmentAccess::query(JobRequirement::class)->orderByDesc('id')->limit(100)->get(['id', 'job_code', 'title']);
+        $allClients = RecruitmentAccess::query(Client::class)->orderBy('company_name')->get(['id', 'company_name']);
 
         return view('dashboard.recruiter-performance', [
+            'activeTab' => $activeTab,
+            'period' => $period,
+            'filters' => $filters,
+            'reportKpis' => $reportKpis,
+            'cvByRecruiter' => $cvByRecruiter,
+            'cvTotalForDonut' => $cvTotalForDonut,
+            'sourceBreakdown' => $sourceBreakdown,
+            'sourceTotal' => $sourceTotal,
+            'interviewsList' => $interviewsList,
+            'placements' => $placements,
+            'teamLeads' => $teamLeads,
+            'allRecruiters' => $allRecruiters,
+            'allJobs' => $allJobs,
+            'allClients' => $allClients,
             'recruiters' => $analytics['recruiter_performance'],
             'teams' => $analytics['team_performance'],
         ]);

@@ -5,6 +5,7 @@ namespace App\Providers;
 use App\Models\AtsNotification;
 use App\Models\SystemSetting;
 use App\Models\User;
+use App\Services\RecruitmentAccess;
 use App\Services\S3CompatibleFlysystemAdapter;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\Auth;
@@ -55,10 +56,42 @@ class AppServiceProvider extends ServiceProvider
         });
 
         View::composer('layouts.app', function ($view): void {
-            $view->with('unreadNotificationsCount', Auth::check()
+            $authUser = Auth::user();
+            $effectiveUser = RecruitmentAccess::effectiveUser();
+            $viewAsUser = ($authUser && $effectiveUser && $effectiveUser->id !== $authUser->id) ? $effectiveUser : null;
+
+            $unreadCount = $authUser
                 ? AtsNotification::where('notifiable_type', User::class)
-                    ->where('notifiable_id', Auth::id())->whereNull('read_at')->count()
-                : 0);
+                    ->where('notifiable_id', $effectiveUser?->id ?? $authUser->id)
+                    ->whereNull('read_at')
+                    ->count()
+                : 0;
+
+            $onlineUsers = collect();
+            if ($authUser && ! $authUser->isClient()) {
+                try {
+                    $onlineUsers = User::with('role')
+                        ->where('is_active', true)
+                        ->whereHas('role', fn ($q) => $q->where('slug', '!=', 'client'))
+                        ->where(function ($q) use ($authUser) {
+                            $q->where('last_seen_at', '>=', now()->subMinutes(10))
+                                ->orWhere('id', $authUser->id);
+                        })
+                        ->orderByDesc('last_seen_at')
+                        ->limit(30)
+                        ->get(['id', 'name', 'email', 'role_id', 'last_seen_at']);
+                } catch (\Throwable) {
+                    $onlineUsers = collect();
+                }
+            }
+
+            $view->with([
+                'unreadNotificationsCount' => $unreadCount,
+                'onlineUsers' => $onlineUsers,
+                'onlineUsersCount' => $onlineUsers->count(),
+                'viewAsUser' => $viewAsUser,
+                'effectiveUser' => $effectiveUser,
+            ]);
         });
     }
 }

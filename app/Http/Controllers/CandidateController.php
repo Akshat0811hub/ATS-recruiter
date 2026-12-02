@@ -15,6 +15,7 @@ use App\Services\AuditService;
 use App\Services\CandidateDuplicateService;
 use App\Services\ExportImportService;
 use App\Services\RecruitmentAccess;
+use App\Services\ResumeParserService;
 use App\Services\StorageManagementService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -26,8 +27,24 @@ class CandidateController extends Controller
     public function __construct(
         private readonly CandidateDuplicateService $duplicateService,
         private readonly StorageManagementService $storageService,
-        private readonly ExportImportService $exportImportService
+        private readonly ExportImportService $exportImportService,
+        private readonly ResumeParserService $resumeParserService
     ) {}
+
+    public function parseResume(Request $request)
+    {
+        $maxKb = $this->storageService->getMaxFileUploadKb();
+        $request->validate([
+            'resume_file' => ['required', 'file', 'extensions:pdf,doc,docx,rtf,txt', "max:{$maxKb}"],
+        ]);
+
+        $parsed = $this->resumeParserService->parseUploadedFile($request->file('resume_file'));
+
+        return response()->json([
+            'ok' => true,
+            'data' => $parsed,
+        ]);
+    }
 
     private function filteredCandidatesQuery(Request $request): Builder
     {

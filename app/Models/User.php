@@ -33,6 +33,7 @@ class User extends Authenticatable
             'two_factor_confirmed_at' => 'datetime',
             'invitation_accepted_at' => 'datetime',
             'last_login_at' => 'datetime',
+            'last_seen_at' => 'datetime',
             'locked_until' => 'datetime',
             'notification_preferences' => 'array',
         ];

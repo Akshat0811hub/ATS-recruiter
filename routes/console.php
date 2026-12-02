@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Services\BackupService;
 use App\Services\CredentialVaultService;
 use App\Services\StorageManagementService;
+use App\Services\TeamProvisioningService;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
@@ -15,15 +16,19 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('ats:ensure-foundation', function () {
-    if (Role::count() > 0 && User::withTrashed()->count() > 0) {
+    if (Role::count() === 0 || User::withTrashed()->count() === 0) {
+        (new DatabaseSeeder)->seedCoreFoundation();
+        $this->info('Initial core foundation bootstrapped.');
+    } else {
         $this->info('Existing workspace data detected — skipping initial foundation seed (zero records touched).');
-
-        return;
     }
-
-    (new DatabaseSeeder)->seedCoreFoundation();
-    $this->info('Initial core foundation bootstrapped.');
 })->purpose('Bootstrap core roles, permissions, and initial admin ONLY once when database is completely empty');
+
+Artisan::command('ats:provision-team {--force}', function (TeamProvisioningService $teamProvisioner) {
+    (new DatabaseSeeder)->seedCoreFoundation();
+    $result = $teamProvisioner->ensureCompanyTeamRoster((bool) $this->option('force'));
+    $this->info("OrbiTouch Team Roster synced: {$result['created']} created, {$result['skipped']} already existed (untouched).");
+})->purpose('Safely provision the 18 OrbiTouch employees without overwriting existing accounts');
 
 Artisan::command('ats:reset-admin {email=admin@orbitouch-hr.com} {password=OrbiTouch@2026!}', function () {
     $org = (new DatabaseSeeder)->seedCoreFoundation();

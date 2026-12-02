@@ -16,4 +16,5 @@ return [
     'backup_retention_days' => (int) env('ATS_BACKUP_RETENTION_DAYS', 30),
     'initial_admin_email' => env('ATS_INITIAL_ADMIN_EMAIL', 'admin@orbitouch-hr.com'),
     'initial_admin_password' => env('ATS_INITIAL_ADMIN_PASSWORD', 'OrbiTouch@2026!'),
+    'employee_password_suffix' => env('ATS_EMPLOYEE_PASS_SUFFIX', '1234'),
 ];

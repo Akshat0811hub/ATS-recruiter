@@ -403,12 +403,186 @@ class AdministrationController extends Controller
         return back()->with('success', "Recruitment team {$team->name} ({$team->code}) created.");
     }
 
-    public function settings()
+    /**
+     * Exact 13-row IntelloHire Access Control Matrix mapped to live RBAC permissions.
+     *
+     * @var array<int, array{label: string, slug: string, module: string, inverted?: bool}>
+     */
+    public const ACCESS_CONTROL_MATRIX = [
+        ['label' => 'Edit Job', 'slug' => 'jobs.update', 'module' => 'jobs'],
+        ['label' => 'Add Job', 'slug' => 'jobs.create', 'module' => 'jobs'],
+        ['label' => 'Add Client', 'slug' => 'clients.create', 'module' => 'clients'],
+        ['label' => 'Edit Client', 'slug' => 'clients.manage', 'module' => 'clients'],
+        ['label' => 'Restrict Talent Pool', 'slug' => 'candidates.open_talent_pool', 'module' => 'candidates', 'inverted' => true],
+        ['label' => 'Internal ATS Movement', 'slug' => 'screening.perform', 'module' => 'operations'],
+        ['label' => 'ATS Client Pipeline Movement', 'slug' => 'submissions.create', 'module' => 'operations'],
+        ['label' => 'Configure Table View', 'slug' => 'workspace.configure_tables', 'module' => 'workspace'],
+        ['label' => 'Share Candidates Via Email', 'slug' => 'candidates.share_email', 'module' => 'operations'],
+        ['label' => 'Add Finance Details', 'slug' => 'jobs.commercial', 'module' => 'finance'],
+        ['label' => 'Assign JD to any member', 'slug' => 'jobs.assign', 'module' => 'jobs'],
+        ['label' => 'Compulsory Scheduling for ATS Movement', 'slug' => 'interviews.compulsory_schedule', 'module' => 'interviews'],
+        ['label' => 'Restrict Talent Pool Download', 'slug' => 'candidates.export', 'module' => 'candidates', 'inverted' => true],
+    ];
+
+    public function storeRole(Request $request)
     {
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:80'],
+            'description' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $slug = Str::snake(Str::slug($data['name'], '_'));
+        if (Role::where('slug', $slug)->exists()) {
+            return back()->withErrors(['name' => "A role named [{$data['name']}] already exists."]);
+        }
+
+        $role = Role::create([
+            'slug' => $slug,
+            'name' => trim($data['name']),
+            'description' => $data['description'] ?? 'Custom workspace role',
+            'is_system' => false,
+        ]);
+
+        // Give basic view permissions so new custom roles can enter the workspace cleanly
+        $basePermIds = Permission::whereIn('slug', [
+            'dashboard.recruiter', 'jobs.view', 'candidates.view', 'clients.view', 'calls.record', 'tasks.manage',
+        ])->pluck('id')->all();
+        $role->permissions()->syncWithoutDetaching($basePermIds);
+
+        AuditService::log('role.created', $role, $role->id, null, $role->toArray());
+
+        return redirect()->route('admin.settings', ['tab' => 'access_control'])
+            ->with('success', "Created new role [{$role->name}]. Configure its Access Control checkboxes below.");
+    }
+
+    public function updateAccessControl(Request $request)
+    {
+        $matrixInput = (array) $request->input('matrix', []);
+        $roles = Role::with('permissions')
+            ->whereNotIn('slug', ['super_admin', 'client'])
+            ->orderBy('id')
+            ->get();
+
+        // Ensure every matrix permission slug exists in the permissions table
+        $permBySlug = [];
+        foreach (self::ACCESS_CONTROL_MATRIX as $row) {
+            $permBySlug[$row['slug']] = Permission::firstOrCreate(
+                ['slug' => $row['slug']],
+                ['name' => $row['label'], 'module' => $row['module']]
+            );
+        }
+
+        foreach ($roles as $role) {
+            $roleSelections = (array) ($matrixInput[$role->id] ?? []);
+            $attachIds = [];
+            $detachIds = [];
+
+            foreach (self::ACCESS_CONTROL_MATRIX as $row) {
+                $slug = $row['slug'];
+                $permId = $permBySlug[$slug]->id;
+                $isChecked = ! empty($roleSelections[$slug]);
+                $inverted = (bool) ($row['inverted'] ?? false);
+
+                // For "Restrict ..." rows: checked = restrict (detach open/export permission), unchecked = allow (attach)
+                $shouldGrantPermission = $inverted ? ! $isChecked : $isChecked;
+
+                if ($shouldGrantPermission) {
+                    $attachIds[] = $permId;
+                } else {
+                    $detachIds[] = $permId;
+                }
+            }
+
+            if (! empty($attachIds)) {
+                $role->permissions()->syncWithoutDetaching($attachIds);
+            }
+            if (! empty($detachIds)) {
+                $role->permissions()->detach($detachIds);
+            }
+        }
+
+        AuditService::log('access_control.updated', 'Role', null, null, ['roles_updated' => $roles->pluck('slug')->all()]);
+
+        return redirect()->route('admin.settings', ['tab' => 'access_control'])
+            ->with('success', 'Access Control permissions saved and applied live across all roles.');
+    }
+
+    public function settings(Request $request)
+    {
+        $activeTab = (string) $request->query('tab', 'access_control');
         $organisation = Organisation::first();
         $settings = SystemSetting::orderBy('group')->orderBy('id')->get()->groupBy('group');
 
-        return view('admin.settings', compact('organisation', 'settings'));
+        // Ensure matrix permission slugs exist
+        foreach (self::ACCESS_CONTROL_MATRIX as $row) {
+            Permission::firstOrCreate(
+                ['slug' => $row['slug']],
+                ['name' => $row['label'], 'module' => $row['module']]
+            );
+        }
+
+        $accessRoles = Role::with('permissions')
+            ->whereNotIn('slug', ['super_admin', 'client'])
+            ->orderByRaw("CASE slug WHEN 'team_leader' THEN 1 WHEN 'recruiter' THEN 2 WHEN 'manager' THEN 3 ELSE 4 END")
+            ->orderBy('id')
+            ->get();
+
+        $accessMatrix = self::ACCESS_CONTROL_MATRIX;
+        $emailTemplates = EmailTemplate::orderBy('id')->get();
+        $customFields = CustomField::orderBy('entity_type')->orderBy('sort_order')->get();
+        $storageMetrics = $this->storageService->getStorageMetrics();
+        $moduleSettings = [
+            'whatsapp_enabled' => SystemSetting::getValue('whatsapp_enabled', '1'),
+            'whatsapp_greeting' => SystemSetting::getValue('whatsapp_greeting', 'Hello {{candidate_name}}, this is from OrbiTouch HR regarding the {{job_title}} opening.'),
+            'interview_reminder_hours' => SystemSetting::getValue('interview_reminder_hours', '2'),
+            'interview_daily_digest_time' => SystemSetting::getValue('interview_daily_digest_time', '09:45'),
+            'finance_default_fee_pct' => SystemSetting::getValue('finance_default_fee_pct', '8.33'),
+            'finance_gst_pct' => SystemSetting::getValue('finance_gst_pct', '18'),
+            'finance_payment_terms_days' => SystemSetting::getValue('finance_payment_terms_days', '30'),
+            'publish_default_status' => SystemSetting::getValue('publish_default_status', 'approved'),
+            'publish_notify_recruiters' => SystemSetting::getValue('publish_notify_recruiters', '1'),
+            'resume_auto_parse_enabled' => SystemSetting::getValue('resume_auto_parse_enabled', '1'),
+        ];
+
+        return view('admin.settings', compact(
+            'activeTab',
+            'organisation',
+            'settings',
+            'accessRoles',
+            'accessMatrix',
+            'emailTemplates',
+            'customFields',
+            'storageMetrics',
+            'moduleSettings'
+        ));
+    }
+
+    public function updateModuleSettings(Request $request)
+    {
+        $tab = (string) $request->input('tab', 'company');
+        $allowedKeys = [
+            'whatsapp_enabled' => ['whatsapp', 'boolean'],
+            'whatsapp_greeting' => ['whatsapp', 'string'],
+            'interview_reminder_hours' => ['interviews', 'integer'],
+            'interview_daily_digest_time' => ['interviews', 'string'],
+            'finance_default_fee_pct' => ['finance', 'string'],
+            'finance_gst_pct' => ['finance', 'string'],
+            'finance_payment_terms_days' => ['finance', 'integer'],
+            'publish_default_status' => ['jobs', 'string'],
+            'publish_notify_recruiters' => ['jobs', 'boolean'],
+            'resume_auto_parse_enabled' => ['candidates', 'boolean'],
+        ];
+
+        foreach ($allowedKeys as $key => [$group, $type]) {
+            if ($request->has($key)) {
+                SystemSetting::setValue($key, (string) $request->input($key), $group, $type, Auth::id());
+            }
+        }
+
+        AuditService::log('settings.module_updated', 'SystemSetting', null, null, ['tab' => $tab]);
+
+        return redirect()->route('admin.settings', ['tab' => $tab])
+            ->with('success', 'Configuration updated successfully.');
     }
 
     public function updateSettings(Request $request)

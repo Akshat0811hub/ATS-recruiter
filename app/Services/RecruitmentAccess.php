@@ -33,10 +33,30 @@ class RecruitmentAccess
         return $scoped;
     }
 
+    public static function effectiveUser(): ?User
+    {
+        $authUser = Auth::user();
+        if (! $authUser) {
+            return null;
+        }
+
+        if ($authUser->isSuperAdmin() && session()->has('view_as_user_id')) {
+            $viewAsId = (int) session('view_as_user_id');
+            if ($viewAsId > 0 && $viewAsId !== $authUser->id) {
+                $target = User::with('role.permissions')->find($viewAsId);
+                if ($target && $target->is_active) {
+                    return $target;
+                }
+            }
+        }
+
+        return $authUser;
+    }
+
     public static function scope(Builder|Relation $query): Builder|Relation
     {
         $builder = $query instanceof Relation ? $query->getQuery() : $query;
-        $user = Auth::user();
+        $user = self::effectiveUser();
         if (! $user || $user->isSuperAdmin()) {
             return $query;
         }
@@ -94,6 +114,11 @@ class RecruitmentAccess
             return $query;
         }
         if ($model instanceof Candidate) {
+            // Respect Settings -> Access Control -> "Restrict Talent Pool":
+            // When unrestricted (open_talent_pool granted), internal staff can browse the full Talent Pool.
+            if ($user->hasPermission('candidates.open_talent_pool')) {
+                return $query;
+            }
             $builder->where(function (Builder $candidates) use ($staffIds): void {
                 $candidates->whereIn('assigned_recruiter_id', $staffIds)
                     ->orWhereIn('created_by', $staffIds)

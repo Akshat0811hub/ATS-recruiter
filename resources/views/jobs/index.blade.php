@@ -4,7 +4,11 @@
 
 @section('content')
 @php
-    $canManageJobs = auth()->user()->hasRole(['super_admin', 'manager', 'team_leader']);
+    $effUser = \App\Services\RecruitmentAccess::effectiveUser() ?? auth()->user();
+    $canCreateJobs = $effUser->hasPermission('jobs.create');
+    $canEditJobs = $effUser->hasPermission('jobs.update') || $canCreateJobs;
+    $canAssignTeam = $effUser->hasPermission('jobs.assign');
+    $canManageJobs = $canCreateJobs || $canEditJobs || $canAssignTeam;
     $allRecruiterIds = $recruiters->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
 @endphp
 
@@ -58,7 +62,7 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5">
-            @if($canManageJobs)
+            @if($canCreateJobs)
                 <a href="{{ route('jobs.create') }}" class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700">
                     <x-icon name="plus" class="size-4" />
                     Add new Job
@@ -260,7 +264,7 @@
                     </div>
 
                     <!-- Full-Width Emerald Bottom Bar: Assign Team ( X Assigned ) -->
-                    @if($canManageJobs)
+                    @if($canAssignTeam)
                         <button type="button"
                                 @click="openAssignModal({{ Js::from([
                                     'id' => $job->id,
