@@ -783,4 +783,106 @@ class WorkspaceReliabilityTest extends TestCase
                 && str_contains($request->url(), 'orbitouch-ats-overflow/vault/resume/sigv4_check.pdf');
         });
     }
+
+    public function test_intellohire_part1_manage_team_job_cards_assign_all_or_selected_and_9_step_wizard(): void
+    {
+        // 1. Home page renders quick tiles, View As filter, CVs Sent Timeline, Scheduled Calls, Active Jobs
+        $this->actingAs($this->superAdmin)
+            ->get('/dashboard?recruiter_id='.$this->recruiter1->id)
+            ->assertOk()
+            ->assertSee('Manage Team')
+            ->assertSee('Manage Job Openings')
+            ->assertSee('# CVs Sent Timeline')
+            ->assertSee('Scheduled Calls')
+            ->assertSee('Active Jobs');
+
+        // 2. Manage Team: Admin edits employee email, phone, role & password, and deletes an employee (while blocking self-delete)
+        $tlRole = Role::where('slug', 'team_leader')->firstOrFail();
+        $this->actingAs($this->superAdmin)->put("/admin/users/{$this->recruiter2->id}", [
+            'name' => 'Rohan Promoted TL',
+            'email' => 'rohan.tl@orbitouch-hr.com',
+            'phone' => '+919988776655',
+            'role_id' => $tlRole->id,
+            'password' => 'NewTeamLead@2026!',
+        ])->assertSessionHasNoErrors();
+
+        $this->recruiter2->refresh();
+        $this->assertSame('rohan.tl@orbitouch-hr.com', $this->recruiter2->email);
+        $this->assertSame('+919988776655', $this->recruiter2->phone);
+        $this->assertSame($tlRole->id, $this->recruiter2->role_id);
+        $this->assertTrue(Hash::check('NewTeamLead@2026!', $this->recruiter2->password));
+
+        // Self-delete blocked
+        $this->actingAs($this->superAdmin)
+            ->delete("/admin/users/{$this->superAdmin->id}")
+            ->assertSessionHasErrors('user');
+
+        // 3. 9-Step Add New Job Wizard with inline New Client creation, CTC in Lakhs, Screening Questions, Rounds, Commercials & Assign All Recruiters
+        $this->actingAs($this->superAdmin)->post('/jobs', [
+            'redirect_to_index' => 1,
+            'client_mode' => 'new',
+            'new_client_name' => 'Millennium Energy Global Pvt Ltd',
+            'new_client_industry' => 'Renewable Energy',
+            'new_client_city' => 'Noida',
+            'title' => 'Sales Engineer & Business Development',
+            'openings_count' => 3,
+            'location' => 'Noida',
+            'country' => 'India',
+            'work_mode' => 'onsite',
+            'employment_type' => 'full_time',
+            'min_experience' => 2,
+            'max_experience' => 5,
+            'min_ctc_lakhs' => 4.5,
+            'max_ctc_lakhs' => 7.5,
+            'required_skills_csv' => 'B2B Sales, Solar EPC, Client Acquisition',
+            'screening_questions' => [
+                ['question' => 'Current & Expected CTC in LPA?', 'type' => 'text', 'mandatory' => 1],
+                ['question' => 'Ready for field client meetings?', 'type' => 'boolean', 'mandatory' => 1],
+            ],
+            'interview_rounds' => [
+                ['name' => 'Round 1: HR Screening', 'mode' => 'telephonic', 'duration' => 30],
+                ['name' => 'Round 2: Sales Director F2F', 'mode' => 'face_to_face', 'duration' => 45],
+            ],
+            'assign_mode' => 'all',
+            'submission_target' => 8,
+            'hr_poc_name' => 'Karan Malhotra',
+            'hr_poc_email' => 'karan.hr@millenniumenergy.example.com',
+            'hr_poc_phone' => '9811223344',
+            'commercial_type' => 'percentage',
+            'placement_fee_percentage' => 8.33,
+            'replacement_period_days' => 90,
+            'payment_terms_days' => 30,
+            'status' => 'assigned',
+        ])->assertRedirect('/jobs');
+
+        $wizardJob = JobRequirement::where('title', 'Sales Engineer & Business Development')->firstOrFail();
+        $this->assertEquals(450000.00, (float) $wizardJob->min_salary);
+        $this->assertEquals(750000.00, (float) $wizardJob->max_salary);
+        $this->assertEquals(2, $wizardJob->screeningQuestions()->count());
+        $this->assertEquals(2, $wizardJob->interviewRoundDefinitions()->count());
+        $this->assertGreaterThanOrEqual(2, $wizardJob->activeAssignments()->count());
+
+        // 4. Manage Job Openings Card Actions: Switch Assign Team from 'all' -> 'selected' (only recruiter1), Archive/Restore, and Delete
+        $this->actingAs($this->superAdmin)->post("/jobs/{$wizardJob->id}/assign-team", [
+            'assign_mode' => 'selected',
+            'recruiter_ids' => [$this->recruiter1->id],
+            'submission_target' => 6,
+        ])->assertSessionHasNoErrors();
+
+        $this->assertEquals(1, $wizardJob->activeAssignments()->count());
+        $this->assertEquals($this->recruiter1->id, $wizardJob->activeAssignments()->firstOrFail()->recruiter_id);
+
+        // Archive & Restore
+        $this->actingAs($this->superAdmin)->post("/jobs/{$wizardJob->id}/archive")->assertSessionHasNoErrors();
+        $this->assertSame('on_hold', $wizardJob->fresh()->status);
+        $this->actingAs($this->superAdmin)->post("/jobs/{$wizardJob->id}/archive")->assertSessionHasNoErrors();
+        $this->assertSame('assigned', $wizardJob->fresh()->status);
+
+        // Delete Job Opening & Delete Employee
+        $this->actingAs($this->superAdmin)->delete("/jobs/{$wizardJob->id}")->assertRedirect('/jobs');
+        $this->assertSoftDeleted('job_requirements', ['id' => $wizardJob->id]);
+
+        $this->actingAs($this->superAdmin)->delete("/admin/users/{$this->recruiter2->id}")->assertSessionHasNoErrors();
+        $this->assertSoftDeleted('users', ['id' => $this->recruiter2->id]);
+    }
 }

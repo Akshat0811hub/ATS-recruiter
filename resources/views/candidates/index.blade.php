@@ -6,7 +6,7 @@
 @section('content')
 <div x-data="{
     showCreateModal: {{ request()->boolean('create') || session('duplicate_warning') || ($errors->any() && old('_form') !== 'candidate_import') ? 'true' : 'false' }},
-    showImportModal: {{ $errors->any() && old('_form') === 'candidate_import' ? 'true' : 'false' }}
+    showImportModal: {{ request()->boolean('import') || ($errors->any() && old('_form') === 'candidate_import') ? 'true' : 'false' }}
 }">
     <!-- Filter & Action Toolbar -->
     <div class="mb-5 flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">

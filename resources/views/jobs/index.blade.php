@@ -1,259 +1,410 @@
 @extends('layouts.app')
-@section('title', 'Jobs')
-@section('page_title', 'Jobs')
-@section('page_subtitle', 'Manage open roles, assign recruiters and track remaining vacancies.')
+@section('title', 'Manage Job Openings')
+@section('hide_page_header', true)
 
 @section('content')
+@php
+    $canManageJobs = auth()->user()->hasRole(['super_admin', 'manager', 'team_leader']);
+    $allRecruiterIds = $recruiters->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+@endphp
+
 <div x-data="{
-    showCreateModal: {{ request()->boolean('create') || $errors->any() ? 'true' : 'false' }},
-    rounds: [
-        { name: 'Round 1: HR Screening', mode: 'telephonic' },
-        { name: 'Round 2: Technical Interview', mode: 'video' },
-        { name: 'Round 3: Technical Assessment', mode: 'technical_assessment' },
-        { name: 'Round 4: Management Interview', mode: 'video' },
-        { name: 'Round 5: Final HR Discussion', mode: 'face_to_face' }
-    ]
-}">
-    <!-- Filter & Action Toolbar -->
-    <div class="mb-5 flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
-        <form method="GET" action="{{ route('jobs.index') }}" class="flex flex-wrap items-center gap-2.5">
-            <input type="text" name="search" value="{{ request('search') }}" placeholder="Search Job ID, title, client, location..."
-                   class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent w-64">
-            <select name="client_id" class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                <option value="">All Clients</option>
-                @foreach($clients as $cl)
-                    <option value="{{ $cl->id }}" {{ request('client_id') == $cl->id ? 'selected' : '' }}>{{ $cl->company_name }}</option>
-                @endforeach
-            </select>
-            <select name="priority" class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                <option value="">All Priorities</option>
-                <option value="critical" {{ request('priority') === 'critical' ? 'selected' : '' }}>Critical</option>
-                <option value="high" {{ request('priority') === 'high' ? 'selected' : '' }}>High</option>
-                <option value="medium" {{ request('priority') === 'medium' ? 'selected' : '' }}>Medium</option>
-                <option value="low" {{ request('priority') === 'low' ? 'selected' : '' }}>Low</option>
-            </select>
-            <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-[#0B1528] text-white font-semibold">Filter</button>
-        </form>
-        @if(auth()->user()->hasRole(['super_admin', 'manager', 'team_leader']))
-            <button type="button" @click="showCreateModal = true" class="px-4 py-2 rounded-lg bg-[#D3003B] text-white font-semibold">
-                + Create Job Requirement
-            </button>
-        @endif
+    assignModalJob: null,
+    selectedRecruiterIds: [],
+    assignMode: 'selected',
+    recruiterSearch: '',
+    submissionTarget: 5,
+    deleteJobTarget: null,
+    allIds: @js($allRecruiterIds),
+    openAssignModal(jobPayload) {
+        this.assignModalJob = jobPayload;
+        this.selectedRecruiterIds = [...jobPayload.assigned_ids];
+        this.assignMode = (this.allIds.length > 0 && this.selectedRecruiterIds.length === this.allIds.length) ? 'all' : 'selected';
+        this.recruiterSearch = '';
+    },
+    selectAllRecruiters() {
+        this.assignMode = 'all';
+        this.selectedRecruiterIds = [...this.allIds];
+    },
+    selectOnlyCustom() {
+        this.assignMode = 'selected';
+    },
+    clearAllRecruiters() {
+        this.assignMode = 'clear';
+        this.selectedRecruiterIds = [];
+    },
+    toggleRecruiter(id) {
+        const idx = this.selectedRecruiterIds.indexOf(id);
+        if (idx > -1) {
+            this.selectedRecruiterIds.splice(idx, 1);
+        } else {
+            this.selectedRecruiterIds.push(id);
+        }
+        this.assignMode = (this.allIds.length > 0 && this.selectedRecruiterIds.length === this.allIds.length)
+            ? 'all'
+            : (this.selectedRecruiterIds.length === 0 ? 'clear' : 'selected');
+    }
+}" class="space-y-5">
+
+    <!-- IntelloHire Header Bar (Screenshot 4) -->
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b-2 border-violet-600 pb-3">
+        <div class="flex items-center gap-3">
+            <h1 class="text-lg font-bold text-slate-900 sm:text-xl">
+                {{ $showArchived ? 'Archived Jobs' : 'Active Jobs' }} : ({{ $showArchived ? $archivedTotalCount : $activeTotalCount }})
+            </h1>
+            @if($showArchived)
+                <span class="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">Archive Vault</span>
+            @endif
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2.5">
+            @if($canManageJobs)
+                <a href="{{ route('jobs.create') }}" class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700">
+                    <x-icon name="plus" class="size-4" />
+                    Add new Job
+                </a>
+            @endif
+
+            @if($showArchived)
+                <a href="{{ route('jobs.index') }}" class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-violet-600 px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-violet-700">
+                    ← Active Jobs ({{ $activeTotalCount }})
+                </a>
+            @else
+                <a href="{{ route('jobs.index', ['archived' => 1]) }}" class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-amber-500 px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-amber-600">
+                    <x-icon name="archive" class="size-4" />
+                    Archive Jobs ({{ $archivedTotalCount }})
+                </a>
+            @endif
+        </div>
     </div>
 
-    <!-- Jobs Table -->
-    <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-        <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs">
-                <thead class="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase text-[10px]">
-                    <tr>
-                        <th class="px-4 py-3">Job ID</th>
-                        <th class="px-4 py-3">Title & Client</th>
-                        <th class="px-4 py-3">Location & Mode</th>
-                        <th class="px-4 py-3 text-center">Vacancies (Req / Joined / Rem)</th>
-                        <th class="px-4 py-3">Assigned Recruiters</th>
-                        <th class="px-4 py-3 text-right">Rounds</th>
-                        <th class="px-4 py-3">Priority & Status</th>
-                        <th class="px-4 py-3 text-right">Actions</th>
-                    </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
-                    @forelse($jobs as $job)
-                        <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                            <td class="px-4 py-3 font-mono font-bold text-[#D3003B]">
-                                <a href="{{ route('jobs.show', $job) }}">{{ $job->job_code }}</a>
-                            </td>
-                            <td class="px-4 py-3">
-                                <a href="{{ route('jobs.show', $job) }}" class="font-bold text-slate-900 dark:text-white hover:text-[#D3003B]">{{ $job->title }}</a>
-                                <div class="text-[11px] text-slate-500">{{ $job->client?->company_name }} • {{ $job->min_experience }}–{{ $job->max_experience ?? '15+' }} Yrs</div>
-                            </td>
-                            <td class="px-4 py-3">
-                                <div>{{ $job->location }}</div>
-                                <div class="text-[11px] text-slate-500 uppercase">{{ $job->work_mode }} • {{ str_replace('_', ' ', $job->employment_type) }}</div>
-                            </td>
-                            <td class="px-4 py-3 text-center">
-                                <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 font-semibold">
-                                    {{ $job->openings_count }} Req / <span class="text-emerald-600">{{ $job->joined_count }} Joined</span> / <span class="text-[#1E40AF] font-bold">{{ $job->remaining_count }} Open</span>
-                                </span>
-                            </td>
-                            <td class="px-4 py-3">
-                                @forelse($job->assignments as $asg)
-                                    <span class="inline-block px-2 py-0.5 mr-1 mb-1 rounded text-[10px] font-medium {{ $asg->is_primary ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-700' }}">
-                                        {{ $asg->recruiter?->name }}
-                                    </span>
-                                @empty
-                                    <span class="text-slate-400">Unassigned</span>
-                                @endforelse
-                            </td>
-                            <td class="px-4 py-3 text-right font-semibold">{{ $job->interview_rounds_count }} Rounds</td>
-                            <td class="px-4 py-3">
-                                <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase {{ $job->priority === 'critical' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800' }}">{{ $job->priority }}</span>
-                                <div class="text-[10px] text-slate-500 uppercase mt-1">{{ str_replace('_', ' ', $job->status) }}</div>
-                            </td>
-                            <td class="px-4 py-3 text-right">
-                                <div class="inline-flex items-center gap-2">
-                                    <a href="{{ route('jobs.show', $job) }}" class="text-[#1E40AF] font-semibold hover:underline">Manage</a>
-                                    @if(auth()->user()->hasRole(['super_admin', 'manager', 'team_leader']))
+    <!-- 5-Column Filter Toolbar (Exact Screenshot 4 Layout) -->
+    <form method="GET" action="{{ route('jobs.index') }}" class="panel p-4">
+        @if($showArchived)
+            <input type="hidden" name="archived" value="1">
+        @endif
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+            <div class="lg:col-span-3">
+                <label class="mb-1 block text-xs font-semibold text-slate-700">Search Keywords</label>
+                <input type="text" name="search" value="{{ request('search') }}" placeholder="e.g. backend developer, J082..." class="field h-9 text-xs">
+            </div>
+
+            <div class="lg:col-span-2">
+                <label class="mb-1 block text-xs font-semibold text-slate-700">Select Client</label>
+                <select name="client_id" class="field h-9 text-xs">
+                    <option value="">All</option>
+                    @foreach($clients as $cl)
+                        <option value="{{ $cl->id }}" @selected(request('client_id') == $cl->id)>{{ $cl->company_name }}</option>
+                    @endforeach
+                </select>
+            </div>
+
+            <div class="lg:col-span-2">
+                <label class="mb-1 block text-xs font-semibold text-slate-700">Filter By Recruiter</label>
+                <select name="recruiter_id" class="field h-9 text-xs">
+                    <option value="">Select Recruiter</option>
+                    @foreach($recruiters as $rec)
+                        <option value="{{ $rec->id }}" @selected(request('recruiter_id') == $rec->id)>{{ $rec->name }}</option>
+                    @endforeach
+                </select>
+            </div>
+
+            <div class="lg:col-span-2">
+                <label class="mb-1 block text-xs font-semibold text-slate-700">Filter By Account Manager</label>
+                <select name="account_manager_id" class="field h-9 text-xs">
+                    <option value="">All</option>
+                    @foreach($accountManagers as $am)
+                        <option value="{{ $am->id }}" @selected(request('account_manager_id') == $am->id)>{{ $am->name }}</option>
+                    @endforeach
+                </select>
+            </div>
+
+            <div class="lg:col-span-2">
+                <label class="mb-1 block text-xs font-semibold text-slate-700">Select Date Range</label>
+                <select name="date_range" class="field h-9 text-xs">
+                    <option value="">All</option>
+                    <option value="today" @selected(request('date_range') === 'today')>Today</option>
+                    <option value="7d" @selected(request('date_range') === '7d')>Last 7 Days</option>
+                    <option value="this_month" @selected(request('date_range') === 'this_month')>This Month</option>
+                    <option value="30d" @selected(request('date_range') === '30d')>Last 30 Days</option>
+                </select>
+            </div>
+
+            <div class="flex items-end gap-1.5 lg:col-span-1">
+                <button type="submit" class="h-9 w-full rounded-lg border border-emerald-500 bg-emerald-50/70 px-3 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
+                    Filter
+                </button>
+            </div>
+        </div>
+
+        @if(request()->anyFilled(['search', 'client_id', 'recruiter_id', 'account_manager_id', 'date_range', 'priority', 'status']))
+            <div class="mt-2.5 flex items-center justify-end">
+                <a href="{{ route('jobs.index', $showArchived ? ['archived' => 1] : []) }}" class="text-xs font-semibold text-rose-600 hover:underline">
+                    ✕ Reset Active Filters
+                </a>
+            </div>
+        @endif
+    </form>
+
+    <!-- 4-Column Job Cards Grid (Screenshot 4) -->
+    @if($jobs->isEmpty())
+        <div class="panel py-14 text-center">
+            <div class="mx-auto mb-3 flex size-12 items-center justify-center rounded-2xl bg-violet-50 text-violet-600">
+                <x-icon name="briefcase" class="size-6" />
+            </div>
+            <h3 class="text-sm font-bold text-slate-800">No job openings found</h3>
+            <p class="mt-1 text-xs text-slate-500">Adjust your filters or add a new job opening to start assigning recruiters.</p>
+            @if($canManageJobs)
+                <a href="{{ route('jobs.create') }}" class="btn-emerald mt-4 text-xs">+ Add new Job</a>
+            @endif
+        </div>
+    @else
+        <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            @foreach($jobs as $job)
+                @php
+                    $daysOld = max(0, (int) $job->created_at?->diffInDays(now()));
+                    $postedLabel = ($daysOld === 0 ? 'Today' : $daysOld.' days').' ('.($job->created_at?->format('j M, y') ?? '').')';
+                    $assignedIds = $job->assignments->pluck('recruiter_id')->map(fn ($id) => (int) $id)->values()->all();
+                    $assignedNames = $job->assignments->map(fn ($a) => $a->recruiter?->name)->filter()->values();
+                @endphp
+                <article class="group flex flex-col justify-between overflow-hidden rounded-xl border border-slate-200/95 bg-white shadow-xs transition-all hover:-translate-y-0.5 hover:border-violet-300 hover:shadow-md">
+                    <div class="p-4">
+                        <!-- Card Header: Role @ Client (Code) + 3-Dots Menu -->
+                        <div class="flex items-start justify-between gap-2">
+                            <a href="{{ route('jobs.show', $job) }}" class="line-clamp-2 text-sm leading-snug font-bold text-slate-900 hover:text-violet-700" title="{{ $job->title }} @ {{ $job->client?->company_name }} ({{ $job->job_code }})">
+                                {{ $job->title }} @ {{ $job->client?->company_name }} ({{ $job->job_code }})
+                            </a>
+
+                            @if($canManageJobs)
+                                <div class="relative shrink-0" x-data="{ menuOpen: false }" @click.outside="menuOpen = false">
+                                    <button type="button" @click="menuOpen = !menuOpen" class="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-800" aria-label="Job options">
+                                        <x-icon name="dots" class="size-4" />
+                                    </button>
+                                    <div x-show="menuOpen" x-cloak class="absolute right-0 z-30 mt-1 w-44 rounded-xl border border-slate-200 bg-white p-1.5 text-xs shadow-xl">
+                                        <a href="{{ route('jobs.show', $job) }}" class="flex items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-violet-50 hover:text-violet-800">
+                                            <x-icon name="eye" class="size-3.5" /> View Details
+                                        </a>
+                                        <a href="{{ route('jobs.edit', $job) }}" class="flex items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-violet-50 hover:text-violet-800">
+                                            <x-icon name="edit" class="size-3.5" /> Edit Job Opening
+                                        </a>
                                         <form method="POST" action="{{ route('jobs.duplicate', $job) }}">
                                             @csrf
-                                            <button type="submit" class="text-slate-500 hover:text-slate-800" title="Duplicate Requirement">Clone</button>
+                                            <button type="submit" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-slate-700 hover:bg-violet-50 hover:text-violet-800">
+                                                <x-icon name="document" class="size-3.5" /> Clone Opening
+                                            </button>
                                         </form>
-                                    @endif
+                                        <form method="POST" action="{{ route('jobs.archive', $job) }}">
+                                            @csrf
+                                            <button type="submit" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-amber-700 hover:bg-amber-50">
+                                                <x-icon name="archive" class="size-3.5" /> {{ $showArchived ? 'Restore to Active' : 'Archive Job' }}
+                                            </button>
+                                        </form>
+                                        <button type="button"
+                                                @click="menuOpen = false; deleteJobTarget = {{ Js::from(['id' => $job->id, 'title' => $job->title, 'code' => $job->job_code]) }}"
+                                                class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-rose-700 hover:bg-rose-50">
+                                            <x-icon name="trash" class="size-3.5" /> Delete Opening
+                                        </button>
+                                    </div>
                                 </div>
-                            </td>
-                        </tr>
-                    @empty
-                        <tr><td colspan="8" class="px-4 py-8 text-center text-slate-400">No job requirements found.</td></tr>
-                    @endforelse
-                </tbody>
-            </table>
-        </div>
-        <div class="p-4 border-t border-slate-100 dark:border-slate-800">
-            {{ $jobs->links() }}
-        </div>
-    </div>
-
-    <!-- Create Job Requirement Modal -->
-    @if(auth()->user()->hasRole(['super_admin', 'manager', 'team_leader']))
-    <div x-show="showCreateModal" x-cloak role="dialog" aria-modal="true" aria-label="Add job" @keydown.escape.window="showCreateModal = false" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
-        <div @click.away="showCreateModal = false" class="w-full max-w-4xl bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 max-h-[90vh] overflow-y-auto">
-            <div class="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-                <h3 class="text-sm font-bold text-slate-900 dark:text-white">Create Job Requirement & Configurable Interview Workflow</h3>
-                <button type="button" @click="showCreateModal = false" class="text-xs text-slate-400">✕</button>
-            </div>
-            <form method="POST" action="{{ route('jobs.store') }}" enctype="multipart/form-data" class="mt-4 space-y-4 text-xs">
-                @csrf
-                @if($errors->any())
-                    <div class="rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-800">
-                        <p class="font-semibold">Please check the job requirement details below:</p>
-                        <ul class="mt-1 list-inside list-disc">@foreach($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul>
-                    </div>
-                @endif
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                    <div>
-                        <label class="block font-semibold mb-1">Client Organisation *</label>
-                        <select name="client_id" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                            @foreach($clients as $cl)
-                                <option value="{{ $cl->id }}">{{ $cl->company_name }} ({{ $cl->client_code }})</option>
-                            @endforeach
-                        </select>
-                    </div>
-                    <div class="sm:col-span-2">
-                        <label class="block font-semibold mb-1">Job Title *</label>
-                        <input type="text" name="title" required placeholder="e.g. Senior Backend Architect" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Number of Openings *</label>
-                        <input type="number" name="openings_count" value="2" min="1" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Location *</label>
-                        <input type="text" name="location" value="Mumbai" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Country *</label>
-                        <input type="text" name="country" value="India" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Work Mode</label>
-                        <select name="work_mode" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                            <option value="onsite">Onsite</option>
-                            <option value="hybrid">Hybrid</option>
-                            <option value="remote">Remote</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Employment Type</label>
-                        <select name="employment_type" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                            <option value="full_time">Full Time</option>
-                            <option value="contract">Contract</option>
-                            <option value="consultant">Consultant</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Hiring Priority</label>
-                        <select name="priority" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                            <option value="critical">Critical</option>
-                            <option value="high" selected>High</option>
-                            <option value="medium">Medium</option>
-                            <option value="low">Low</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Min Experience (Yrs)</label>
-                        <input type="number" step="0.5" name="min_experience" value="3" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Max Experience (Yrs)</label>
-                        <input type="number" step="0.5" name="max_experience" value="8" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Currency</label>
-                        <input type="text" name="currency" value="INR" required class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Min Annual Salary</label>
-                        <input type="number" name="min_salary" value="1500000" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Max Annual Salary</label>
-                        <input type="number" name="max_salary" value="2800000" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Expected Closure Date</label>
-                        <input type="date" name="expected_closure_date" value="{{ now()->addDays(21)->toDateString() }}" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-                    </div>
-                    <div class="sm:col-span-2">
-                        <label class="block font-semibold mb-1">Required Skills (Comma separated)</label>
-                        <input type="text" name="required_skills_csv" placeholder="PHP, Laravel, MySQL, System Design" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent">
-                    </div>
-                    <div>
-                        <label class="block font-semibold mb-1">Private JD Attachment (PDF/DOCX)</label>
-                        <input type="file" name="jd_file" class="w-full text-xs">
-                    </div>
-                </div>
-
-                <div>
-                    <label class="block font-semibold mb-1">Job Description & Responsibilities</label>
-                    <textarea name="description" rows="2" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent"></textarea>
-                </div>
-
-                <!-- Unlimited Configurable Interview Rounds -->
-                <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
-                    <div class="flex items-center justify-between mb-2">
-                        <div>
-                            <div class="font-bold text-slate-900 dark:text-white">Unlimited Configurable Interview Rounds</div>
-                            <div class="text-[11px] text-slate-500">Define as many interview rounds (1..N) as the client requires.</div>
+                            @endif
                         </div>
-                        <button type="button" @click="rounds.push({ name: 'Round ' + (rounds.length + 1) + ': Custom Stage', mode: 'video' })"
-                                class="px-2.5 py-1 rounded bg-[#0B1528] text-white font-semibold text-[11px]">
-                            + Add Round
-                        </button>
-                    </div>
-                    <div class="space-y-2">
-                        <template x-for="(rnd, index) in rounds" :key="index">
-                            <div class="flex items-center gap-2">
-                                <span class="font-mono text-[11px] w-14 text-slate-500" x-text="'#' + (index + 1)"></span>
-                                <input type="text" :name="'interview_rounds[' + index + '][name]'" x-model="rnd.name" required class="flex-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                                <select :name="'interview_rounds[' + index + '][mode]'" x-model="rnd.mode" class="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                                    <option value="telephonic">Telephonic</option>
-                                    <option value="video">Video</option>
-                                    <option value="face_to_face">Face-to-face</option>
-                                    <option value="technical_assessment">Technical Assessment</option>
-                                    <option value="online_assessment">Online Assessment</option>
-                                </select>
-                                <button type="button" @click="rounds.length > 1 && rounds.splice(index, 1)" class="text-rose-600 px-2">✕</button>
-                            </div>
-                        </template>
-                    </div>
-                </div>
 
-                <div class="flex justify-end pt-3 border-t border-slate-200 dark:border-slate-800">
-                    <button type="submit" class="px-5 py-2 rounded-lg bg-[#D3003B] text-white font-semibold">Save Job Requirement</button>
-                </div>
-            </form>
+                        <!-- Location & CTC Meta Chips -->
+                        <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                            <span class="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-600">{{ $job->location }}</span>
+                            <span class="rounded bg-violet-50 px-2 py-0.5 font-medium text-violet-700">{{ $job->openings_count }} Opening{{ $job->openings_count > 1 ? 's' : '' }}</span>
+                            @if($job->max_salary)
+                                <span class="rounded bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700">
+                                    ₹{{ round(((float) ($job->min_salary ?? 0)) / 100000, 1) }}–{{ round(((float) $job->max_salary) / 100000, 1) }} LPA
+                                </span>
+                            @endif
+                        </div>
+
+                        <!-- Age + Candidates Link Row -->
+                        <div class="mt-3.5 flex items-center justify-between border-t border-slate-100 pt-3 text-xs">
+                            <span class="text-[11px] text-slate-400">{{ $postedLabel }}</span>
+                            <a href="{{ route('applications.index', ['job_id' => $job->id]) }}" class="inline-flex items-center gap-1 text-xs font-semibold text-violet-700 hover:text-violet-900 hover:underline">
+                                <x-icon name="eye" class="size-3.5" />
+                                Candidates
+                            </a>
+                        </div>
+
+                        <!-- 2x2 Pipeline Stats (Leads, Offered, Inprocess, Joined) -->
+                        <div class="mt-3 grid grid-cols-2 gap-y-2 gap-x-3 rounded-lg bg-slate-50/80 p-2.5 text-xs tabular-nums">
+                            <a href="{{ route('applications.index', ['job_id' => $job->id, 'stage' => 'sourced']) }}" class="flex items-center gap-1.5 text-slate-600 hover:text-violet-700">
+                                <x-icon name="bulb" class="size-3.5 text-amber-500" />
+                                <span>Leads : <strong class="text-slate-900">{{ $job->leads_count }}</strong></span>
+                            </a>
+                            <a href="{{ route('offers.index', ['job_id' => $job->id]) }}" class="flex items-center gap-1.5 text-slate-600 hover:text-violet-700">
+                                <x-icon name="document" class="size-3.5 text-sky-500" />
+                                <span>Offered : <strong class="text-slate-900">{{ $job->offered_count }}</strong></span>
+                            </a>
+                            <a href="{{ route('applications.index', ['job_id' => $job->id]) }}" class="flex items-center gap-1.5 text-slate-600 hover:text-violet-700">
+                                <x-icon name="pipeline" class="size-3.5 text-indigo-500" />
+                                <span>Inprocess : <strong class="text-slate-900">{{ $job->inprocess_count }}</strong></span>
+                            </a>
+                            <a href="{{ route('joinings.index', ['job_id' => $job->id]) }}" class="flex items-center gap-1.5 text-slate-600 hover:text-violet-700">
+                                <x-icon name="check" class="size-3.5 text-emerald-600" />
+                                <span>Joined : <strong class="text-emerald-700">{{ $job->joined_count }}</strong></span>
+                            </a>
+                        </div>
+
+                        <!-- Assigned Recruiter Names Preview -->
+                        <div class="mt-2.5 truncate text-[11px] text-slate-500" title="{{ $assignedNames->implode(', ') }}">
+                            @if($assignedNames->isNotEmpty())
+                                <span class="font-medium text-slate-600">Assigned:</span> {{ $assignedNames->take(3)->implode(', ') }}{{ $assignedNames->count() > 3 ? ' +' . ($assignedNames->count() - 3) . ' more' : '' }}
+                            @else
+                                <span class="italic text-slate-400">No recruiters assigned yet</span>
+                            @endif
+                        </div>
+                    </div>
+
+                    <!-- Full-Width Emerald Bottom Bar: Assign Team ( X Assigned ) -->
+                    @if($canManageJobs)
+                        <button type="button"
+                                @click="openAssignModal({{ Js::from([
+                                    'id' => $job->id,
+                                    'title' => $job->title,
+                                    'client' => $job->client?->company_name ?? '',
+                                    'code' => $job->job_code,
+                                    'assigned_ids' => $assignedIds,
+                                ]) }})"
+                                class="flex w-full items-center justify-center gap-2 bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-emerald-700">
+                            <x-icon name="users" class="size-3.5" />
+                            <span>Assign Team ( {{ $job->active_assignments_count }} Assigned )</span>
+                        </button>
+                    @else
+                        <a href="{{ route('jobs.show', $job) }}" class="flex w-full items-center justify-center gap-2 bg-violet-600 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-violet-700">
+                            Open Job Workspace ({{ $job->active_assignments_count }} Assigned)
+                        </a>
+                    @endif
+                </article>
+            @endforeach
         </div>
-    </div>
+
+        @if($jobs->hasPages())
+            <div class="panel p-4">
+                {{ $jobs->links() }}
+            </div>
+        @endif
+    @endif
+
+    <!-- Assign Team Modal (Select All Recruiters / Only Selected Recruiters) -->
+    @if($canManageJobs)
+        <div x-show="assignModalJob !== null" x-cloak role="dialog" aria-modal="true" aria-label="Assign team to job" @keydown.escape.window="assignModalJob = null" class="dialog-backdrop">
+            <template x-if="assignModalJob">
+                <div @click.away="assignModalJob = null" class="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 text-xs shadow-2xl">
+                    <div class="flex items-start justify-between gap-3 border-b border-slate-200 pb-3.5">
+                        <div>
+                            <span class="rounded bg-violet-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-violet-800" x-text="assignModalJob.code"></span>
+                            <h3 class="mt-1.5 text-base font-bold text-slate-900" x-text="'Assign Team — ' + assignModalJob.title"></h3>
+                            <p class="text-xs text-slate-500" x-text="assignModalJob.client"></p>
+                        </div>
+                        <button type="button" @click="assignModalJob = null" class="icon-button">✕</button>
+                    </div>
+
+                    <form method="POST" :action="'{{ url('/jobs') }}/' + assignModalJob.id + '/assign-team'" class="mt-4 space-y-4">
+                        @csrf
+                        <input type="hidden" name="assign_mode" :value="assignMode">
+
+                        <!-- Quick Selection Mode Buttons -->
+                        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                            <div class="flex flex-wrap gap-2">
+                                <button type="button"
+                                        @click="selectAllRecruiters()"
+                                        :class="assignMode === 'all' ? 'bg-emerald-600 text-white shadow-xs' : 'bg-white text-slate-700 border border-slate-300 hover:bg-emerald-50'"
+                                        class="rounded-lg px-3 py-1.5 text-xs font-semibold transition">
+                                    ✓ Select All Recruiters ({{ $recruiters->count() }})
+                                </button>
+                                <button type="button"
+                                        @click="selectOnlyCustom()"
+                                        :class="assignMode === 'selected' ? 'bg-violet-600 text-white shadow-xs' : 'bg-white text-slate-700 border border-slate-300 hover:bg-violet-50'"
+                                        class="rounded-lg px-3 py-1.5 text-xs font-semibold transition">
+                                    Only Selected Recruiters
+                                </button>
+                                <button type="button"
+                                        @click="clearAllRecruiters()"
+                                        class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-50">
+                                    Clear All
+                                </button>
+                            </div>
+                            <span class="font-bold text-emerald-700" x-text="selectedRecruiterIds.length + ' Selected'"></span>
+                        </div>
+
+                        <!-- Search Recruiter Input -->
+                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                            <div class="sm:col-span-2">
+                                <input type="search" x-model="recruiterSearch" placeholder="Search recruiter by name or email..." class="field h-9 text-xs">
+                            </div>
+                            <div>
+                                <div class="flex items-center gap-1.5">
+                                    <label class="shrink-0 font-semibold text-slate-600">Target:</label>
+                                    <input type="number" name="submission_target" x-model="submissionTarget" min="1" max="200" class="field h-9 text-xs" title="Submission target per recruiter">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Recruiter Checklist -->
+                        <div class="max-h-64 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2.5">
+                            @forelse($recruiters as $rec)
+                                <label x-show="!recruiterSearch || @js(strtolower($rec->name . ' ' . $rec->email)).includes(recruiterSearch.toLowerCase())"
+                                       class="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-transparent px-3 py-2 transition hover:border-violet-200 hover:bg-violet-50/50"
+                                       :class="selectedRecruiterIds.includes({{ $rec->id }}) ? 'bg-emerald-50/70 border-emerald-200' : ''">
+                                    <div class="flex items-center gap-3">
+                                        <input type="checkbox"
+                                               name="recruiter_ids[]"
+                                               value="{{ $rec->id }}"
+                                               :checked="selectedRecruiterIds.includes({{ $rec->id }})"
+                                               @change="toggleRecruiter({{ $rec->id }})"
+                                               class="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
+                                        <div>
+                                            <div class="font-bold text-slate-900">{{ $rec->name }}</div>
+                                            <div class="text-[11px] text-slate-500">{{ $rec->email }}</div>
+                                        </div>
+                                    </div>
+                                    <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                        {{ $rec->designation ?: 'Recruiter' }}
+                                    </span>
+                                </label>
+                            @empty
+                                <p class="py-6 text-center text-slate-400">
+                                    No active recruiters yet. Add recruiters first from <a href="{{ route('admin.users') }}" class="font-semibold text-violet-700 underline">Manage Team</a>.
+                                </p>
+                            @endforelse
+                        </div>
+
+                        <div class="flex items-center justify-between border-t border-slate-200 pt-3.5">
+                            <span class="text-[11px] text-slate-500">Selected recruiters receive instant dashboard notifications.</span>
+                            <div class="flex gap-2">
+                                <button type="button" @click="assignModalJob = null" class="btn-secondary text-xs">Cancel</button>
+                                <button type="submit" class="btn-emerald text-xs">Save Assigned Team</button>
+                            </div>
+                        </div>
+                    </form>
+                </div>
+            </template>
+        </div>
+
+        <!-- Delete Job Confirmation Modal -->
+        <div x-show="deleteJobTarget !== null" x-cloak role="dialog" aria-modal="true" @keydown.escape.window="deleteJobTarget = null" class="dialog-backdrop">
+            <template x-if="deleteJobTarget">
+                <div @click.away="deleteJobTarget = null" class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-xs shadow-2xl">
+                    <h3 class="text-base font-bold text-slate-900">Delete Job Opening?</h3>
+                    <p class="mt-2 text-slate-600">
+                        Are you sure you want to delete <strong class="text-slate-900" x-text="deleteJobTarget.title"></strong> (<span x-text="deleteJobTarget.code"></span>)?
+                        You can still recover deleted jobs anytime from Admin Recovery.
+                    </p>
+                    <form method="POST" :action="'{{ url('/jobs') }}/' + deleteJobTarget.id" class="mt-5 flex justify-end gap-2">
+                        @csrf
+                        @method('DELETE')
+                        <button type="button" @click="deleteJobTarget = null" class="btn-secondary text-xs">Cancel</button>
+                        <button type="submit" class="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700">
+                            Yes, Delete Opening
+                        </button>
+                    </form>
+                </div>
+            </template>
+        </div>
     @endif
 </div>
 @endsection

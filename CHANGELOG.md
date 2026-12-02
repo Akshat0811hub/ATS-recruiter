@@ -2,6 +2,13 @@
 
 All notable changes to **OrbiTouch ATS** (OrbiTouch HR & Recruitment Consultants / Orbitouch Outsourcing Private Limited) are documented in this file.
 
+## [1.3.0] - IntelloHire-Style Workspace Experience (Part 1: Home, Manage Team, Job Cards & 9-Step Job Wizard)
+### Added & Improved
+- **Full-Width Royal Violet/Indigo Topbar & Home Workspace (`/dashboard`):** Redesigned top header bar, actionable commercial alert strips, 8 quick-navigation tiles (`Manage Team`, `Manage Job Openings`, `Talent Pool`, `Application Tracker`, `Import Candidates`, `Recruiter Report`, `Knowledge Center`, `Alerts`), `View As` recruiter selector, `# CVs Sent Timeline` bar chart, 6 executive KPI cards, filterable `Scheduled Calls` table, `Active Jobs` pipeline table, and `Recently Offered Candidates` strip.
+- **Manage Team Employee CRUD (`/admin/users`):** Enabled editing employee email addresses, phone numbers, roles (`Recruiter`, `Team Leader`, `Manager`, `Super Admin`, `Client HR`), and passwords with inline Vault reveal toggle plus safe employee deletion (`DELETE /admin/users/{user}`).
+- **Manage Job Openings Cards & Team Assignment (`/jobs`):** Added 4-column job opening cards with 5-filter bar, Active/Archive vault toggle, 3-dots menu (`Edit`, `Clone`, `Archive`, `Delete`), and one-click `Assign Team` modal supporting `Select All Recruiters`, `Only Selected Recruiters`, and `Clear All`.
+- **9-Step Guided Add/Edit New Job Wizard (`/jobs/create`, `/jobs/{job}/edit`):** Added vertical 9-step workflow (`1. Select/Create Client` → `2. Create Job` with CTC in Lakhs → `3. Additional Info` → `4. Screening Questions` → `5. Interview Rounds` → `6. Assign Team` → `7. HR POC Details` → `8. Set Commercial` → `9. Publish Job`).
+
 ## [1.2.0] - Tiered Auto-Overflow Cloud Storage & Super Admin Credentials Vault
 ### Added & Improved
 - **Tiered Auto-Overflow Storage (`Storage #1 Hostinger 20 GB` → `Storage #2 Cloud S3/R2`):** Added zero-dependency AWS Signature V4 Flysystem adapter (`S3CompatibleFlysystemAdapter`) and upgraded `StorageManagementService` so uploads automatically fill Hostinger local storage up to the configurable threshold (default `85%`) and seamlessly switch to Storage #2 (Cloudflare R2 / AWS S3 / Backblaze B2 / DigitalOcean Spaces) without interrupting existing file downloads or daily encrypted backups.

@@ -86,14 +86,20 @@ Route::middleware(['auth'])->group(function () {
 
         // Job Requirements & Assignments
         Route::get('/jobs', [JobRequirementController::class, 'index'])->name('jobs.index');
-        Route::get('/jobs/{job}', [JobRequirementController::class, 'show'])->name('jobs.show');
         Route::middleware(['role_or_permission:jobs.create,super_admin,manager,team_leader'])->group(function () {
+            Route::get('/jobs/create', [JobRequirementController::class, 'create'])->name('jobs.create');
             Route::post('/jobs', [JobRequirementController::class, 'store'])->name('jobs.store');
+            Route::get('/jobs/{job}/edit', [JobRequirementController::class, 'edit'])->name('jobs.edit');
             Route::put('/jobs/{job}', [JobRequirementController::class, 'update'])->name('jobs.update');
+            Route::delete('/jobs/{job}', [JobRequirementController::class, 'destroy'])->name('jobs.destroy');
+            Route::post('/jobs/{job}/archive', [JobRequirementController::class, 'toggleArchive'])->name('jobs.archive');
             Route::post('/jobs/{job}/assign', [JobRequirementController::class, 'assignRecruiters'])->name('jobs.assign');
+            Route::post('/jobs/{job}/assign-team', [JobRequirementController::class, 'syncTeamAssignments'])->name('jobs.assign-team');
+            Route::post('/jobs/{job}/commercial', [JobRequirementController::class, 'updateCommercial'])->name('jobs.commercial');
             Route::post('/jobs/{job}/interview-rounds', [JobRequirementController::class, 'addInterviewRoundDefinition'])->name('jobs.interview-rounds.store');
             Route::post('/jobs/{job}/duplicate', [JobRequirementController::class, 'duplicate'])->name('jobs.duplicate');
         });
+        Route::get('/jobs/{job}', [JobRequirementController::class, 'show'])->name('jobs.show');
 
         // Candidates & Duplicate Detection
         Route::get('/candidates', [CandidateController::class, 'index'])->name('candidates.index');
@@ -158,6 +164,7 @@ Route::middleware(['auth'])->group(function () {
             Route::get('/users', [AdministrationController::class, 'users'])->name('users');
             Route::post('/users', [AdministrationController::class, 'storeUser'])->name('users.store');
             Route::put('/users/{user}', [AdministrationController::class, 'updateUser'])->name('users.update');
+            Route::delete('/users/{user}', [AdministrationController::class, 'destroyUser'])->name('users.destroy');
             Route::post('/users/{user}/toggle-status', [AdministrationController::class, 'toggleUserStatus'])->name('users.toggle-status');
 
             Route::get('/credentials', [AdministrationController::class, 'credentials'])->name('credentials');

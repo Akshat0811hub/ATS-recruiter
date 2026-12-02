@@ -28,6 +28,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class AdministrationController extends Controller
 {
@@ -39,12 +40,16 @@ class AdministrationController extends Controller
 
     public function users(Request $request)
     {
-        $query = User::with(['role', 'team', 'client']);
+        $query = User::with(['role', 'team', 'client'])
+            ->withCount([
+                'jobAssignments as active_jobs_count' => fn ($q) => $q->where('status', 'active'),
+            ]);
 
         if ($search = $request->query('search')) {
             $query->where(function ($q) use ($search) {
                 $q->where('name', 'like', "%{$search}%")
                     ->orWhere('email', 'like', "%{$search}%")
+                    ->orWhere('phone', 'like', "%{$search}%")
                     ->orWhere('employee_code', 'like', "%{$search}%");
             });
         }
@@ -56,8 +61,9 @@ class AdministrationController extends Controller
         $roles = Role::orderBy('id')->get();
         $teams = Team::orderBy('name')->get();
         $clients = Client::orderBy('company_name')->get();
+        $vaultMap = $this->credentialVaultService->getVaultMap();
 
-        return view('admin.users', compact('users', 'roles', 'teams', 'clients'));
+        return view('admin.users', compact('users', 'roles', 'teams', 'clients', 'vaultMap'));
     }
 
     public function storeUser(Request $request)
@@ -145,6 +151,7 @@ class AdministrationController extends Controller
     {
         $data = $request->validate([
             'name' => ['required', 'string', 'max:150'],
+            'email' => ['sometimes', 'required', 'email', 'max:180', Rule::unique('users', 'email')->ignore($user->id)],
             'phone' => ['nullable', 'string', 'max:30'],
             'designation' => ['nullable', 'string', 'max:100'],
             'role_id' => ['required', 'exists:roles,id'],
@@ -163,10 +170,11 @@ class AdministrationController extends Controller
             ]);
         }
 
-        $oldValues = $user->only(['role_id', 'team_id', 'client_id', 'designation']);
+        $oldValues = $user->only(['name', 'email', 'phone', 'role_id', 'team_id', 'client_id', 'designation']);
 
         $payload = [
             'name' => $data['name'],
+            'email' => isset($data['email']) ? strtolower(trim($data['email'])) : $user->email,
             'phone' => $data['phone'] ?? null,
             'designation' => $data['designation'] ?? null,
             'role_id' => $role->id,
@@ -189,8 +197,14 @@ class AdministrationController extends Controller
             $this->credentialVaultService->recordIssuedPassword(
                 $user,
                 $data['password'],
-                'Password Reset via Admin Users'
+                'Updated via Manage Team'
             );
+            $request->session()->flash('issued_credential_once', [
+                'name' => $user->name,
+                'email' => $user->email,
+                'role' => $role->name,
+                'password' => $data['password'],
+            ]);
         }
 
         if ($role->slug !== 'client' && ! empty($data['team_id'])) {
@@ -201,7 +215,28 @@ class AdministrationController extends Controller
 
         AuditService::log('user.updated', $user, $user->id, $oldValues, collect($payload)->except('password')->all());
 
-        return back()->with('success', "Updated user account {$user->name}.");
+        return back()->with('success', "Updated employee details for {$user->name}.");
+    }
+
+    public function destroyUser(User $user)
+    {
+        if ($user->id === Auth::id()) {
+            return back()->withErrors(['user' => 'You cannot delete your own active Super Admin account.']);
+        }
+
+        $deletedName = $user->name;
+        $deletedEmail = $user->email;
+
+        DB::transaction(function () use ($user) {
+            DB::table('sessions')->where('user_id', $user->id)->delete();
+            $user->jobAssignments()->where('status', 'active')->update(['status' => 'paused']);
+            $user->update(['is_active' => false]);
+            $user->delete();
+        });
+
+        AuditService::log('user.deleted', 'User', $user->id, ['name' => $deletedName, 'email' => $deletedEmail], ['deleted' => true]);
+
+        return back()->with('success', "Removed employee {$deletedName} ({$deletedEmail}) from team.");
     }
 
     public function toggleUserStatus(User $user)
