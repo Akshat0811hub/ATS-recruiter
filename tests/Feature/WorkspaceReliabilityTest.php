@@ -1230,13 +1230,14 @@ class WorkspaceReliabilityTest extends TestCase
             'created_by' => $this->superAdmin->id,
         ]);
 
-        // 1. Job Applicant Tracker renders + Candidate drawer, Screening Feedback & Edit Candidate modal
+        // 1. Job Applicant Tracker renders + Candidate drawer, Screening Feedback & Edit Candidate modal (NO empty box)
         $tracker = $this->actingAs($this->superAdmin)->get("/jobs/{$job->id}");
         $tracker->assertOk();
         $tracker->assertSee('+ Candidate');
         $tracker->assertSee('Upload Resume (Auto-Fill)');
         $tracker->assertSee('Screening Feedback');
         $tracker->assertSee('Dehradun');
+        $tracker->assertDontSee('No candidate selected yet');
 
         // 2. Resume-only submission (name & phone left blank) auto-fetches from resume and attaches to job
         $resumeText = "Deepoo Shukla\nMobile: 8707267794\nEmail: shukladeepu2005@gmail.com\nLocation: Dehradun\nExperience: 2.5 years\nCurrent CTC: 3.11 LPA\nExpected CTC: 4.00 LPA\nNotice Period: 30 days\n";
@@ -1290,13 +1291,29 @@ class WorkspaceReliabilityTest extends TestCase
         $this->assertSame('2.70', $deepoo->custom_fields_data['offer_in_hand'] ?? null);
 
         // 4. Clean Talent Pool full profile hides Record Call Discussion, Recruiter Notes & Activity Timeline
+        //    and exposes inline View Resume + Delete Candidate
         $profile = $this->actingAs($this->superAdmin)->get("/candidates/{$deepoo->id}");
         $profile->assertOk();
         $profile->assertSee('Edit Profile');
+        $profile->assertSee('View Resume');
+        $profile->assertSee('Delete Candidate');
         $profile->assertSee('Rohan Builders India Private Limited');
         $profile->assertSee('Diploma in Civil Engineering');
         $profile->assertDontSee('Record Call Discussion');
         $profile->assertDontSee('Recruiter Notes');
         $profile->assertDontSee('Activity Timeline');
+
+        // 5. Inline resume preview serves with Content-Disposition: inline (no forced download)
+        $deepoo->load('primaryResume');
+        $previewRes = $this->actingAs($this->superAdmin)
+            ->get("/documents/{$deepoo->primaryResume->storage_record_id}/preview");
+        $previewRes->assertOk();
+        $this->assertStringContainsString('inline', (string) $previewRes->headers->get('Content-Disposition'));
+
+        // 6. Delete candidate soft-deletes cleanly
+        $this->actingAs($this->superAdmin)
+            ->delete("/candidates/{$deepoo->id}")
+            ->assertRedirect('/candidates');
+        $this->assertSoftDeleted('candidates', ['id' => $deepoo->id]);
     }
 }

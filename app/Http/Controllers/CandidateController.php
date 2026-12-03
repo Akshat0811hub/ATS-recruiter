@@ -617,6 +617,37 @@ class CandidateController extends Controller
         return back()->with('success', "Candidate profile [{$candidate->candidate_code}] updated.");
     }
 
+    public function destroy(Request $request, Candidate $candidate)
+    {
+        $user = RecruitmentAccess::effectiveUser() ?? Auth::user();
+        if (
+            $user->isRecruiter()
+            && (int) $candidate->assigned_recruiter_id !== (int) $user->id
+            && (int) $candidate->created_by !== (int) $user->id
+        ) {
+            abort(403, 'You can only delete candidates assigned to or added by you.');
+        }
+
+        $name = $candidate->full_name;
+        $code = $candidate->candidate_code;
+
+        DB::transaction(function () use ($candidate) {
+            $candidate->applications()->delete();
+            $candidate->delete();
+        });
+
+        AuditService::log('candidate.deleted', 'Candidate', $candidate->id, [
+            'candidate_code' => $code,
+            'full_name' => $name,
+        ], ['deleted' => true]);
+
+        if ($redirectTo = $request->input('redirect_to')) {
+            return redirect($redirectTo)->with('success', "Candidate {$name} ({$code}) deleted.");
+        }
+
+        return redirect()->route('candidates.index')->with('success', "Candidate {$name} ({$code}) deleted.");
+    }
+
     public function uploadResume(Request $request, Candidate $candidate)
     {
         $request->validate([

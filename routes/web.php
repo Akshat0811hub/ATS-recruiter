@@ -41,8 +41,9 @@ Route::middleware(['auth'])->group(function () {
     Route::post('/profile/two-factor/recovery-codes', [AuthController::class, 'regenerateRecoveryCodes'])->name('profile.two-factor.recovery-codes');
     Route::post('/profile/revoke-sessions', [AuthController::class, 'revokeOtherSessions'])->name('profile.revoke-sessions');
 
-    // Secure Private Document Downloads (RBAC & Client-Isolation enforced in controller)
+    // Secure Private Document Downloads & Inline Previews (RBAC & Client-Isolation enforced in controller)
     Route::get('/documents/{storageRecord}/download', [DocumentController::class, 'download'])->name('documents.download');
+    Route::get('/documents/{storageRecord}/preview', [DocumentController::class, 'preview'])->name('documents.preview');
 
     // Global Command Palette Search
     Route::get('/global-search', [DashboardController::class, 'globalSearch'])->name('global.search');
@@ -118,6 +119,7 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/candidates/{candidate}', [CandidateController::class, 'show'])->name('candidates.show');
         Route::get('/candidates/{candidate}/preview', [CandidateController::class, 'preview'])->name('candidates.preview');
         Route::put('/candidates/{candidate}', [CandidateController::class, 'update'])->name('candidates.update');
+        Route::delete('/candidates/{candidate}', [CandidateController::class, 'destroy'])->name('candidates.destroy');
         Route::post('/candidates/{candidate}/resumes', [CandidateController::class, 'uploadResume'])->name('candidates.resumes.store');
         Route::post('/candidates/{candidate}/notes', [CandidateController::class, 'storeNote'])->name('candidates.notes.store');
         Route::post('/candidates/{candidate}/merge', [CandidateController::class, 'merge'])->middleware('role_or_permission:candidates.merge,super_admin,manager')->name('candidates.merge');

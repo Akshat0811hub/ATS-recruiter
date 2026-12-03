@@ -48,7 +48,7 @@
     ];
 @endphp
 
-<div x-data="{ editCandidate: null }" class="space-y-5 text-xs">
+<div x-data="{ editCandidate: null, resumeModal: null, showDeleteModal: false }" class="space-y-5 text-xs">
     {{-- Clean Candidate Profile Header --}}
     <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
         <div class="flex flex-wrap items-start justify-between gap-4">
@@ -80,15 +80,30 @@
                     💬 WhatsApp
                 </a>
                 @if($candidate->primaryResume)
+                    <button type="button"
+                            @click="resumeModal = {{ Js::from([
+                                'title' => $candidate->full_name . ' — Resume (v' . $candidate->primaryResume->version_number . ')',
+                                'filename' => $candidate->primaryResume->original_filename,
+                                'preview_url' => route('documents.preview', $candidate->primaryResume->storage_record_id),
+                                'download_url' => route('documents.download', $candidate->primaryResume->storage_record_id),
+                            ]) }}"
+                            class="rounded-lg bg-violet-600 px-3.5 py-2 font-semibold text-white shadow-xs transition hover:bg-violet-700">
+                        👁 View Resume
+                    </button>
                     <a href="{{ route('documents.download', $candidate->primaryResume->storage_record_id) }}"
-                       class="rounded-lg bg-slate-900 px-3.5 py-2 font-semibold text-white hover:bg-slate-800">
-                        ⬇ View Resume (v{{ $candidate->primaryResume->version_number }})
+                       class="rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50">
+                        ⬇ Download
                     </a>
                 @endif
                 <button type="button"
                         @click="editCandidate = {{ Js::from($editPayload) }}"
                         class="rounded-lg bg-emerald-600 px-4 py-2 font-bold text-white shadow-xs transition hover:bg-emerald-700">
                     ✎ Edit Profile
+                </button>
+                <button type="button"
+                        @click="showDeleteModal = true"
+                        class="rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 font-semibold text-rose-700 transition hover:bg-rose-600 hover:text-white">
+                    🗑 Delete Candidate
                 </button>
             </div>
         </div>
@@ -288,7 +303,19 @@
                                 <div class="truncate font-semibold text-slate-800">v{{ $rv->version_number }} — {{ $rv->original_filename }}</div>
                                 <div class="text-[10px] text-slate-400">{{ $rv->created_at?->format('d M Y') }}</div>
                             </div>
-                            <a href="{{ route('documents.download', $rv->storage_record_id) }}" class="shrink-0 font-bold text-violet-700 hover:underline">⬇ Download</a>
+                            <div class="flex shrink-0 items-center gap-2.5">
+                                <button type="button"
+                                        @click="resumeModal = {{ Js::from([
+                                            'title' => $candidate->full_name . ' — Resume v' . $rv->version_number,
+                                            'filename' => $rv->original_filename,
+                                            'preview_url' => route('documents.preview', $rv->storage_record_id),
+                                            'download_url' => route('documents.download', $rv->storage_record_id),
+                                        ]) }}"
+                                        class="font-bold text-violet-700 hover:underline">
+                                    👁 View
+                                </button>
+                                <a href="{{ route('documents.download', $rv->storage_record_id) }}" class="font-semibold text-slate-600 hover:underline">⬇ Download</a>
+                            </div>
                         </div>
                     @empty
                         <div class="text-slate-400">No resumes uploaded yet.</div>
@@ -298,7 +325,27 @@
         </div>
     </div>
 
+    {{-- Confirm Delete Candidate Modal --}}
+    <div x-show="showDeleteModal" x-cloak role="dialog" aria-modal="true" @keydown.escape.window="showDeleteModal = false" class="dialog-backdrop">
+        <div @click.away="showDeleteModal = false" class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-xs shadow-2xl">
+            <h3 class="text-base font-bold text-slate-900">Delete Candidate?</h3>
+            <p class="mt-2 text-slate-600">
+                Are you sure you want to delete <strong class="text-slate-900">{{ $candidate->full_name }}</strong> ({{ $candidate->candidate_code }})?
+                This removes them from active job pipelines and Talent Pool (Super Admin can restore later from Recovery if needed).
+            </p>
+            <form method="POST" action="{{ route('candidates.destroy', $candidate) }}" class="mt-5 flex justify-end gap-2">
+                @csrf
+                @method('DELETE')
+                <button type="button" @click="showDeleteModal = false" class="btn-secondary text-xs">Cancel</button>
+                <button type="submit" class="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700">Yes, Delete Candidate</button>
+            </form>
+        </div>
+    </div>
+
     {{-- IntelloHire Edit Candidate Modal (Screenshots 3 & 4) --}}
     @include('candidates.partials.edit-modal')
+
+    {{-- Inline Resume Preview Modal (View without downloading!) --}}
+    @include('candidates.partials.resume-viewer-modal')
 </div>
 @endsection

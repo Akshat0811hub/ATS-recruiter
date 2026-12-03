@@ -93,6 +93,8 @@
             'expected_ctc' => $cand?->expected_ctc ? '₹' . number_format(((float) $cand->expected_ctc) / 100000, 2) . ' L' : '—',
             'notice' => $cand?->notice_period_days !== null ? $cand->notice_period_days . ' Days' : '—',
             'resume_url' => $cand?->primaryResume ? route('documents.download', $cand->primaryResume->storage_record_id) : null,
+            'resume_preview_url' => $cand?->primaryResume ? route('documents.preview', $cand->primaryResume->storage_record_id) : null,
+            'resume_filename' => $cand?->primaryResume?->original_filename,
             'profile_url' => $cand ? route('candidates.show', $cand) : '#',
             'edit_payload' => $buildCandidateEditPayload($cand),
         ];
@@ -107,6 +109,8 @@
     onlyActive: true,
     filterRecruiter: '',
     editCandidate: null,
+    resumeModal: null,
+    deleteCandidateTarget: null,
 
     // Quick Add Drawer state (auto-populated by Resume Upload!)
     parsingResume: false,
@@ -232,39 +236,39 @@
         @endif
     </div>
 
-    {{-- Main Split Layout: Left Kanban Stage Columns + Right Selected Candidate Detail Panel (Screenshot 1) --}}
+    {{-- Main Layout: Full-Width Wide Kanban Columns (Right Panel opens cleanly only when a candidate is selected) --}}
     <div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {{-- Kanban Columns --}}
-        <div class="xl:col-span-8 overflow-x-auto pb-2">
-            <div class="flex min-w-[780px] gap-3">
+        <div :class="selectedApp ? 'xl:col-span-8' : 'xl:col-span-12'" class="overflow-x-auto pb-2">
+            <div class="flex min-w-full gap-4">
                 @foreach($stageColumns as $col)
-                    <div class="flex w-52 shrink-0 flex-col rounded-xl border border-slate-200/80 bg-white/80">
-                        <div class="border-b border-slate-100 px-3 py-2.5 text-center">
+                    <div class="flex min-w-[270px] flex-1 flex-col rounded-xl border border-slate-200/90 bg-white/90 shadow-2xs">
+                        <div class="border-b border-slate-100 px-4 py-3 text-center">
                             <div class="truncate text-xs font-bold text-slate-800">{{ $col['label'] }}</div>
-                            <span class="mt-1 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600"
+                            <span class="mt-1 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600"
                                   x-text="filteredByCol('{{ $col['key'] }}').length"></span>
                         </div>
 
-                        <div class="min-h-[380px] space-y-2.5 p-2.5">
+                        <div class="min-h-[420px] space-y-3 p-3">
                             <template x-for="card in filteredByCol('{{ $col['key'] }}')" :key="card.app_id">
                                 <button type="button"
                                         @click="selectedApp = card"
-                                        class="w-full rounded-lg border-t-2 bg-white p-3 text-left text-xs shadow-xs transition hover:shadow-md"
+                                        class="w-full rounded-lg border-t-2 bg-white p-3.5 text-left text-xs shadow-xs transition hover:shadow-md"
                                         :class="selectedApp && selectedApp.app_id === card.app_id
                                             ? 'border-t-emerald-500 border-x border-b border-violet-400 bg-violet-50/40 ring-1 ring-violet-300'
                                             : 'border-t-emerald-500 border-x border-b border-slate-200'">
                                     <div class="truncate font-bold text-slate-900" x-text="card.full_name"></div>
                                     <div class="mt-1 truncate text-[11px] text-slate-600" x-text="'📞 ' + card.phone"></div>
                                     <div class="mt-0.5 truncate text-[11px] text-slate-500" x-show="card.email" x-text="'✉ ' + card.email"></div>
-                                    <div class="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
+                                    <div class="mt-2 flex items-center justify-between text-[10px] text-slate-400">
                                         <span x-text="'📅 ' + card.created_label"></span>
-                                        <span class="truncate max-w-20 font-medium text-violet-700" x-text="card.recruiter_name.split(' ')[0]"></span>
+                                        <span class="truncate max-w-24 font-medium text-violet-700" x-text="card.recruiter_name.split(' ')[0]"></span>
                                     </div>
                                 </button>
                             </template>
 
                             <div x-show="filteredByCol('{{ $col['key'] }}').length === 0"
-                                 class="py-8 text-center text-[11px] text-slate-300">
+                                 class="py-10 text-center text-[11px] text-slate-300">
                                 No candidates
                             </div>
                         </div>
@@ -273,8 +277,8 @@
             </div>
         </div>
 
-        {{-- Right-Side Candidate Detail & Screening Feedback Panel (Screenshot 1) --}}
-        <div class="xl:col-span-4">
+        {{-- Right-Side Candidate Detail & Screening Feedback Panel (Shown ONLY when a candidate is selected) --}}
+        <div x-show="selectedApp !== null" x-cloak class="xl:col-span-4">
             <template x-if="selectedApp">
                 <div class="sticky top-18 rounded-xl border border-slate-200 bg-white p-5 text-xs shadow-sm space-y-4">
                     {{-- Candidate Header --}}
@@ -293,14 +297,20 @@
                                class="flex size-7 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 hover:bg-emerald-600 hover:text-white" title="WhatsApp">💬</a>
                             <a x-show="selectedApp.email" :href="'mailto:' + selectedApp.email"
                                class="flex size-7 items-center justify-center rounded-full bg-amber-100 text-amber-700 hover:bg-amber-600 hover:text-white" title="Email">✉</a>
+                            <button type="button" @click="selectedApp = null" class="flex size-7 items-center justify-center rounded-full bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-800" title="Close panel">✕</button>
                         </div>
                     </div>
 
-                    {{-- Quick Action Links Strip (VIEW RESUME / EDIT PROFILE / FULL PROFILE) --}}
+                    {{-- Quick Action Links Strip (VIEW RESUME Inline / EDIT PROFILE / FULL PROFILE / DELETE) --}}
                     <div class="flex flex-wrap items-center justify-between gap-2 border-y border-slate-100 py-2.5 text-[11px] font-bold uppercase">
                         <div class="flex flex-wrap items-center gap-3">
-                            <a x-show="selectedApp.resume_url" :href="selectedApp.resume_url" target="_blank" class="text-violet-700 hover:underline">VIEW RESUME ⬇</a>
-                            <span x-show="!selectedApp.resume_url" class="text-slate-300">NO RESUME</span>
+                            <button type="button"
+                                    x-show="selectedApp.resume_preview_url"
+                                    @click="resumeModal = { title: selectedApp.full_name + ' — Resume', filename: selectedApp.resume_filename, preview_url: selectedApp.resume_preview_url, download_url: selectedApp.resume_url }"
+                                    class="text-violet-700 hover:underline">
+                                👁 VIEW RESUME
+                            </button>
+                            <span x-show="!selectedApp.resume_preview_url" class="text-slate-300">NO RESUME</span>
                             <button type="button"
                                     @click="editCandidate = JSON.parse(JSON.stringify(selectedApp.edit_payload))"
                                     class="text-emerald-600 hover:underline">
@@ -308,12 +318,19 @@
                             </button>
                             <a :href="selectedApp.profile_url" class="text-sky-600 hover:underline">FULL PROFILE</a>
                         </div>
-                        <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
-                            @csrf
-                            <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
-                            <input type="hidden" name="target_stage" value="on_hold">
-                            <button type="submit" class="text-[10px] font-bold text-amber-600 hover:underline">MARK ON HOLD</button>
-                        </form>
+                        <div class="flex items-center gap-2.5">
+                            <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                @csrf
+                                <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                <input type="hidden" name="target_stage" value="on_hold">
+                                <button type="submit" class="text-[10px] font-bold text-amber-600 hover:underline">ON HOLD</button>
+                            </form>
+                            <button type="button"
+                                    @click="deleteCandidateTarget = { id: selectedApp.candidate_id, name: selectedApp.full_name, code: selectedApp.candidate_code }"
+                                    class="text-[10px] font-bold text-rose-600 hover:underline">
+                                DELETE
+                            </button>
+                        </div>
                     </div>
 
                     {{-- Screening Feedback 1-Click Buttons --}}
@@ -361,17 +378,26 @@
                     </div>
                 </div>
             </template>
-
-            <template x-if="!selectedApp">
-                <div class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-400">
-                    <p class="font-semibold text-slate-600">No candidate selected yet</p>
-                    <p class="mt-1">Click <strong>+ Candidate</strong> at the top right to add a candidate directly to this job opening.</p>
-                    <button type="button" @click="showAddDrawer = true" class="mt-3 rounded-lg bg-violet-600 px-4 py-2 text-xs font-bold text-white hover:bg-violet-700">
-                        + Add First Candidate
-                    </button>
-                </div>
-            </template>
         </div>
+    </div>
+
+    {{-- Confirm Delete Candidate Modal --}}
+    <div x-show="deleteCandidateTarget !== null" x-cloak role="dialog" aria-modal="true" @keydown.escape.window="deleteCandidateTarget = null" class="dialog-backdrop">
+        <template x-if="deleteCandidateTarget">
+            <div @click.away="deleteCandidateTarget = null" class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-xs shadow-2xl">
+                <h3 class="text-base font-bold text-slate-900">Delete Candidate?</h3>
+                <p class="mt-2 text-slate-600">
+                    Are you sure you want to delete <strong class="text-slate-900" x-text="deleteCandidateTarget.name"></strong> (<span x-text="deleteCandidateTarget.code"></span>)?
+                </p>
+                <form method="POST" :action="'{{ url('/candidates') }}/' + deleteCandidateTarget.id" class="mt-5 flex justify-end gap-2">
+                    @csrf
+                    @method('DELETE')
+                    <input type="hidden" name="redirect_to" value="{{ route('jobs.show', $job) }}">
+                    <button type="button" @click="deleteCandidateTarget = null" class="btn-secondary text-xs">Cancel</button>
+                    <button type="submit" class="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700">Yes, Delete Candidate</button>
+                </form>
+            </div>
+        </template>
     </div>
 
     {{-- Right-Side "+ Candidate" Slide-Over Drawer (Screenshot 2) --}}
@@ -443,5 +469,8 @@
 
     {{-- Reusable IntelloHire Edit Candidate Modal (Screenshots 3 & 4) --}}
     @include('candidates.partials.edit-modal')
+
+    {{-- Inline Resume Preview Modal (View without downloading!) --}}
+    @include('candidates.partials.resume-viewer-modal')
 </div>
 @endsection

@@ -44,15 +44,24 @@ class ResumeParserService
         $rawText = '';
 
         if ($path && file_exists($path)) {
-            $rawText = match ($ext) {
-                'docx' => $this->extractFromDocx($path),
-                'pdf' => $this->extractFromPdf($path),
-                'rtf' => $this->extractFromRtf((string) file_get_contents($path)),
-                default => (string) file_get_contents($path),
-            };
+            $rawText = $this->extractTextFromPath($path, $ext);
         }
 
         return $this->extractFieldsFromText($rawText, pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME));
+    }
+
+    public function extractTextFromPath(string $path, string $ext): string
+    {
+        if (! file_exists($path)) {
+            return '';
+        }
+
+        return match (strtolower($ext)) {
+            'docx' => $this->extractFromDocx($path),
+            'pdf' => $this->extractFromPdf($path),
+            'rtf' => $this->extractFromRtf((string) file_get_contents($path)),
+            default => (string) file_get_contents($path),
+        };
     }
 
     /**
