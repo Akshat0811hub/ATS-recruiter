@@ -483,7 +483,7 @@
                                 </a>
                                 <div class="mt-0.5 text-[11px] font-medium text-slate-500">{{ $aj->client?->company_name }}</div>
                                 <div class="mt-2">
-                                    <a href="{{ route('applications.index', ['job_id' => $aj->id]) }}"
+                                    <a href="{{ route('jobs.show', $aj) }}"
                                        class="inline-flex items-center justify-center rounded-md border border-violet-500 px-4 py-1 text-[11px] font-semibold text-violet-700 transition hover:bg-violet-600 hover:text-white">
                                         View Candidate(s)
                                     </a>

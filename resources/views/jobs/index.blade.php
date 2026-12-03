@@ -227,7 +227,7 @@
                         <!-- Age + Candidates Link Row -->
                         <div class="mt-3.5 flex items-center justify-between border-t border-slate-100 pt-3 text-xs">
                             <span class="text-[11px] text-slate-400">{{ $postedLabel }}</span>
-                            <a href="{{ route('applications.index', ['job_id' => $job->id]) }}" class="inline-flex items-center gap-1 text-xs font-semibold text-violet-700 hover:text-violet-900 hover:underline">
+                            <a href="{{ route('jobs.show', $job) }}" class="inline-flex items-center gap-1 text-xs font-semibold text-violet-700 hover:text-violet-900 hover:underline">
                                 <x-icon name="eye" class="size-3.5" />
                                 Candidates
                             </a>
