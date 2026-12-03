@@ -6,12 +6,12 @@
 @php
     $effUser = $effectiveUser ?? auth()->user();
     $stageColumns = [
-        ['key' => 'leads', 'label' => 'Candidate Leads', 'stages' => ['sourced', 'called'], 'next' => 'screened'],
-        ['key' => 'internal', 'label' => 'Internal Screening', 'stages' => ['screened'], 'next' => 'submitted'],
-        ['key' => 'screening', 'label' => 'Screening (Client)', 'stages' => ['submitted', 'client_shortlisted'], 'next' => 'interview_scheduled'],
-        ['key' => 'interview', 'label' => $job->interviewRoundDefinitions->first()?->round_name ?: 'Round - 1 (Interview)', 'stages' => ['interview_scheduled', 'interview_in_progress', 'selected'], 'next' => 'offer_released'],
-        ['key' => 'offered', 'label' => 'Offered', 'stages' => ['offer_released', 'offer_accepted'], 'next' => 'joined'],
-        ['key' => 'joined', 'label' => 'Joined', 'stages' => ['joined'], 'next' => 'joined'],
+        ['key' => 'leads', 'label' => 'Candidate Leads', 'stages' => ['sourced', 'called'], 'drop_stage' => 'sourced', 'next' => 'screened'],
+        ['key' => 'internal', 'label' => 'Internal Screening', 'stages' => ['screened'], 'drop_stage' => 'screened', 'next' => 'submitted'],
+        ['key' => 'screening', 'label' => 'Screening (Client)', 'stages' => ['submitted', 'client_shortlisted'], 'drop_stage' => 'submitted', 'next' => 'interview_scheduled'],
+        ['key' => 'interview', 'label' => $job->interviewRoundDefinitions->first()?->round_name ?: 'Round - 1 (Interview)', 'stages' => ['interview_scheduled', 'interview_in_progress', 'selected'], 'drop_stage' => 'interview_scheduled', 'next' => 'offer_released'],
+        ['key' => 'offered', 'label' => 'Offered', 'stages' => ['offer_released', 'offer_accepted'], 'drop_stage' => 'offer_released', 'next' => 'joined'],
+        ['key' => 'joined', 'label' => 'Joined', 'stages' => ['joined'], 'drop_stage' => 'joined', 'next' => 'joined'],
     ];
 
     $buildCandidateEditPayload = function ($cand) {
@@ -112,6 +112,12 @@
     resumeModal: null,
     deleteCandidateTarget: null,
 
+    // Trello-style Drag & Drop state
+    draggingAppId: null,
+    dragOverCol: null,
+    toastMessage: '',
+    toastType: 'success',
+
     // Quick Add Drawer state (auto-populated by Resume Upload!)
     parsingResume: false,
     parseMessage: '',
@@ -139,6 +145,81 @@
             if (this.filterRecruiter && String(a.recruiter_id) !== String(this.filterRecruiter)) return false;
             return true;
         });
+    },
+
+    showToast(msg, type = 'success') {
+        this.toastMessage = msg;
+        this.toastType = type;
+        clearTimeout(this._toastTimer);
+        this._toastTimer = setTimeout(() => { this.toastMessage = ''; }, 3200);
+    },
+
+    startDrag(card, event) {
+        this.draggingAppId = card.app_id;
+        if (event.dataTransfer) {
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', String(card.app_id));
+        }
+    },
+
+    endDrag() {
+        this.draggingAppId = null;
+        this.dragOverCol = null;
+    },
+
+    async dropOnColumn(colKey, targetStage, nextStage, colLabel) {
+        const appId = this.draggingAppId;
+        this.dragOverCol = null;
+        this.draggingAppId = null;
+        if (!appId) return;
+
+        const card = this.apps.find(a => a.app_id === appId);
+        if (!card || card.column === colKey) return;
+
+        const prev = {
+            column: card.column,
+            stage: card.stage,
+            stage_label: card.stage_label,
+            next_stage: card.next_stage,
+            lock_version: card.lock_version,
+        };
+
+        // Optimistic instant move (Trello feel)
+        card.column = colKey;
+        card.stage = targetStage;
+        card.stage_label = colLabel;
+        card.next_stage = nextStage;
+
+        try {
+            const res = await fetch('{{ url('/applications') }}/' + card.app_id + '/transition', {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content,
+                },
+                body: JSON.stringify({
+                    target_stage: targetStage,
+                    lock_version: prev.lock_version,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                throw new Error(data.message || 'Could not move candidate.');
+            }
+            card.stage = data.new_stage || targetStage;
+            card.stage_label = data.stage_label || colLabel;
+            card.lock_version = data.lock_version ?? (prev.lock_version + 1);
+            this.showToast('✓ Moved ' + card.full_name + ' to ' + colLabel, 'success');
+        } catch (err) {
+            // Revert cleanly on error
+            card.column = prev.column;
+            card.stage = prev.stage;
+            card.stage_label = prev.stage_label;
+            card.next_stage = prev.next_stage;
+            card.lock_version = prev.lock_version;
+            this.showToast(err.message || 'Stage update failed', 'error');
+        }
     },
 
     async parseQuickResume(event) {
@@ -236,13 +317,25 @@
         @endif
     </div>
 
-    {{-- Main Layout: Full-Width Wide Kanban Columns (Right Panel opens cleanly only when a candidate is selected) --}}
+    {{-- Floating Drag & Drop Status Toast --}}
+    <div x-show="toastMessage"
+         x-cloak
+         x-transition
+         class="fixed bottom-5 right-5 z-50 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-xl"
+         :class="toastType === 'error' ? 'bg-rose-600' : 'bg-emerald-600'"
+         x-text="toastMessage"></div>
+
+    {{-- Main Layout: Full-Width Wide Trello-Style Drag & Drop Kanban Columns (Right Panel opens only when a candidate is clicked) --}}
     <div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {{-- Kanban Columns --}}
         <div :class="selectedApp ? 'xl:col-span-8' : 'xl:col-span-12'" class="overflow-x-auto pb-2">
             <div class="flex min-w-full gap-4">
                 @foreach($stageColumns as $col)
-                    <div class="flex min-w-[270px] flex-1 flex-col rounded-xl border border-slate-200/90 bg-white/90 shadow-2xs">
+                    <div @dragover.prevent="dragOverCol = '{{ $col['key'] }}'"
+                         @dragleave="if (dragOverCol === '{{ $col['key'] }}') dragOverCol = null"
+                         @drop.prevent="dropOnColumn('{{ $col['key'] }}', '{{ $col['drop_stage'] }}', '{{ $col['next'] }}', @js($col['label']))"
+                         class="flex min-w-[270px] flex-1 flex-col rounded-xl border bg-white/90 shadow-2xs transition"
+                         :class="dragOverCol === '{{ $col['key'] }}' ? 'border-violet-500 bg-violet-50/60 ring-2 ring-violet-400' : 'border-slate-200/90'">
                         <div class="border-b border-slate-100 px-4 py-3 text-center">
                             <div class="truncate text-xs font-bold text-slate-800">{{ $col['label'] }}</div>
                             <span class="mt-1 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600"
@@ -251,25 +344,34 @@
 
                         <div class="min-h-[420px] space-y-3 p-3">
                             <template x-for="card in filteredByCol('{{ $col['key'] }}')" :key="card.app_id">
-                                <button type="button"
-                                        @click="selectedApp = card"
-                                        class="w-full rounded-lg border-t-2 bg-white p-3.5 text-left text-xs shadow-xs transition hover:shadow-md"
-                                        :class="selectedApp && selectedApp.app_id === card.app_id
+                                <div draggable="true"
+                                     @dragstart="startDrag(card, $event)"
+                                     @dragend="endDrag()"
+                                     @click="selectedApp = card"
+                                     class="w-full cursor-grab rounded-lg border-t-2 bg-white p-3.5 text-left text-xs shadow-xs transition hover:shadow-md active:cursor-grabbing"
+                                     :class="[
+                                        selectedApp && selectedApp.app_id === card.app_id
                                             ? 'border-t-emerald-500 border-x border-b border-violet-400 bg-violet-50/40 ring-1 ring-violet-300'
-                                            : 'border-t-emerald-500 border-x border-b border-slate-200'">
-                                    <div class="truncate font-bold text-slate-900" x-text="card.full_name"></div>
+                                            : 'border-t-emerald-500 border-x border-b border-slate-200',
+                                        draggingAppId === card.app_id ? 'opacity-50 ring-2 ring-violet-400' : ''
+                                     ]">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <div class="truncate font-bold text-slate-900" x-text="card.full_name"></div>
+                                        <span class="shrink-0 text-[10px] text-slate-300" title="Drag to move stage">⋮⋮</span>
+                                    </div>
                                     <div class="mt-1 truncate text-[11px] text-slate-600" x-text="'📞 ' + card.phone"></div>
                                     <div class="mt-0.5 truncate text-[11px] text-slate-500" x-show="card.email" x-text="'✉ ' + card.email"></div>
                                     <div class="mt-2 flex items-center justify-between text-[10px] text-slate-400">
                                         <span x-text="'📅 ' + card.created_label"></span>
                                         <span class="truncate max-w-24 font-medium text-violet-700" x-text="card.recruiter_name.split(' ')[0]"></span>
                                     </div>
-                                </button>
+                                </div>
                             </template>
 
                             <div x-show="filteredByCol('{{ $col['key'] }}').length === 0"
-                                 class="py-10 text-center text-[11px] text-slate-300">
-                                No candidates
+                                 class="rounded-lg border border-dashed py-10 text-center text-[11px] transition"
+                                 :class="dragOverCol === '{{ $col['key'] }}' ? 'border-violet-400 bg-violet-50 font-semibold text-violet-700' : 'border-transparent text-slate-300'"
+                                 x-text="dragOverCol === '{{ $col['key'] }}' ? 'Drop candidate here' : 'No candidates'">
                             </div>
                         </div>
                     </div>
