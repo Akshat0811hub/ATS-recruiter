@@ -53,6 +53,10 @@ class AuthorizeRecruitmentAccess
             }
         }
         if (! $request->isMethod('GET')) {
+            $canAssignAnyMember = $request->user()?->isSuperAdmin()
+                || $request->user()?->hasPermission('jobs.assign')
+                || in_array($name, ['jobs.store', 'jobs.update', 'jobs.assign'], true);
+
             foreach ([
                 'duplicate_candidate_id' => Candidate::class, 'primary_recruiter_id' => User::class,
                 'candidate_id' => Candidate::class, 'source_candidate_id' => Candidate::class,
@@ -60,6 +64,9 @@ class AuthorizeRecruitmentAccess
                 'client_id' => Client::class, 'assigned_to' => User::class, 'recruiter_id' => User::class,
                 'assigned_team_id' => Team::class, 'candidate_application_id' => CandidateApplication::class,
             ] as $field => $model) {
+                if ($canAssignAnyMember && $model === User::class && in_array($field, ['primary_recruiter_id', 'recruiter_id'], true)) {
+                    continue;
+                }
                 $id = $request->input($field);
                 if (is_scalar($id) && ctype_digit((string) $id) && (int) $id > 0) {
                     $record = $model::find($id);
@@ -69,6 +76,9 @@ class AuthorizeRecruitmentAccess
                 }
             }
             foreach (['application_ids' => CandidateApplication::class, 'recruiter_ids' => User::class, 'secondary_recruiter_ids' => User::class] as $field => $model) {
+                if ($canAssignAnyMember && $model === User::class) {
+                    continue;
+                }
                 $ids = $request->input($field, []);
                 if (is_array($ids)) {
                     foreach ($ids as $id) {

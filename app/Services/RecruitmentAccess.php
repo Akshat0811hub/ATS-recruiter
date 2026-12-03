@@ -95,9 +95,10 @@ class RecruitmentAccess
         }
         if ($model instanceof JobRequirement) {
             $builder->where(function (Builder $jobs) use ($user, $staffIds): void {
-                $jobs->whereHas('activeAssignments', fn (Builder $assignments) => $assignments->whereIn('recruiter_id', $staffIds));
+                $jobs->whereHas('activeAssignments', fn (Builder $assignments) => $assignments->whereIn('recruiter_id', $staffIds))
+                    ->orWhere('created_by', $user->id);
                 if ($user->hasRole(['manager', 'team_leader'])) {
-                    $jobs->orWhereIn('assigned_team_id', self::teamIds($user))->orWhere('created_by', $user->id);
+                    $jobs->orWhereIn('assigned_team_id', self::teamIds($user));
                 }
             });
 
@@ -105,9 +106,10 @@ class RecruitmentAccess
         }
         if ($model instanceof Client) {
             $builder->where(function (Builder $clients) use ($user): void {
-                $clients->whereHas('jobRequirements', fn (Builder $jobs) => self::scope($jobs));
+                $clients->whereHas('jobRequirements', fn (Builder $jobs) => self::scope($jobs))
+                    ->orWhere('created_by', $user->id);
                 if ($user->hasRole(['manager', 'team_leader'])) {
-                    $clients->orWhere('account_manager_id', $user->id)->orWhereIn('assigned_team_id', self::teamIds($user))->orWhere('created_by', $user->id);
+                    $clients->orWhere('account_manager_id', $user->id)->orWhereIn('assigned_team_id', self::teamIds($user));
                 }
             });
 
@@ -165,7 +167,17 @@ class RecruitmentAccess
 
     public static function authorize(Model $record): void
     {
-        abort_unless(self::query($record::class)->whereKey($record->getKey())->exists(), 403, 'This record is outside your assigned workspace.');
+        if (self::query($record::class)->whereKey($record->getKey())->exists()) {
+            return;
+        }
+
+        $authUser = Auth::user();
+        $effUser = self::effectiveUser();
+        if ($authUser && $effUser && $authUser->id !== $effUser->id) {
+            abort(403, "This record is not assigned to {$effUser->name}. Click 'Exit View As' to view it in your own workspace, or assign it to them.");
+        }
+
+        abort(403, 'This record is outside your assigned workspace. Please ask your Admin or Team Leader to assign this job to you.');
     }
 
     private static function teamIds(User $user): Builder

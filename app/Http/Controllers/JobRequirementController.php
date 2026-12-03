@@ -19,6 +19,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class JobRequirementController extends Controller
 {
@@ -205,21 +206,21 @@ class JobRequirementController extends Controller
             'new_client_industry' => ['nullable', 'string', 'max:120'],
             'new_client_city' => ['nullable', 'string', 'max:120'],
             'title' => ['required', 'string', 'max:200'],
-            'openings_count' => ['required', 'integer', 'min:1', 'max:500'],
+            'openings_count' => ['nullable', 'integer', 'min:1', 'max:500'],
             'department' => ['nullable', 'string', 'max:120'],
             'industry' => ['nullable', 'string', 'max:120'],
             'description' => ['nullable', 'string'],
             'required_education' => ['nullable', 'string', 'max:255'],
             'required_skills_csv' => ['nullable', 'string'],
             'preferred_skills_csv' => ['nullable', 'string'],
-            'min_experience' => ['required', 'numeric', 'min:0'],
-            'max_experience' => ['nullable', 'numeric', 'min:0', 'gte:min_experience'],
+            'min_experience' => ['nullable', 'numeric', 'min:0'],
+            'max_experience' => ['nullable', 'numeric', 'min:0'],
             'min_salary' => ['nullable', 'numeric', 'min:0'],
             'max_salary' => ['nullable', 'numeric', 'min:0', 'gte:min_salary'],
             'min_ctc_lakhs' => ['nullable', 'numeric', 'min:0'],
             'max_ctc_lakhs' => ['nullable', 'numeric', 'min:0', 'gte:min_ctc_lakhs'],
             'currency' => ['nullable', 'string', 'max:10'],
-            'location' => ['required', 'string', 'max:180'],
+            'location' => ['nullable', 'string', 'max:180'],
             'country' => ['nullable', 'string', 'max:100'],
             'work_mode' => ['nullable', 'in:onsite,hybrid,remote'],
             'employment_type' => ['nullable', 'in:full_time,contract,part_time,consultant'],
@@ -259,11 +260,11 @@ class JobRequirementController extends Controller
                 $client = Client::create([
                     'company_name' => trim((string) $data['new_client_name']),
                     'industry' => $data['new_client_industry'] ?? ($data['industry'] ?? null),
-                    'city' => $data['new_client_city'] ?? $data['location'],
+                    'city' => ($data['new_client_city'] ?? null) ?: ($data['location'] ?? 'India'),
                     'country' => $data['country'] ?? 'India',
-                    'primary_hr_name' => $data['hr_poc_name'] ?: 'HR Team',
-                    'primary_hr_email' => $data['hr_poc_email'] ?: null,
-                    'primary_hr_phone' => $data['hr_poc_phone'] ?: '0000000000',
+                    'primary_hr_name' => ($data['hr_poc_name'] ?? null) ?: 'HR Team',
+                    'primary_hr_email' => ($data['hr_poc_email'] ?? null) ?: 'hr@'.(Str::slug(trim((string) $data['new_client_name'])) ?: 'client').'.com',
+                    'primary_hr_phone' => ($data['hr_poc_phone'] ?? null) ?: '0000000000',
                     'account_manager_id' => $data['account_manager_id'] ?? Auth::id(),
                     'placement_fee_percentage' => $data['placement_fee_percentage'] ?? 8.33,
                     'flat_placement_fee' => $data['flat_placement_fee'] ?? null,
@@ -343,12 +344,16 @@ class JobRequirementController extends Controller
                 ]);
             }
 
+            $openingsCount = max(1, (int) ($data['openings_count'] ?? 1));
+            $minExperience = (float) ($data['min_experience'] ?? 0);
+            $location = trim((string) ($data['location'] ?? '')) ?: 'India';
+
             $job = JobRequirement::create([
                 'client_id' => $client->id,
                 'title' => $data['title'],
-                'openings_count' => (int) $data['openings_count'],
+                'openings_count' => $openingsCount,
                 'joined_count' => 0,
-                'remaining_count' => (int) $data['openings_count'],
+                'remaining_count' => $openingsCount,
                 'department' => $data['department'] ?? null,
                 'industry' => $data['industry'] ?? $client->industry,
                 'description' => $data['description'] ?? null,
@@ -356,12 +361,12 @@ class JobRequirementController extends Controller
                 'required_education' => $data['required_education'] ?? null,
                 'required_skills' => $reqSkills,
                 'preferred_skills' => $prefSkills,
-                'min_experience' => $data['min_experience'],
+                'min_experience' => $minExperience,
                 'max_experience' => $data['max_experience'] ?? null,
                 'min_salary' => $minSalary,
                 'max_salary' => $maxSalary,
                 'currency' => $data['currency'] ?? 'INR',
-                'location' => $data['location'],
+                'location' => $location,
                 'country' => $data['country'] ?? 'India',
                 'work_mode' => $data['work_mode'] ?? 'onsite',
                 'employment_type' => $data['employment_type'] ?? 'full_time',

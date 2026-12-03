@@ -165,6 +165,30 @@
         this.stepAlert = '';
         if (this.step < 9) this.step++;
     },
+    skipStep() {
+        this.stepAlert = '';
+        if (this.step < 9) this.step++;
+    },
+    quickPublish(formEl) {
+        if (this.clientMode === 'existing' && !this.clientId) {
+            this.step = 1;
+            this.stepAlert = 'Please select a client company first (Step 1).';
+            return;
+        }
+        if (this.clientMode === 'new' && !this.newClientName.trim()) {
+            this.step = 1;
+            this.stepAlert = 'Please enter the new Client Company Name first (Step 1).';
+            return;
+        }
+        if (!this.title.trim()) {
+            this.step = 2;
+            this.stepAlert = 'Please enter the Job Title / Role first (Step 2).';
+            return;
+        }
+        this.stepAlert = '';
+        this.publishStatus = (this.selectedRecruiters.length > 0 ? 'assigned' : 'approved');
+        this.$nextTick(() => formEl.submit());
+    },
     selectAllTeam() {
         this.assignMode = 'all';
         this.selectedRecruiters = [...this.allRecruiterIds];
@@ -195,7 +219,8 @@
         <span class="rounded-full bg-violet-100 px-3 py-1 text-xs font-semibold text-violet-800" x-text="'Step ' + step + ' of 9 — ' + steps[step - 1].label"></span>
     </div>
 
-    <form method="POST"
+    <form x-ref="jobWizardForm"
+          method="POST"
           action="{{ $isEdit ? route('jobs.update', $job) : route('jobs.store') }}"
           enctype="multipart/form-data"
           class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -504,7 +529,7 @@
                             <template x-for="(rnd, rIdx) in rounds" :key="rIdx">
                                 <div class="flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3 sm:flex-nowrap">
                                     <span class="flex size-6 shrink-0 items-center justify-center rounded-full bg-indigo-100 font-mono text-[11px] font-bold text-indigo-800" x-text="rIdx + 1"></span>
-                                    <input type="text" :name="'interview_rounds[' + rIdx + '][name]'" x-model="rnd.name" required class="field flex-1 text-xs">
+                                    <input type="text" :name="'interview_rounds[' + rIdx + '][name]'" x-model="rnd.name" class="field flex-1 text-xs">
                                     <select :name="'interview_rounds[' + rIdx + '][mode]'" x-model="rnd.mode" class="field w-44 text-xs">
                                         <option value="telephonic">Telephonic</option>
                                         <option value="video">Virtual / Video</option>
@@ -704,6 +729,18 @@
                     </div>
 
                     <div class="flex flex-wrap items-center gap-2.5">
+                        <template x-if="step >= 3 && step < 9">
+                            <button type="button" @click="skipStep()" class="btn-secondary text-xs">
+                                Skip Step →
+                            </button>
+                        </template>
+
+                        <template x-if="step >= 2 && step < 9">
+                            <button type="button" @click="quickPublish($refs.jobWizardForm)" class="rounded-lg border border-violet-300 bg-violet-50 px-3.5 py-2 text-xs font-semibold text-violet-800 transition hover:bg-violet-600 hover:text-white">
+                                {{ $isEdit ? 'Skip & Save Now' : '🚀 Skip Rest & Publish Now' }}
+                            </button>
+                        </template>
+
                         <template x-if="step < 9">
                             <button type="button" @click="goNext()" class="btn-emerald text-xs">
                                 Save & Continue →

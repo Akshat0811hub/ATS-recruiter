@@ -11,6 +11,7 @@ use App\Models\JobAssignment;
 use App\Models\JobRequirement;
 use App\Models\JoiningRecord;
 use App\Models\Organisation;
+use App\Models\Permission;
 use App\Models\Placement;
 use App\Models\ReplacementRecord;
 use App\Models\ResumeVersion;
@@ -1183,5 +1184,36 @@ class WorkspaceReliabilityTest extends TestCase
         $adminDash->assertSee('Manage Team');
         $adminDash->assertSee('Knowledge Center');
         $adminDash->assertSee('View As');
+    }
+
+    public function test_job_publish_with_all_recruiters_and_skip_buttons_never_throws_403(): void
+    {
+        // Grant jobs.create to recruiter role (matches IntelloHire default Access Control)
+        $addJobPerm = Permission::where('slug', 'jobs.create')->firstOrFail();
+        $this->recruiter1->role->permissions()->syncWithoutDetaching([$addJobPerm->id]);
+        $this->recruiter1->load('role.permissions');
+
+        // Wizard shows Skip Step & Skip Rest & Publish Now buttons
+        $wizard = $this->actingAs($this->recruiter1)->get('/jobs/create');
+        $wizard->assertOk();
+        $wizard->assertSee('Skip Step');
+        $wizard->assertSee('Skip Rest &amp; Publish Now', false);
+
+        // Recruiter publishes a new job assigning ALL recruiters (including recruiter2 outside their staffIds) — must NOT 403
+        $publishRes = $this->actingAs($this->recruiter1)->post('/jobs', [
+            'client_mode' => 'new',
+            'new_client_name' => 'Quick Publish Pvt Ltd',
+            'title' => 'Operations Executive',
+            'openings_count' => 2,
+            'location' => 'Mumbai',
+            'recruiter_ids' => [$this->recruiter1->id, $this->recruiter2->id],
+            'redirect_to_index' => 1,
+        ]);
+        $publishRes->assertRedirect('/jobs');
+
+        $createdJob = JobRequirement::where('title', 'Operations Executive')->firstOrFail();
+
+        // Creator can open their own job detail page without 403
+        $this->actingAs($this->recruiter1)->get("/jobs/{$createdJob->id}")->assertOk();
     }
 }
