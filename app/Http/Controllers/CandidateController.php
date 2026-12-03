@@ -133,6 +133,24 @@ class CandidateController extends Controller
 
     public function store(Request $request)
     {
+        // Auto-fetch Name, Phone, Email & CTC from uploaded resume if left blank by recruiter
+        if ($request->hasFile('resume_file') && $request->file('resume_file')->isValid()) {
+            try {
+                $parsed = $this->resumeParserService->parseUploadedFile($request->file('resume_file'));
+                $merge = [];
+                foreach (['full_name', 'mobile_number', 'email', 'current_ctc', 'expected_ctc', 'total_experience', 'notice_period_days', 'current_location', 'skills_csv'] as $key) {
+                    if (! $request->filled($key) && ! empty($parsed[$key])) {
+                        $merge[$key] = $parsed[$key];
+                    }
+                }
+                if (! empty($merge)) {
+                    $request->merge($merge);
+                }
+            } catch (\Throwable) {
+                // Non-blocking: proceed to normal validation if resume text is unreadable
+            }
+        }
+
         $data = $request->validate([
             'full_name' => ['required', 'string', 'max:180'],
             'mobile_number' => ['required', 'string', 'min:7', 'max:40'],
@@ -202,6 +220,31 @@ class CandidateController extends Controller
         }
 
         if ($duplicates->isNotEmpty() && ! $request->boolean('confirm_duplicate_override')) {
+            // If quick-adding from a specific Job Applicant Tracker, attach the existing candidate to this job cleanly
+            if ($request->boolean('quick_attach_existing') && ! empty($data['job_requirement_id'])) {
+                $existing = $duplicates->first();
+                $job = JobRequirement::find($data['job_requirement_id']);
+                if ($existing && $job) {
+                    $app = CandidateApplication::withTrashed()->firstOrCreate(
+                        [
+                            'candidate_id' => $existing->id,
+                            'job_requirement_id' => $job->id,
+                        ],
+                        [
+                            'client_id' => $job->client_id,
+                            'recruiter_id' => Auth::id(),
+                            'pipeline_stage' => 'sourced',
+                            'status' => 'active',
+                        ]
+                    );
+                    if ($app->trashed()) {
+                        $app->restore();
+                    }
+
+                    return back()->with('success', "Existing candidate {$existing->full_name} ({$existing->candidate_code}) linked to this job opening.");
+                }
+            }
+
             return back()
                 ->withInput()
                 ->with('duplicate_warning', 'A matching candidate already exists. Review the existing profile or ask your manager before adding another record.');
@@ -429,12 +472,37 @@ class CandidateController extends Controller
             'qualifications' => ['nullable', 'string', 'max:255'],
             'current_ctc' => ['nullable', 'numeric', 'min:0'],
             'expected_ctc' => ['nullable', 'numeric', 'min:0'],
+            'current_ctc_lakhs' => ['nullable', 'numeric', 'min:0'],
+            'expected_ctc_lakhs' => ['nullable', 'numeric', 'min:0'],
+            'hike_percent' => ['nullable', 'numeric', 'min:0', 'max:500'],
+            'currency' => ['nullable', 'string', 'max:20'],
+            'pay_duration' => ['nullable', 'string', 'max:20'],
             'notice_period_days' => ['nullable', 'integer', 'min:0', 'max:365'],
             'is_serving_notice' => ['nullable', 'boolean'],
+            'last_working_date' => ['nullable', 'date'],
+            'source' => ['nullable', 'string', 'max:80'],
             'consent_status' => ['nullable', 'in:granted,pending,withdrawn,erasure_requested'],
             'availability_status' => ['nullable', 'string', 'max:60'],
             'remarks' => ['nullable', 'string'],
             'skills_csv' => ['nullable', 'string'],
+            'may_also_know' => ['nullable', 'string', 'max:500'],
+            'labels' => ['nullable', 'string', 'max:255'],
+            'offer_in_hand' => ['nullable', 'string', 'max:100'],
+            'naukri_url' => ['nullable', 'string', 'max:255'],
+            'linkedin_url' => ['nullable', 'string', 'max:255'],
+            'portfolio_url' => ['nullable', 'string', 'max:255'],
+            'gender' => ['nullable', 'string', 'max:30'],
+            'age' => ['nullable', 'integer', 'min:16', 'max:80'],
+            'experiences' => ['nullable', 'array'],
+            'experiences.*.company' => ['nullable', 'string', 'max:180'],
+            'experiences.*.title' => ['nullable', 'string', 'max:160'],
+            'experiences.*.from' => ['nullable', 'string', 'max:30'],
+            'experiences.*.until' => ['nullable', 'string', 'max:30'],
+            'academics' => ['nullable', 'array'],
+            'academics.*.education' => ['nullable', 'string', 'max:160'],
+            'academics.*.college' => ['nullable', 'string', 'max:200'],
+            'academics.*.passing_year' => ['nullable', 'string', 'max:20'],
+            'resume_file' => ['nullable', 'file', 'mimes:pdf,doc,docx,rtf,txt', 'max:10240'],
         ], [
             'full_name.required' => 'Enter the candidate\'s full name.',
             'mobile_number.required' => 'Enter a mobile number for the candidate.',
@@ -443,7 +511,21 @@ class CandidateController extends Controller
 
         $old = $candidate->only(['full_name', 'mobile_number', 'email', 'current_ctc', 'expected_ctc', 'notice_period_days', 'consent_status']);
 
-        $payload = collect($data)->except('skills_csv')->toArray();
+        $extraKeys = [
+            'skills_csv', 'current_ctc_lakhs', 'expected_ctc_lakhs', 'hike_percent', 'pay_duration',
+            'may_also_know', 'labels', 'offer_in_hand', 'naukri_url', 'linkedin_url', 'portfolio_url',
+            'gender', 'age', 'experiences', 'academics', 'resume_file',
+        ];
+        $payload = collect($data)->except($extraKeys)->toArray();
+
+        // Support Lakhs-based CTC entry (from IntelloHire Edit Candidate modal)
+        if (isset($data['current_ctc_lakhs']) && $data['current_ctc_lakhs'] !== null && $data['current_ctc_lakhs'] !== '') {
+            $payload['current_ctc'] = round(((float) $data['current_ctc_lakhs']) * 100000, 2);
+        }
+        if (isset($data['expected_ctc_lakhs']) && $data['expected_ctc_lakhs'] !== null && $data['expected_ctc_lakhs'] !== '') {
+            $payload['expected_ctc'] = round(((float) $data['expected_ctc_lakhs']) * 100000, 2);
+        }
+
         if (array_key_exists('total_experience', $payload) && $payload['total_experience'] === null) {
             $payload['total_experience'] = 0.0;
         }
@@ -460,7 +542,62 @@ class CandidateController extends Controller
             $payload['is_serving_notice'] = $request->boolean('is_serving_notice');
         }
 
+        // Persist structured IntelloHire Edit Candidate details in custom_fields_data
+        $custom = is_array($candidate->custom_fields_data) ? $candidate->custom_fields_data : [];
+        foreach (['hike_percent', 'pay_duration', 'may_also_know', 'labels', 'offer_in_hand', 'naukri_url', 'linkedin_url', 'portfolio_url', 'gender', 'age'] as $ck) {
+            if ($request->exists($ck)) {
+                $custom[$ck] = $data[$ck] ?? null;
+            }
+        }
+        if ($request->exists('experiences')) {
+            $cleanExp = collect($data['experiences'] ?? [])
+                ->filter(fn ($row) => ! empty(trim((string) ($row['company'] ?? ''))) || ! empty(trim((string) ($row['title'] ?? ''))))
+                ->values()
+                ->all();
+            $custom['experiences'] = $cleanExp;
+            if (! empty($cleanExp[0])) {
+                $payload['current_employer'] = $cleanExp[0]['company'] ?? $candidate->current_employer;
+                $payload['current_designation'] = $cleanExp[0]['title'] ?? $candidate->current_designation;
+            }
+        }
+        if ($request->exists('academics')) {
+            $cleanAcad = collect($data['academics'] ?? [])
+                ->filter(fn ($row) => ! empty(trim((string) ($row['education'] ?? ''))) || ! empty(trim((string) ($row['college'] ?? ''))))
+                ->values()
+                ->all();
+            $custom['academics'] = $cleanAcad;
+            if (! empty($cleanAcad[0])) {
+                $payload['qualifications'] = trim(($cleanAcad[0]['education'] ?? '').' — '.($cleanAcad[0]['college'] ?? ''), ' —');
+            }
+        }
+        $payload['custom_fields_data'] = $custom;
+
         $candidate->update($payload);
+
+        if ($request->hasFile('resume_file') && $request->file('resume_file')->isValid()) {
+            $storageRecord = $this->storageService->storePrivateFile(
+                $request->file('resume_file'),
+                'resumes',
+                'candidate_resume',
+                Candidate::class,
+                $candidate->id
+            );
+            ResumeVersion::where('candidate_id', $candidate->id)->update(['is_primary' => false]);
+            $nextVer = (int) ResumeVersion::where('candidate_id', $candidate->id)->max('version_number') + 1;
+            ResumeVersion::create([
+                'candidate_id' => $candidate->id,
+                'storage_record_id' => $storageRecord->id,
+                'version_number' => $nextVer,
+                'original_filename' => $storageRecord->original_filename,
+                'mime_type' => $storageRecord->mime_type,
+                'size_bytes' => $storageRecord->size_bytes,
+                'sha256_checksum' => $storageRecord->sha256_checksum,
+                'is_primary' => true,
+                'uploaded_by' => Auth::id(),
+                'notes' => 'Uploaded via Edit Candidate',
+            ]);
+            $candidate->update(['primary_resume_checksum' => $storageRecord->sha256_checksum]);
+        }
 
         if (array_key_exists('skills_csv', $data)) {
             $skills = array_unique(array_filter(array_map('trim', explode(',', (string) $data['skills_csv']))));

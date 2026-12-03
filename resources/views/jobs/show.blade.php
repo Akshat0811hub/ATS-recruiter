@@ -1,249 +1,447 @@
 @extends('layouts.app')
-@section('title', $job->title . ' (' . $job->job_code . ')')
-@section('page_title', $job->title . ' — ' . $job->job_code)
-@section('page_subtitle', ($job->client?->company_name ?? '') . ' • ' . $job->location . ' (' . strtoupper($job->work_mode) . ')')
+@section('title', 'Applicant Tracker - ' . $job->title . ' @ ' . ($job->client?->company_name ?? '') . ' (' . $job->job_code . ')')
+@section('hide_page_header', true)
 
 @section('content')
-<!-- Vacancy Level Counter Bar -->
-<div class="grid grid-cols-2 sm:grid-cols-6 gap-3 mb-6 text-xs">
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-        <div class="text-[10px] text-slate-400 uppercase font-semibold">Positions Required</div>
-        <div class="text-lg font-bold tabular-nums mt-0.5">{{ $job->openings_count }}</div>
-    </div>
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-        <div class="text-[10px] text-slate-400 uppercase font-semibold">Confirmed Joined</div>
-        <div class="text-lg font-bold tabular-nums text-emerald-600 mt-0.5">{{ $job->joined_count }}</div>
-    </div>
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-        <div class="text-[10px] text-slate-400 uppercase font-semibold">Remaining Open</div>
-        <div class="text-lg font-bold tabular-nums text-[#D3003B] mt-0.5">{{ $job->remaining_count }}</div>
-    </div>
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-        <div class="text-[10px] text-slate-400 uppercase font-semibold">Interview Rounds</div>
-        <div class="text-lg font-bold tabular-nums mt-0.5">{{ $job->interviewRoundDefinitions->count() }} Stages</div>
-    </div>
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-        <div class="text-[10px] text-slate-400 uppercase font-semibold">Profiles Submitted</div>
-        <div class="text-lg font-bold tabular-nums mt-0.5">{{ $job->submissions->count() }}</div>
-    </div>
-    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-        <div class="text-[10px] text-slate-400 uppercase font-semibold">Requirement Status</div>
-        <div class="text-xs font-bold uppercase text-[#1E40AF] mt-1">{{ str_replace('_', ' ', $job->status) }}</div>
-    </div>
-</div>
+@php
+    $effUser = $effectiveUser ?? auth()->user();
+    $stageColumns = [
+        ['key' => 'leads', 'label' => 'Candidate Leads', 'stages' => ['sourced', 'called'], 'next' => 'screened'],
+        ['key' => 'internal', 'label' => 'Internal Screening', 'stages' => ['screened'], 'next' => 'submitted'],
+        ['key' => 'screening', 'label' => 'Screening (Client)', 'stages' => ['submitted', 'client_shortlisted'], 'next' => 'interview_scheduled'],
+        ['key' => 'interview', 'label' => $job->interviewRoundDefinitions->first()?->round_name ?: 'Round - 1 (Interview)', 'stages' => ['interview_scheduled', 'interview_in_progress', 'selected'], 'next' => 'offer_released'],
+        ['key' => 'offered', 'label' => 'Offered', 'stages' => ['offer_released', 'offer_accepted'], 'next' => 'joined'],
+        ['key' => 'joined', 'label' => 'Joined', 'stages' => ['joined'], 'next' => 'joined'],
+    ];
 
-<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 text-xs">
-    <!-- Left Column: Job Spec, Recruiter Assignment & Interview Workflow -->
-    <div class="lg:col-span-5 space-y-6">
-        @if(auth()->user()->hasRole(['super_admin', 'manager', 'team_leader']) || auth()->user()->hasPermission('jobs.update'))
-        <details class="bg-white rounded-xl border border-slate-200 p-5" @if($errors->any() && old('_form') === 'job_update') open @endif>
-            <summary class="text-sm font-bold text-slate-900 flex items-center justify-between">
-                <span>Edit Job Requirement & Openings</span>
-                <span class="text-xs font-medium text-blue-700">Expand</span>
-            </summary>
-            <form method="POST" action="{{ route('jobs.update', $job) }}" enctype="multipart/form-data" class="mt-4 space-y-3 pt-3 border-t border-slate-100">
-                @csrf
-                @method('PUT')
-                <input type="hidden" name="_form" value="job_update">
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div class="sm:col-span-2">
-                        <label class="block font-semibold text-slate-700 mb-1">Job Title *</label>
-                        <input type="text" name="title" value="{{ old('title', $job->title) }}" required class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white">
-                    </div>
-                    <div>
-                        <label class="block font-semibold text-slate-700 mb-1">Openings Required *</label>
-                        <input type="number" min="1" max="500" name="openings_count" value="{{ old('openings_count', $job->openings_count) }}" required class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white">
-                    </div>
-                    <div>
-                        <label class="block font-semibold text-slate-700 mb-1">Location *</label>
-                        <input type="text" name="location" value="{{ old('location', $job->location) }}" required class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white">
-                    </div>
-                    <div>
-                        <label class="block font-semibold text-slate-700 mb-1">Work Mode *</label>
-                        <select name="work_mode" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white">
-                            @foreach(['onsite' => 'Onsite', 'hybrid' => 'Hybrid', 'remote' => 'Remote'] as $wk => $wl)
-                                <option value="{{ $wk }}" @selected(old('work_mode', $job->work_mode) === $wk)>{{ $wl }}</option>
-                            @endforeach
-                        </select>
-                    </div>
-                    <div>
-                        <label class="block font-semibold text-slate-700 mb-1">Priority *</label>
-                        <select name="priority" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white">
-                            @foreach(['critical' => 'Critical', 'high' => 'High', 'medium' => 'Medium', 'low' => 'Low'] as $pk => $pl)
-                                <option value="{{ $pk }}" @selected(old('priority', $job->priority) === $pk)>{{ $pl }}</option>
-                            @endforeach
-                        </select>
-                    </div>
-                    <div>
-                        <label class="block font-semibold text-slate-700 mb-1">Min Exp (Yrs) *</label>
-                        <input type="number" step="0.5" min="0" name="min_experience" value="{{ old('min_experience', $job->min_experience) }}" required class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white">
-                    </div>
-                    <div>
-                        <label class="block font-semibold text-slate-700 mb-1">Max Exp (Yrs)</label>
-                        <input type="number" step="0.5" min="0" name="max_experience" value="{{ old('max_experience', $job->max_experience) }}" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white">
-                    </div>
-                    <div>
-                        <label class="block font-semibold text-slate-700 mb-1">Min Salary</label>
-                        <input type="number" min="0" name="min_salary" value="{{ old('min_salary', $job->min_salary) }}" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white">
-                    </div>
-                    <div>
-                        <label class="block font-semibold text-slate-700 mb-1">Max Salary</label>
-                        <input type="number" min="0" name="max_salary" value="{{ old('max_salary', $job->max_salary) }}" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white">
-                    </div>
-                    <div>
-                        <label class="block font-semibold text-slate-700 mb-1">Status *</label>
-                        <select name="status" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white">
-                            @foreach(['new_requirement', 'approved', 'assigned', 'sourcing_in_progress', 'interview_in_progress', 'offer_in_progress', 'partially_filled', 'successfully_closed', 'on_hold', 'cancelled'] as $st)
-                                <option value="{{ $st }}" @selected(old('status', $job->status) === $st)>{{ ucwords(str_replace('_', ' ', $st)) }}</option>
-                            @endforeach
-                        </select>
-                    </div>
-                    <div>
-                        <label class="block font-semibold text-slate-700 mb-1">Expected Closure Date</label>
-                        <input type="date" name="expected_closure_date" value="{{ old('expected_closure_date', $job->expected_closure_date?->toDateString()) }}" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white">
-                    </div>
-                    <div class="sm:col-span-2">
-                        <label class="block font-semibold text-slate-700 mb-1">Required Skills (CSV)</label>
-                        <input type="text" name="required_skills_csv" value="{{ old('required_skills_csv', is_array($job->required_skills) ? implode(', ', $job->required_skills) : '') }}" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white">
-                    </div>
-                </div>
-                <div class="flex justify-end pt-2">
-                    <button type="submit" class="px-4 py-1.5 rounded-lg bg-[#D3003B] text-white font-semibold">Save Job Updates</button>
-                </div>
-            </form>
-        </details>
-        @endif
+    $buildCandidateEditPayload = function ($cand) {
+        if (! $cand) {
+            return null;
+        }
+        $custom = is_array($cand->custom_fields_data) ? $cand->custom_fields_data : [];
+        $curLacs = $cand->current_ctc ? round(((float) $cand->current_ctc) / 100000, 2) : '';
+        $expLacs = $cand->expected_ctc ? round(((float) $cand->expected_ctc) / 100000, 2) : '';
+        $hike = $custom['hike_percent'] ?? (($curLacs > 0 && $expLacs > 0) ? round((($expLacs - $curLacs) / $curLacs) * 100) : '');
+        $experiences = ! empty($custom['experiences']) ? $custom['experiences'] : [
+            ['company' => $cand->current_employer ?? '', 'title' => $cand->current_designation ?? '', 'from' => '', 'until' => ''],
+        ];
+        $academics = ! empty($custom['academics']) ? $custom['academics'] : [
+            ['education' => $cand->qualifications ?? '', 'college' => '', 'passing_year' => ''],
+        ];
 
-        <!-- Recruiter Assignment & Workload Module -->
-        <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5">
-            <h2 class="text-sm font-bold text-slate-900 dark:text-white mb-3">Assigned Recruiters ({{ $job->assignments->count() }})</h2>
-            <div class="space-y-2 mb-4">
-                @forelse($job->assignments as $asg)
-                    <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                        <div>
-                            <div class="font-semibold text-slate-900 dark:text-white">{{ $asg->recruiter?->name }}</div>
-                            <div class="text-[11px] text-slate-500">Daily Target: {{ $asg->daily_sourcing_target }} sourced / {{ $asg->submission_target }} submissions</div>
-                        </div>
-                        <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase {{ $asg->is_primary ? 'bg-[#D3003B] text-white' : 'bg-blue-100 text-blue-800' }}">
-                            {{ $asg->is_primary ? 'Primary' : 'Secondary' }}
-                        </span>
-                    </div>
-                @empty
-                    <div class="text-slate-400">No recruiters assigned yet.</div>
-                @endforelse
+        return [
+            'id' => $cand->id,
+            'full_name' => $cand->full_name,
+            'mobile_number' => $cand->mobile_number,
+            'alternate_number' => $cand->alternate_number ?? '',
+            'email' => $cand->email ?? '',
+            'current_location' => $cand->current_location ?? '',
+            'preferred_location' => $cand->preferred_location ?? '',
+            'total_experience' => $cand->total_experience ?? '',
+            'notice_period_days' => $cand->notice_period_days ?? '',
+            'currency' => $cand->currency ?: 'INR',
+            'pay_duration' => $custom['pay_duration'] ?? 'Yearly',
+            'current_ctc_lakhs' => $curLacs,
+            'expected_ctc_lakhs' => $expLacs,
+            'hike_percent' => $hike,
+            'skills_csv' => $cand->skills?->pluck('skill_name')->implode(', ') ?? '',
+            'may_also_know' => $custom['may_also_know'] ?? '',
+            'labels' => $custom['labels'] ?? '',
+            'experiences' => $experiences,
+            'academics' => $academics,
+            'offer_in_hand' => $custom['offer_in_hand'] ?? '',
+            'naukri_url' => $custom['naukri_url'] ?? '',
+            'linkedin_url' => $custom['linkedin_url'] ?? '',
+            'portfolio_url' => $custom['portfolio_url'] ?? '',
+            'source' => $cand->source ?: 'By Recruiter',
+            'last_working_date' => $cand->last_working_date?->format('Y-m-d') ?? '',
+            'gender' => $custom['gender'] ?? '',
+            'age' => $custom['age'] ?? '',
+            'resume_url' => $cand->primaryResume ? route('documents.download', $cand->primaryResume->storage_record_id) : null,
+            'resume_filename' => $cand->primaryResume?->original_filename,
+            'new_resume_name' => '',
+        ];
+    };
+
+    $appCards = $job->applications->map(function ($app) use ($buildCandidateEditPayload, $stageColumns) {
+        $cand = $app->candidate;
+        $col = collect($stageColumns)->first(fn ($c) => in_array($app->pipeline_stage, $c['stages'], true));
+
+        return [
+            'app_id' => $app->id,
+            'lock_version' => (int) ($app->lock_version ?? 1),
+            'stage' => $app->pipeline_stage,
+            'stage_label' => $app->stageLabel(),
+            'next_stage' => $col['next'] ?? 'screened',
+            'column' => $col['key'] ?? 'other',
+            'is_active' => ! in_array($app->pipeline_stage, ['internal_rejected', 'client_rejected', 'interview_failed', 'offer_declined', 'candidate_dropped', 'did_not_join', 'on_hold'], true),
+            'recruiter_id' => (int) ($app->recruiter_id ?? 0),
+            'recruiter_name' => $app->recruiter?->name ?? $cand?->assignedRecruiter?->name ?? 'Unassigned',
+            'created_label' => $app->created_at?->format('jS M') ?? '',
+            'created_full' => $app->created_at?->format('j M Y, g:i A') ?? '',
+            'candidate_id' => $cand?->id,
+            'candidate_code' => $cand?->candidate_code ?? '',
+            'full_name' => $cand?->full_name ?? 'Candidate',
+            'phone' => $cand?->mobile_number ?? '',
+            'email' => $cand?->email ?? '',
+            'source' => $cand?->source ?: 'By Recruiter',
+            'location' => $cand?->current_location ?: '—',
+            'designation' => $cand?->current_designation ?: '—',
+            'employer' => $cand?->current_employer ?: '—',
+            'experience' => $cand?->total_experience !== null ? $cand->total_experience . ' Yrs' : '—',
+            'current_ctc' => $cand?->current_ctc ? '₹' . number_format(((float) $cand->current_ctc) / 100000, 2) . ' L' : '—',
+            'expected_ctc' => $cand?->expected_ctc ? '₹' . number_format(((float) $cand->expected_ctc) / 100000, 2) . ' L' : '—',
+            'notice' => $cand?->notice_period_days !== null ? $cand->notice_period_days . ' Days' : '—',
+            'resume_url' => $cand?->primaryResume ? route('documents.download', $cand->primaryResume->storage_record_id) : null,
+            'profile_url' => $cand ? route('candidates.show', $cand) : '#',
+            'edit_payload' => $buildCandidateEditPayload($cand),
+        ];
+    })->values();
+@endphp
+
+<div x-data="{
+    apps: @js($appCards),
+    selectedApp: null,
+    showAddDrawer: false,
+    showJobSpec: false,
+    onlyActive: true,
+    filterRecruiter: '',
+    editCandidate: null,
+
+    // Quick Add Drawer state (auto-populated by Resume Upload!)
+    parsingResume: false,
+    parseMessage: '',
+    parseError: '',
+    quickPhone: '',
+    quickName: '',
+    quickEmail: '',
+    quickSource: 'By Recruiter',
+    quickLocation: '',
+    quickExp: '',
+    quickCurrentCtc: '',
+    quickExpectedCtc: '',
+    quickNotice: '',
+    quickSkills: '',
+
+    init() {
+        const firstActive = this.apps.find(a => a.is_active) || this.apps[0] || null;
+        this.selectedApp = firstActive;
+    },
+
+    filteredByCol(colKey) {
+        return this.apps.filter(a => {
+            if (a.column !== colKey) return false;
+            if (this.onlyActive && !a.is_active) return false;
+            if (this.filterRecruiter && String(a.recruiter_id) !== String(this.filterRecruiter)) return false;
+            return true;
+        });
+    },
+
+    async parseQuickResume(event) {
+        const file = event.target.files[0];
+        if (!file) return;
+        this.parsingResume = true;
+        this.parseMessage = 'Reading resume & auto-fetching Name, Phone, Email...';
+        this.parseError = '';
+
+        const fd = new FormData();
+        fd.append('resume_file', file);
+        fd.append('_token', document.querySelector('meta[name=csrf-token]').content);
+
+        try {
+            const res = await fetch('{{ route('candidates.parse-resume') }}', { method: 'POST', body: fd });
+            const json = await res.json();
+            if (json.ok && json.data) {
+                const d = json.data;
+                if (d.mobile_number) this.quickPhone = d.mobile_number;
+                if (d.full_name) this.quickName = d.full_name;
+                if (d.email) this.quickEmail = d.email;
+                if (d.current_location) this.quickLocation = d.current_location;
+                if (d.total_experience !== null && d.total_experience !== undefined) this.quickExp = d.total_experience;
+                if (d.current_ctc) this.quickCurrentCtc = d.current_ctc;
+                if (d.expected_ctc) this.quickExpectedCtc = d.expected_ctc;
+                if (d.notice_period_days !== null && d.notice_period_days !== undefined) this.quickNotice = d.notice_period_days;
+                if (d.skills_csv) this.quickSkills = d.skills_csv;
+
+                const fetched = [d.full_name ? 'Name' : null, d.mobile_number ? 'Phone' : null, d.email ? 'Email' : null, d.current_ctc ? 'CTC' : null].filter(Boolean);
+                this.parseMessage = fetched.length
+                    ? '✓ Auto-fetched ' + fetched.join(', ') + ' from ' + file.name
+                    : 'Resume attached (' + file.name + '). Please fill any missing fields below.';
+            } else {
+                this.parseError = 'Resume attached, please enter details below.';
+                this.parseMessage = '';
+            }
+        } catch (e) {
+            this.parseError = 'Resume attached, please enter details below.';
+            this.parseMessage = '';
+        } finally {
+            this.parsingResume = false;
+        }
+    }
+}" class="space-y-4">
+
+    {{-- Top IntelloHire Applicant Tracker Header Bar --}}
+    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
+        <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+                <a href="{{ route('jobs.index') }}" class="font-semibold text-violet-700 hover:underline">← Manage Job Openings</a>
+                <span class="text-slate-300">|</span>
+                <h1 class="truncate text-sm font-bold text-slate-900 sm:text-base">
+                    Applicant Tracker - {{ $job->title }} @ {{ $job->client?->company_name }} ({{ $job->job_code }})
+                </h1>
             </div>
-
-            @if(auth()->user()->hasRole(['super_admin', 'manager', 'team_leader']))
-                <form method="POST" action="{{ route('jobs.assign', $job) }}" class="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
-                    @csrf
-                    <div class="font-semibold text-slate-800 dark:text-slate-200">Assign Primary & Secondary Recruiters</div>
-                    <div class="grid grid-cols-2 gap-2.5">
-                        <div>
-                            <label class="block text-[11px] mb-1">Primary Recruiter *</label>
-                            <select name="primary_recruiter_id" required class="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                                @foreach($recruiters as $rec)
-                                    <option value="{{ $rec->id }}">{{ $rec->name }} ({{ $rec->job_assignments_count }} jobs)</option>
-                                @endforeach
-                            </select>
-                        </div>
-                        <div>
-                            <label class="block text-[11px] mb-1">Secondary Recruiters</label>
-                            <select name="secondary_recruiter_ids[]" multiple class="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 h-16">
-                                @foreach($recruiters as $rec)
-                                    <option value="{{ $rec->id }}">{{ $rec->name }}</option>
-                                @endforeach
-                            </select>
-                        </div>
-                        <div>
-                            <label class="block text-[11px] mb-1">Daily Sourcing Target</label>
-                            <input type="number" name="daily_sourcing_target" value="6" min="1" required class="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent">
-                        </div>
-                        <div>
-                            <label class="block text-[11px] mb-1">Submission Target</label>
-                            <input type="number" name="submission_target" value="5" min="1" required class="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent">
-                        </div>
-                    </div>
-                    <input type="hidden" name="priority" value="{{ $job->priority }}">
-                    <button type="submit" class="w-full py-2 rounded-lg bg-[#0B1528] text-white font-semibold">Assign & Notify Recruiters</button>
-                </form>
-            @endif
+            <div class="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                <button type="button" @click="onlyActive = !onlyActive" class="font-semibold text-sky-600 hover:underline" x-text="onlyActive ? '• Only active candidates' : '• Showing all candidates (incl. rejected/hold)'"></button>
+                <span>• {{ $job->location }} ({{ strtoupper($job->work_mode) }})</span>
+                <span>• Openings: <strong class="text-slate-800">{{ $job->openings_count }}</strong> · Joined: <strong class="text-emerald-700">{{ $job->joined_count }}</strong> · Open: <strong class="text-violet-700">{{ $job->remaining_count }}</strong></span>
+                <select x-model="filterRecruiter" class="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                    <option value="">All Recruiters</option>
+                    @foreach($job->assignments as $asgn)
+                        @if($asgn->recruiter)
+                            <option value="{{ $asgn->recruiter->id }}">{{ $asgn->recruiter->name }}</option>
+                        @endif
+                    @endforeach
+                </select>
+            </div>
         </div>
 
-        <!-- Configurable Unlimited Interview Rounds -->
-        <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5">
-            <h2 class="text-sm font-bold text-slate-900 dark:text-white mb-3">Configured Interview Workflow ({{ $job->interviewRoundDefinitions->count() }} Rounds)</h2>
-            <div class="space-y-2 mb-4">
-                @foreach($job->interviewRoundDefinitions as $rDef)
-                    <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                        <span class="font-medium">{{ $rDef->round_name }}</span>
-                        <span class="text-[10px] uppercase px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700">{{ str_replace('_', ' ', $rDef->interview_mode) }}</span>
+        <div class="flex flex-wrap items-center gap-2">
+            <button type="button" @click="showAddDrawer = true" class="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-violet-700">
+                + Candidate
+            </button>
+            <button type="button" @click="showJobSpec = !showJobSpec" class="btn-secondary text-xs">
+                <span x-text="showJobSpec ? 'Hide Job Info' : 'Job Info'"></span>
+            </button>
+            @if($effUser->isSuperAdmin() || $effUser->hasPermission('jobs.update'))
+                <a href="{{ route('jobs.edit', $job) }}" class="btn-secondary text-xs">Edit Job</a>
+            @endif
+        </div>
+    </div>
+
+    {{-- Optional Collapsible Job Spec Strip --}}
+    <div x-show="showJobSpec" x-cloak class="rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-2xs">
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
+            <div><span class="text-[10px] font-semibold uppercase text-slate-400">Client</span><div class="font-bold text-slate-800">{{ $job->client?->company_name }}</div></div>
+            <div><span class="text-[10px] font-semibold uppercase text-slate-400">Experience</span><div class="font-bold text-slate-800">{{ $job->min_experience }}–{{ $job->max_experience ?? '+' }} Yrs</div></div>
+            <div><span class="text-[10px] font-semibold uppercase text-slate-400">CTC Range</span><div class="font-bold text-emerald-700">{{ $job->min_salary ? '₹' . number_format(((float)$job->min_salary)/100000, 2) . 'L' : '—' }} – {{ $job->max_salary ? '₹' . number_format(((float)$job->max_salary)/100000, 2) . 'L' : '—' }}</div></div>
+            <div><span class="text-[10px] font-semibold uppercase text-slate-400">Notice Pref</span><div class="font-bold text-slate-800">{{ $job->notice_period_preference ?: 'Any' }}</div></div>
+            <div><span class="text-[10px] font-semibold uppercase text-slate-400">Assigned Team</span><div class="font-bold text-violet-700">{{ $job->assignments->where('status', 'active')->count() }} Recruiter(s)</div></div>
+        </div>
+        @if($job->description)
+            <p class="mt-3 border-t border-slate-100 pt-2.5 text-slate-600">{{ $job->description }}</p>
+        @endif
+    </div>
+
+    {{-- Main Split Layout: Left Kanban Stage Columns + Right Selected Candidate Detail Panel (Screenshot 1) --}}
+    <div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        {{-- Kanban Columns --}}
+        <div class="xl:col-span-8 overflow-x-auto pb-2">
+            <div class="flex min-w-[780px] gap-3">
+                @foreach($stageColumns as $col)
+                    <div class="flex w-52 shrink-0 flex-col rounded-xl border border-slate-200/80 bg-white/80">
+                        <div class="border-b border-slate-100 px-3 py-2.5 text-center">
+                            <div class="truncate text-xs font-bold text-slate-800">{{ $col['label'] }}</div>
+                            <span class="mt-1 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600"
+                                  x-text="filteredByCol('{{ $col['key'] }}').length"></span>
+                        </div>
+
+                        <div class="min-h-[380px] space-y-2.5 p-2.5">
+                            <template x-for="card in filteredByCol('{{ $col['key'] }}')" :key="card.app_id">
+                                <button type="button"
+                                        @click="selectedApp = card"
+                                        class="w-full rounded-lg border-t-2 bg-white p-3 text-left text-xs shadow-xs transition hover:shadow-md"
+                                        :class="selectedApp && selectedApp.app_id === card.app_id
+                                            ? 'border-t-emerald-500 border-x border-b border-violet-400 bg-violet-50/40 ring-1 ring-violet-300'
+                                            : 'border-t-emerald-500 border-x border-b border-slate-200'">
+                                    <div class="truncate font-bold text-slate-900" x-text="card.full_name"></div>
+                                    <div class="mt-1 truncate text-[11px] text-slate-600" x-text="'📞 ' + card.phone"></div>
+                                    <div class="mt-0.5 truncate text-[11px] text-slate-500" x-show="card.email" x-text="'✉ ' + card.email"></div>
+                                    <div class="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
+                                        <span x-text="'📅 ' + card.created_label"></span>
+                                        <span class="truncate max-w-20 font-medium text-violet-700" x-text="card.recruiter_name.split(' ')[0]"></span>
+                                    </div>
+                                </button>
+                            </template>
+
+                            <div x-show="filteredByCol('{{ $col['key'] }}').length === 0"
+                                 class="py-8 text-center text-[11px] text-slate-300">
+                                No candidates
+                            </div>
+                        </div>
                     </div>
                 @endforeach
             </div>
-            @if(auth()->user()->hasRole(['super_admin', 'manager', 'team_leader']))
-                <form method="POST" action="{{ route('jobs.interview-rounds.store', $job) }}" class="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2">
-                    @csrf
-                    <input type="text" name="round_name" required placeholder="e.g. Round {{ $job->interviewRoundDefinitions->count() + 1 }}: Culture & Leadership" class="flex-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent">
-                    <input type="hidden" name="interview_mode" value="video">
-                    <input type="hidden" name="default_duration_minutes" value="45">
-                    <button type="submit" class="px-3 py-1.5 rounded bg-[#D3003B] text-white font-semibold">+ Add Round</button>
-                </form>
-            @endif
+        </div>
+
+        {{-- Right-Side Candidate Detail & Screening Feedback Panel (Screenshot 1) --}}
+        <div class="xl:col-span-4">
+            <template x-if="selectedApp">
+                <div class="sticky top-18 rounded-xl border border-slate-200 bg-white p-5 text-xs shadow-sm space-y-4">
+                    {{-- Candidate Header --}}
+                    <div class="flex items-start justify-between gap-3">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="flex size-11 shrink-0 items-center justify-center rounded-full border-2 border-violet-200 bg-violet-50 text-sm font-bold text-violet-700"
+                                 x-text="(selectedApp.full_name || 'C').charAt(0).toUpperCase()"></div>
+                            <div class="min-w-0">
+                                <div class="truncate text-sm font-bold uppercase text-slate-900" x-text="selectedApp.full_name"></div>
+                                <div class="text-[11px] text-slate-500" x-text="'Sourced by: ' + selectedApp.recruiter_name"></div>
+                                <div class="text-[11px] text-slate-500" x-text="'Sourced from: ' + selectedApp.source"></div>
+                            </div>
+                        </div>
+                        <div class="flex shrink-0 items-center gap-1.5">
+                            <a :href="'https://wa.me/91' + (selectedApp.phone || '').replace(/\D/g, '').slice(-10)" target="_blank"
+                               class="flex size-7 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 hover:bg-emerald-600 hover:text-white" title="WhatsApp">💬</a>
+                            <a x-show="selectedApp.email" :href="'mailto:' + selectedApp.email"
+                               class="flex size-7 items-center justify-center rounded-full bg-amber-100 text-amber-700 hover:bg-amber-600 hover:text-white" title="Email">✉</a>
+                        </div>
+                    </div>
+
+                    {{-- Quick Action Links Strip (VIEW RESUME / EDIT PROFILE / FULL PROFILE) --}}
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-y border-slate-100 py-2.5 text-[11px] font-bold uppercase">
+                        <div class="flex flex-wrap items-center gap-3">
+                            <a x-show="selectedApp.resume_url" :href="selectedApp.resume_url" target="_blank" class="text-violet-700 hover:underline">VIEW RESUME ⬇</a>
+                            <span x-show="!selectedApp.resume_url" class="text-slate-300">NO RESUME</span>
+                            <button type="button"
+                                    @click="editCandidate = JSON.parse(JSON.stringify(selectedApp.edit_payload))"
+                                    class="text-emerald-600 hover:underline">
+                                EDIT PROFILE
+                            </button>
+                            <a :href="selectedApp.profile_url" class="text-sky-600 hover:underline">FULL PROFILE</a>
+                        </div>
+                        <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                            @csrf
+                            <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                            <input type="hidden" name="target_stage" value="on_hold">
+                            <button type="submit" class="text-[10px] font-bold text-amber-600 hover:underline">MARK ON HOLD</button>
+                        </form>
+                    </div>
+
+                    {{-- Screening Feedback 1-Click Buttons --}}
+                    <div class="space-y-2">
+                        <div class="text-xs font-bold text-slate-800">Screening Feedback</div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                @csrf
+                                <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                <input type="hidden" name="target_stage" :value="selectedApp.next_stage">
+                                <button type="submit" class="rounded-md border border-emerald-400 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
+                                    Shortlisted
+                                </button>
+                            </form>
+
+                            <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                @csrf
+                                <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                <input type="hidden" name="target_stage" value="client_rejected">
+                                <button type="submit" class="rounded-md border border-rose-400 bg-rose-50 px-3.5 py-1.5 text-xs font-bold text-rose-700 transition hover:bg-rose-600 hover:text-white">
+                                    Rejected
+                                </button>
+                            </form>
+
+                            <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                @csrf
+                                <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                <input type="hidden" name="target_stage" value="candidate_dropped">
+                                <button type="submit" class="rounded-md border border-amber-400 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-700 transition hover:bg-amber-500 hover:text-white">
+                                    Dropped
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+
+                    {{-- Clean Profile Snapshot --}}
+                    <div class="space-y-2 border-t border-slate-100 pt-3">
+                        <div class="flex justify-between"><span class="text-slate-500">Current Stage</span><span class="font-bold text-violet-700" x-text="selectedApp.stage_label"></span></div>
+                        <div class="flex justify-between"><span class="text-slate-500">Current Designation</span><span class="font-semibold text-slate-900" x-text="selectedApp.designation"></span></div>
+                        <div class="flex justify-between"><span class="text-slate-500">Current Company</span><span class="font-semibold text-slate-900" x-text="selectedApp.employer"></span></div>
+                        <div class="flex justify-between"><span class="text-slate-500">Current City</span><span class="font-semibold text-slate-900" x-text="selectedApp.location"></span></div>
+                        <div class="flex justify-between"><span class="text-slate-500">Experience</span><span class="font-semibold text-slate-900" x-text="selectedApp.experience"></span></div>
+                        <div class="flex justify-between"><span class="text-slate-500">Current / Expected CTC</span><span class="font-semibold text-emerald-700" x-text="selectedApp.current_ctc + ' → ' + selectedApp.expected_ctc"></span></div>
+                        <div class="flex justify-between"><span class="text-slate-500">Notice Period</span><span class="font-semibold text-slate-900" x-text="selectedApp.notice"></span></div>
+                    </div>
+                </div>
+            </template>
+
+            <template x-if="!selectedApp">
+                <div class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-400">
+                    <p class="font-semibold text-slate-600">No candidate selected yet</p>
+                    <p class="mt-1">Click <strong>+ Candidate</strong> at the top right to add a candidate directly to this job opening.</p>
+                    <button type="button" @click="showAddDrawer = true" class="mt-3 rounded-lg bg-violet-600 px-4 py-2 text-xs font-bold text-white hover:bg-violet-700">
+                        + Add First Candidate
+                    </button>
+                </div>
+            </template>
         </div>
     </div>
 
-    <!-- Right Column: Candidate Applications for this Job -->
-    <div class="lg:col-span-7 space-y-6">
-        <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-            <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <h2 class="text-sm font-bold text-slate-900 dark:text-white">Candidates Associated with {{ $job->job_code }} ({{ $job->applications->count() }})</h2>
-                <div class="flex items-center gap-2">
-                    @if($job->jd_storage_id)
-                        <a href="{{ route('documents.download', $job->jd_storage_id) }}" class="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 font-semibold">Download JD</a>
-                    @endif
-                    <a href="{{ route('pipeline.index', ['job_id' => $job->id]) }}" class="px-2.5 py-1 rounded bg-[#D3003B] text-white font-semibold">Job Kanban →</a>
+    {{-- Right-Side "+ Candidate" Slide-Over Drawer (Screenshot 2) --}}
+    <div x-show="showAddDrawer" x-cloak class="fixed inset-0 z-50 flex justify-end bg-slate-900/45" @click.self="showAddDrawer = false" @keydown.escape.window="showAddDrawer = false">
+        <div class="flex h-dvh w-full max-w-sm flex-col bg-white shadow-2xl">
+            <div class="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+                <h2 class="text-sm font-bold text-slate-900">Add Candidate to Job</h2>
+                <button type="button" @click="showAddDrawer = false" class="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">✕</button>
+            </div>
+
+            <form method="POST" action="{{ route('candidates.store') }}" enctype="multipart/form-data" class="flex flex-1 flex-col overflow-y-auto p-5 text-xs space-y-4">
+                @csrf
+                <input type="hidden" name="job_requirement_id" value="{{ $job->id }}">
+                <input type="hidden" name="quick_attach_existing" value="1">
+                <input type="hidden" name="current_location" :value="quickLocation">
+                <input type="hidden" name="total_experience" :value="quickExp">
+                <input type="hidden" name="current_ctc" :value="quickCurrentCtc">
+                <input type="hidden" name="expected_ctc" :value="quickExpectedCtc">
+                <input type="hidden" name="notice_period_days" :value="quickNotice">
+                <input type="hidden" name="skills_csv" :value="quickSkills">
+
+                {{-- Full-Width Green Upload Resume Button (Auto-Fetches Name, Phone, Email!) --}}
+                <div>
+                    <label class="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700">
+                        <span x-show="!parsingResume">⬆ Upload Resume (Auto-Fill)</span>
+                        <span x-show="parsingResume" x-cloak>⏳ Reading Resume...</span>
+                        <input type="file" name="resume_file" accept=".pdf,.doc,.docx,.rtf,.txt" class="hidden" @change="parseQuickResume($event)">
+                    </label>
+                    <p x-show="parseMessage" x-cloak class="mt-1.5 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700" x-text="parseMessage"></p>
+                    <p x-show="parseError" x-cloak class="mt-1.5 text-[11px] text-amber-600" x-text="parseError"></p>
                 </div>
-            </div>
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs">
-                    <thead class="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase text-[10px]">
-                        <tr>
-                            <th class="px-4 py-2.5">App ID</th>
-                            <th class="px-4 py-2.5">Candidate</th>
-                            <th class="px-4 py-2.5">Recruiter Owner</th>
-                            <th class="px-4 py-2.5">Stage</th>
-                            <th class="px-4 py-2.5 text-right">Expected CTC</th>
-                            <th class="px-4 py-2.5 text-right">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
-                        @forelse($job->applications as $app)
-                            <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                                <td class="px-4 py-3 font-mono text-[#D3003B]">{{ $app->application_code }}</td>
-                                <td class="px-4 py-3">
-                                    @if($app->candidate)
-                                        <a href="{{ route('candidates.show', $app->candidate) }}" class="font-bold text-slate-900 dark:text-white hover:text-[#D3003B]">{{ $app->candidate->full_name }}</a>
-                                        <div class="text-[11px] text-slate-500">{{ $app->candidate->mobile_number }}</div>
-                                    @endif
-                                </td>
-                                <td class="px-4 py-3">{{ $app->recruiter?->name ?? 'Unassigned' }}</td>
-                                <td class="px-4 py-3">
-                                    <span class="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 font-semibold text-[10px]">{{ $app->stageLabel() }}</span>
-                                </td>
-                                <td class="px-4 py-3 text-right whitespace-nowrap">{{ $app->expected_ctc ? number_format((float)$app->expected_ctc).' '.$app->currency : '—' }}</td>
-                                <td class="px-4 py-3 text-right">
-                                    @if($app->candidate)
-                                        <button type="button" @click="openCandidatePreview({{ $app->candidate->id }})" class="text-[#1E40AF] font-semibold hover:underline">360° Preview</button>
-                                    @endif
-                                </td>
-                            </tr>
-                        @empty
-                            <tr><td colspan="6" class="px-4 py-8 text-center text-slate-400">No candidates associated with this job requirement yet.</td></tr>
-                        @endforelse
-                    </tbody>
-                </table>
-            </div>
+
+                <div class="border-t border-slate-100 pt-3">
+                    <h3 class="mb-3 text-sm font-bold text-slate-900">Basic Details</h3>
+
+                    <div class="space-y-3.5">
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">Phone Number <span class="text-rose-600">*</span></label>
+                            <input type="tel" name="mobile_number" x-model="quickPhone" required placeholder="Phone number (auto-filled from resume)" class="field text-xs">
+                        </div>
+
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">Full Name <span class="text-rose-600">*</span></label>
+                            <input type="text" name="full_name" x-model="quickName" required placeholder="Candidate name (auto-filled from resume)" class="field text-xs">
+                        </div>
+
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">Email Id</label>
+                            <input type="email" name="email" x-model="quickEmail" placeholder="Email ID (auto-filled from resume)" class="field text-xs">
+                        </div>
+
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">Source</label>
+                            <select name="source" x-model="quickSource" class="field text-xs">
+                                @foreach(['By Recruiter', 'Naukri', 'Shine', 'LinkedIn', 'Indeed', 'Foundit', 'Reference', 'Walk-in', 'Other'] as $srcOpt)
+                                    <option value="{{ $srcOpt }}">{{ $srcOpt }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <button type="submit" class="mt-2 w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700">
+                    Add Candidate
+                </button>
+            </form>
         </div>
     </div>
+
+    {{-- Reusable IntelloHire Edit Candidate Modal (Screenshots 3 & 4) --}}
+    @include('candidates.partials.edit-modal')
 </div>
 @endsection

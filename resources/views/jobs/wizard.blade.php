@@ -342,7 +342,7 @@
 
                             <div>
                                 <label class="mb-1 block font-semibold text-slate-700">Job Location / City *</label>
-                                <input type="text" name="location" x-model="location" required placeholder="e.g. Mumbai, Pune, Gurgaon" class="field text-xs">
+                                <x-india-location-input name="location" model="location" :required="true" placeholder="Type city or state (e.g. Delhi, Dehradun, Mumbai)..." />
                             </div>
                             <div>
                                 <label class="mb-1 block font-semibold text-slate-700">Work Mode</label>

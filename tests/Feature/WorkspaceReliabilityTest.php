@@ -1216,4 +1216,87 @@ class WorkspaceReliabilityTest extends TestCase
         // Creator can open their own job detail page without 403
         $this->actingAs($this->recruiter1)->get("/jobs/{$createdJob->id}")->assertOk();
     }
+
+    public function test_applicant_tracker_resume_only_auto_fetch_edit_candidate_and_clean_talent_pool_profile(): void
+    {
+        $job = JobRequirement::create([
+            'client_id' => $this->clientA->id,
+            'title' => 'Civil Engineer',
+            'openings_count' => 2,
+            'remaining_count' => 2,
+            'min_experience' => 1,
+            'location' => 'Delhi',
+            'status' => 'approved',
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        // 1. Job Applicant Tracker renders + Candidate drawer, Screening Feedback & Edit Candidate modal
+        $tracker = $this->actingAs($this->superAdmin)->get("/jobs/{$job->id}");
+        $tracker->assertOk();
+        $tracker->assertSee('+ Candidate');
+        $tracker->assertSee('Upload Resume (Auto-Fill)');
+        $tracker->assertSee('Screening Feedback');
+        $tracker->assertSee('Dehradun');
+
+        // 2. Resume-only submission (name & phone left blank) auto-fetches from resume and attaches to job
+        $resumeText = "Deepoo Shukla\nMobile: 8707267794\nEmail: shukladeepu2005@gmail.com\nLocation: Dehradun\nExperience: 2.5 years\nCurrent CTC: 3.11 LPA\nExpected CTC: 4.00 LPA\nNotice Period: 30 days\n";
+        $resumeFile = UploadedFile::fake()->createWithContent('deepoo_shukla.txt', $resumeText);
+
+        $this->actingAs($this->superAdmin)->post('/candidates', [
+            'job_requirement_id' => $job->id,
+            'quick_attach_existing' => 1,
+            'source' => 'Shine',
+            'resume_file' => $resumeFile,
+        ])->assertRedirect();
+
+        $deepoo = Candidate::where('email', 'shukladeepu2005@gmail.com')->firstOrFail();
+        $this->assertSame('Deepoo Shukla', $deepoo->full_name);
+        $this->assertSame('8707267794', $deepoo->mobile_number);
+        $this->assertDatabaseHas('candidate_applications', [
+            'candidate_id' => $deepoo->id,
+            'job_requirement_id' => $job->id,
+        ]);
+
+        // 3. IntelloHire Edit Candidate modal saves Lakhs CTC, Hike %, Experiences, Academics, Offer & City
+        $this->actingAs($this->superAdmin)->put("/candidates/{$deepoo->id}", [
+            'full_name' => 'DEEPOO SHUKLA',
+            'mobile_number' => '8707267794',
+            'email' => 'shukladeepu2005@gmail.com',
+            'current_location' => 'Dehradun',
+            'preferred_location' => 'Bengaluru',
+            'total_experience' => 2.0,
+            'notice_period_days' => 30,
+            'current_ctc_lakhs' => 3.11,
+            'expected_ctc_lakhs' => 4.00,
+            'hike_percent' => 29,
+            'offer_in_hand' => '2.70',
+            'gender' => 'Male',
+            'age' => 24,
+            'experiences' => [
+                ['company' => 'Rohan Builders India Private Limited', 'title' => 'Civil Engineer', 'from' => '01/2022', 'until' => ''],
+            ],
+            'academics' => [
+                ['education' => 'Diploma in Civil Engineering', 'college' => 'Handia Polytechnic', 'passing_year' => '2023'],
+            ],
+        ])->assertRedirect();
+
+        $deepoo->refresh();
+        $this->assertSame('Dehradun', $deepoo->current_location);
+        $this->assertSame('Bengaluru', $deepoo->preferred_location);
+        $this->assertEquals(311000.0, (float) $deepoo->current_ctc);
+        $this->assertEquals(400000.0, (float) $deepoo->expected_ctc);
+        $this->assertSame('Rohan Builders India Private Limited', $deepoo->current_employer);
+        $this->assertSame('Civil Engineer', $deepoo->current_designation);
+        $this->assertSame('2.70', $deepoo->custom_fields_data['offer_in_hand'] ?? null);
+
+        // 4. Clean Talent Pool full profile hides Record Call Discussion, Recruiter Notes & Activity Timeline
+        $profile = $this->actingAs($this->superAdmin)->get("/candidates/{$deepoo->id}");
+        $profile->assertOk();
+        $profile->assertSee('Edit Profile');
+        $profile->assertSee('Rohan Builders India Private Limited');
+        $profile->assertSee('Diploma in Civil Engineering');
+        $profile->assertDontSee('Record Call Discussion');
+        $profile->assertDontSee('Recruiter Notes');
+        $profile->assertDontSee('Activity Timeline');
+    }
 }

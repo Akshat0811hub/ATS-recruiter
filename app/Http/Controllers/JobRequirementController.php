@@ -440,8 +440,12 @@ class JobRequirementController extends Controller
 
     public function show(JobRequirement $job)
     {
-        $user = Auth::user();
-        if ($user->isRecruiter() && ! $job->assignments()->where('recruiter_id', $user->id)->where('status', 'active')->exists()) {
+        $user = RecruitmentAccess::effectiveUser() ?? Auth::user();
+        if (
+            $user->isRecruiter()
+            && (int) $job->created_by !== (int) $user->id
+            && ! $job->assignments()->where('recruiter_id', $user->id)->where('status', 'active')->exists()
+        ) {
             abort(403, 'You are not assigned to this job requirement.');
         }
 
@@ -452,7 +456,9 @@ class JobRequirementController extends Controller
             'assignments.recruiter',
             'screeningQuestions',
             'interviewRoundDefinitions',
-            'applications.candidate',
+            'applications.candidate.primaryResume',
+            'applications.candidate.skills',
+            'applications.candidate.assignedRecruiter',
             'applications.recruiter',
             'submissions',
             'interviews',

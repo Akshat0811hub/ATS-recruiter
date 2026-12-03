@@ -244,7 +244,12 @@
                     <label class="text-sm font-medium">Full name *<input type="text" name="full_name" value="{{ old('full_name') }}" autocomplete="name" required class="field mt-1"></label>
                     <label class="text-sm font-medium">Mobile number *<input type="tel" name="mobile_number" value="{{ old('mobile_number') }}" autocomplete="tel" required class="field mt-1" placeholder="e.g. +91 98765 43210"></label>
                     <label class="text-sm font-medium">Email<input type="email" name="email" value="{{ old('email') }}" autocomplete="email" class="field mt-1"></label>
-                    <label class="text-sm font-medium">Current location<input type="text" name="current_location" value="{{ old('current_location') }}" class="field mt-1" placeholder="City"></label>
+                    <div class="text-sm font-medium">
+                        <label class="block">Current location</label>
+                        <div class="mt-1">
+                            <x-india-location-input name="current_location" :value="old('current_location', '')" placeholder="Type city or state (e.g. D for Delhi, Dehradun)..." inputClass="field" />
+                        </div>
+                    </div>
                     <label class="text-sm font-medium">Source<select name="source" class="field mt-1">@foreach((array) $sources as $source)<option value="{{ $source }}" @selected(old('source') === $source)>{{ $source }}</option>@endforeach</select></label>
                     <label class="text-sm font-medium">Add to a job<select name="job_requirement_id" class="field mt-1"><option value="">Choose later</option>@foreach($activeJobs as $job)<option value="{{ $job->id }}" @selected(old('job_requirement_id') == $job->id)>{{ $job->title }} · {{ $job->client?->company_name }}</option>@endforeach</select></label>
                 </div>
