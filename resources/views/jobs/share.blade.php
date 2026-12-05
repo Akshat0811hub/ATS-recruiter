@@ -1,0 +1,207 @@
+@extends('layouts.app')
+@section('title', 'Share Candidates on ' . $job->title . ' @ ' . ($job->client?->company_name ?? ''))
+@section('hide_page_header', true)
+
+@section('content')
+@php
+    $allAppIds = $applications->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+@endphp
+<div x-data="{
+    allIds: @js($allAppIds),
+    selectedIds: @js($allAppIds),
+    toggleAll(checked) {
+        this.selectedIds = checked ? [...this.allIds] : [];
+    },
+    toggleOne(id, checked) {
+        if (checked) {
+            if (!this.selectedIds.includes(id)) this.selectedIds.push(id);
+        } else {
+            this.selectedIds = this.selectedIds.filter(i => i !== id);
+        }
+    }
+}" class="space-y-4 text-xs">
+
+    {{-- Top Header --}}
+    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
+        <div class="flex flex-wrap items-center gap-2">
+            <a href="{{ route('jobs.table', $job) }}" class="font-semibold text-violet-700 hover:underline">← Back to Table View</a>
+            <span class="text-slate-300">|</span>
+            <h1 class="text-sm font-bold text-slate-900 sm:text-base">
+                Share Candidates on {{ $job->title }} @ {{ $job->client?->company_name }} ({{ $job->job_code }})
+            </h1>
+        </div>
+        <span class="rounded-full bg-emerald-50 px-3 py-1 font-bold text-emerald-700 border border-emerald-200">
+            <span x-text="selectedIds.length"></span> Candidate(s) Selected
+        </span>
+    </div>
+
+    {{-- Filter Bar (Screenshot 5) --}}
+    <form method="GET" action="{{ route('jobs.share', $job) }}" class="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs sm:grid-cols-2 lg:grid-cols-7">
+        <div>
+            <label class="mb-1 block font-semibold text-slate-600">Filter by status</label>
+            <select name="status_filter" class="field text-xs">
+                <option value="active" @selected(request('status_filter', 'active') === 'active')>Show active candidates</option>
+                <option value="all" @selected(request('status_filter') === 'all')>Show all candidates</option>
+            </select>
+        </div>
+        <div>
+            <label class="mb-1 block font-semibold text-slate-600">Interview Rounds</label>
+            <select name="stage" class="field text-xs">
+                <option value="">Show all rounds</option>
+                @foreach(\App\Models\CandidateApplication::allStages() as $sKey => $sLabel)
+                    <option value="{{ $sKey }}" @selected(request('stage') === $sKey)>{{ $sLabel }}</option>
+                @endforeach
+            </select>
+        </div>
+        <div>
+            <label class="mb-1 block font-semibold text-slate-600">From</label>
+            <input type="date" name="from_date" value="{{ request('from_date') }}" class="field text-xs">
+        </div>
+        <div>
+            <label class="mb-1 block font-semibold text-slate-600">To</label>
+            <input type="date" name="to_date" value="{{ request('to_date') }}" class="field text-xs">
+        </div>
+        <div>
+            <label class="mb-1 block font-semibold text-slate-600">Filter By Recruiter</label>
+            <select name="recruiter_id" class="field text-xs">
+                <option value="">Show all recruiter data</option>
+                @foreach($recruiters as $rec)
+                    <option value="{{ $rec->id }}" @selected((string) request('recruiter_id') === (string) $rec->id)>{{ $rec->name }}</option>
+                @endforeach
+            </select>
+        </div>
+        <div>
+            <label class="mb-1 block font-semibold text-slate-600">Filter By Location</label>
+            <select name="location" class="field text-xs">
+                <option value="">Select Location</option>
+                @foreach($locations as $loc)
+                    <option value="{{ $loc }}" @selected(request('location') === $loc)>{{ $loc }}</option>
+                @endforeach
+            </select>
+        </div>
+        <div class="flex items-end">
+            <button type="submit" class="h-9 w-full rounded-lg bg-emerald-600 px-4 font-bold text-white hover:bg-emerald-700">Filter</button>
+        </div>
+    </form>
+
+    {{-- Candidate Selection + Email Composer Form (Screenshots 5 & 6) --}}
+    <form method="POST" action="{{ route('jobs.share.send', $job) }}" enctype="multipart/form-data" class="space-y-5">
+        @csrf
+
+        {{-- Select Candidates Table --}}
+        <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="border-b border-slate-200 bg-slate-50 font-bold text-slate-700">
+                        <tr>
+                            <th class="w-12 px-4 py-3">
+                                <input type="checkbox"
+                                       :checked="allIds.length > 0 && selectedIds.length === allIds.length"
+                                       @change="toggleAll($event.target.checked)"
+                                       class="size-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500">
+                            </th>
+                            @foreach($columns as $col)
+                                <th class="whitespace-nowrap px-4 py-3">{{ $col['name'] }}</th>
+                            @endforeach
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        @forelse($applications as $idx => $app)
+                            <tr class="hover:bg-violet-50/30">
+                                <td class="px-4 py-3">
+                                    <input type="checkbox"
+                                           name="application_ids[]"
+                                           value="{{ $app->id }}"
+                                           :checked="selectedIds.includes({{ $app->id }})"
+                                           @change="toggleOne({{ $app->id }}, $event.target.checked)"
+                                           class="size-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500">
+                                </td>
+                                @foreach($columns as $col)
+                                    <td class="whitespace-nowrap px-4 py-3 text-slate-700">
+                                        {{ \App\Http\Controllers\JobRequirementController::resolveTableColumnValue($col['value'], $app, $idx + 1) }}
+                                    </td>
+                                @endforeach
+                            </tr>
+                        @empty
+                            <tr>
+                                <td colspan="{{ count($columns) + 1 }}" class="px-4 py-10 text-center text-slate-400">
+                                    No candidates available to share. Add candidates to this job first.
+                                </td>
+                            </tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        {{-- Share via Email Panel (Exact Screenshot 6) --}}
+        <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
+            <div class="border-b border-slate-200 px-5 pt-3">
+                <span class="inline-block border-b-2 border-slate-900 pb-2.5 text-sm font-bold text-slate-900">Share via Email</span>
+            </div>
+
+            <div class="space-y-4 p-5">
+                {{-- Dynamic Placeholder Guide --}}
+                <div class="rounded-lg border border-slate-200 bg-slate-50/80 p-3.5 text-[11px] text-slate-600 space-y-1">
+                    <div>• <code class="font-mono font-semibold text-violet-700">@{{recruiter_name}}</code> : Use this for adding name of user who is sending email</div>
+                    <div>• <code class="font-mono font-semibold text-violet-700">@{{recruiter_email}}</code> : Use this for adding email of user who is sending email</div>
+                    <div>• <code class="font-mono font-semibold text-violet-700">@{{recruiter_phone}}</code> : Use this for adding phone of user who is sending email</div>
+                    <div>• <code class="font-mono font-semibold text-violet-700">@{{recruiter_designation}}</code> : Use this for adding designation of user who is sending email</div>
+                </div>
+
+                <div class="space-y-3">
+                    <div>
+                        <label class="mb-1 block font-semibold text-slate-600">From</label>
+                        <input type="email" name="from_email" value="{{ old('from_email', $sender->email) }}" placeholder="From email" class="field text-xs">
+                    </div>
+
+                    <div>
+                        <label class="mb-1 block font-semibold text-slate-600">To <span class="text-rose-600">*</span></label>
+                        <input type="text" name="to_emails" value="{{ old('to_emails', $defaultTo) }}" required placeholder="Client HR email(s), separated by comma" class="field text-xs">
+                    </div>
+
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-600">Cc</label>
+                            <input type="text" name="cc_emails" value="{{ old('cc_emails') }}" placeholder="CC email(s), optional" class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-600">Bcc</label>
+                            <input type="text" name="bcc_emails" value="{{ old('bcc_emails') }}" placeholder="BCC email(s), optional" class="field text-xs">
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="mb-1 block font-semibold text-slate-600">Subject <span class="text-rose-600">*</span></label>
+                        <input type="text" name="subject" value="{{ old('subject', $defaultSubject) }}" required class="field text-xs font-semibold">
+                    </div>
+
+                    <div>
+                        <label class="mb-1 block font-semibold text-slate-600">Email Body <span class="font-normal text-slate-400">(Selected candidates table is automatically attached below this text)</span></label>
+                        <textarea name="body" rows="8" required class="field font-sans text-xs leading-relaxed">{{ old('body', $defaultBody) }}</textarea>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                        <label class="inline-flex items-center gap-2 font-semibold text-slate-700">
+                            <input type="checkbox" name="attach_resumes" value="1" checked class="size-4 rounded border-slate-300 text-emerald-600">
+                            <span>Automatically attach selected candidates' resumes</span>
+                        </label>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <label class="font-semibold text-slate-600">Additional Attachment (Optional):</label>
+                            <input type="file" name="extra_attachment" class="text-[11px]">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="flex justify-end border-t border-slate-100 pt-3">
+                    <button type="submit"
+                            :disabled="selectedIds.length === 0"
+                            class="rounded-lg bg-emerald-600 px-6 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
+                        📧 Send Email to Client (<span x-text="selectedIds.length"></span> Candidate(s))
+                    </button>
+                </div>
+            </div>
+        </div>
+    </form>
+</div>
+@endsection

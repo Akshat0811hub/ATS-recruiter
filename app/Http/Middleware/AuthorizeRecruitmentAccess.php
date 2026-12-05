@@ -22,7 +22,9 @@ class AuthorizeRecruitmentAccess
         $permission = match (true) {
             str_starts_with($name, 'clients.') => in_array($name, ['clients.index', 'clients.show'], true) ? 'clients.view' : 'clients.manage',
             $name === 'jobs.store', $name === 'jobs.duplicate' => 'jobs.create',
-            $name === 'jobs.assign' => 'jobs.assign',
+            $name === 'jobs.assign', $name === 'jobs.assign-team' => 'jobs.assign',
+            $name === 'jobs.table.customize.save' => 'jobs.view',
+            $name === 'jobs.share.send' => 'submissions.create',
             str_starts_with($name, 'jobs.') => $request->isMethod('GET') ? 'jobs.view' : 'jobs.update',
             $name === 'candidates.calls.store' => 'calls.record',
             $name === 'candidates.store' => 'candidates.create',

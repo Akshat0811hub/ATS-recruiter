@@ -107,6 +107,12 @@ Route::middleware(['auth'])->group(function () {
             Route::post('/jobs/{job}/assign-team', [JobRequirementController::class, 'syncTeamAssignments'])->name('jobs.assign-team');
         });
         Route::get('/jobs/{job}', [JobRequirementController::class, 'show'])->name('jobs.show');
+        Route::get('/jobs/{job}/table', [JobRequirementController::class, 'candidatesTable'])->name('jobs.table');
+        Route::get('/jobs/{job}/table/export', [JobRequirementController::class, 'exportCandidatesTable'])->name('jobs.table.export');
+        Route::get('/jobs/{job}/table/customize', [JobRequirementController::class, 'customizeTable'])->name('jobs.table.customize');
+        Route::post('/jobs/{job}/table/customize', [JobRequirementController::class, 'saveTableCustomization'])->name('jobs.table.customize.save');
+        Route::get('/jobs/{job}/share', [JobRequirementController::class, 'shareCandidates'])->name('jobs.share');
+        Route::post('/jobs/{job}/share', [JobRequirementController::class, 'sendShareCandidatesEmail'])->name('jobs.share.send');
 
         // Candidates & Duplicate Detection
         Route::get('/candidates', [CandidateController::class, 'index'])->name('candidates.index');

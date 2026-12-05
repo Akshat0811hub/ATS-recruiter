@@ -1316,4 +1316,95 @@ class WorkspaceReliabilityTest extends TestCase
             ->assertRedirect('/candidates');
         $this->assertSoftDeleted('candidates', ['id' => $deepoo->id]);
     }
+
+    public function test_job_table_view_customize_columns_export_and_share_with_client_email(): void
+    {
+        $job = JobRequirement::create([
+            'client_id' => $this->clientA->id,
+            'title' => 'HR Intern',
+            'openings_count' => 2,
+            'remaining_count' => 2,
+            'min_experience' => 0,
+            'location' => 'Delhi',
+            'status' => 'approved',
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        $cand = Candidate::create([
+            'full_name' => 'ANNU',
+            'mobile_number' => '9650854649',
+            'email' => 'annuy1915@gmail.com',
+            'current_location' => 'Delhi',
+            'current_designation' => 'HR Intern',
+            'current_employer' => 'Glanz Studio',
+            'total_experience' => 2.0,
+            'current_ctc' => 50000,
+            'expected_ctc' => 60000,
+            'notice_period_days' => 0,
+            'assigned_recruiter_id' => $this->superAdmin->id,
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        $app = CandidateApplication::create([
+            'candidate_id' => $cand->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $this->clientA->id,
+            'recruiter_id' => $this->superAdmin->id,
+            'pipeline_stage' => 'sourced',
+        ]);
+
+        // 1. Table View renders with Customize Table, Share with Client & Export
+        $tableRes = $this->actingAs($this->superAdmin)->get("/jobs/{$job->id}/table");
+        $tableRes->assertOk();
+        $tableRes->assertSee('Customize Table');
+        $tableRes->assertSee('Share with Client');
+        $tableRes->assertSee('ANNU');
+
+        // 2. Customize Table shows Examples & saves custom columns
+        $custRes = $this->actingAs($this->superAdmin)->get("/jobs/{$job->id}/table/customize");
+        $custRes->assertOk();
+        $custRes->assertSee('Serial Number');
+        $custRes->assertSee('Candidate alternate mobile number');
+
+        $this->actingAs($this->superAdmin)->post("/jobs/{$job->id}/table/customize", [
+            'columns' => [
+                ['name' => 'S.No', 'value' => '{{ s_no }}'],
+                ['name' => 'Candidate Name', 'value' => '{{ candidate_name }}'],
+                ['name' => 'Last Company', 'value' => '{{ last_company }}'],
+            ],
+        ])->assertRedirect("/jobs/{$job->id}/table");
+
+        $updatedTable = $this->actingAs($this->superAdmin)->get("/jobs/{$job->id}/table");
+        $updatedTable->assertSee('S.No');
+        $updatedTable->assertSee('Glanz Studio');
+
+        // 3. Export CSV uses customized columns
+        $exportRes = $this->actingAs($this->superAdmin)->get("/jobs/{$job->id}/table/export");
+        $exportRes->assertOk();
+
+        // 4. Share with Client page & POST email dispatch
+        $sharePage = $this->actingAs($this->superAdmin)->get("/jobs/{$job->id}/share");
+        $sharePage->assertOk();
+        $sharePage->assertSee('Share via Email');
+        $sharePage->assertSee('Profiles || HR Intern');
+
+        $this->actingAs($this->superAdmin)->post("/jobs/{$job->id}/share", [
+            'application_ids' => [$app->id],
+            'from_email' => $this->superAdmin->email,
+            'to_emails' => 'client.hr@example.com',
+            'cc_emails' => 'cc@example.com',
+            'subject' => 'Profiles || HR Intern @ Apex',
+            'body' => "Dear Sir/Ma'am,\nPlease review.\n{{recruiter_name}}",
+            'attach_resumes' => 1,
+        ])->assertRedirect("/jobs/{$job->id}/share");
+
+        $this->assertDatabaseHas('email_logs', [
+            'recipient_email' => 'client.hr@example.com',
+            'subject' => 'Profiles || HR Intern @ Apex',
+        ]);
+        $this->assertDatabaseHas('client_submissions', [
+            'candidate_application_id' => $app->id,
+            'job_requirement_id' => $job->id,
+        ]);
+    }
 }

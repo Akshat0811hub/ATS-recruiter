@@ -4,30 +4,30 @@
 @section('page_subtitle', 'Your latest recruitment updates and reminders.')
 
 @section('content')
-<div class="mb-4 flex items-center justify-between text-xs">
+<div class="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs">
     <span class="text-slate-500">Showing latest operational notifications</span>
     <form method="POST" action="{{ route('notifications.read-all') }}">
         @csrf
-        <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-[#0B1528] text-white font-semibold">Mark All as Read</button>
+        <button type="submit" class="shrink-0 rounded-lg bg-[#0B1528] px-3.5 py-1.5 font-semibold text-white">Mark All as Read</button>
     </form>
 </div>
 
-<div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+<div class="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 bg-white text-xs">
     @forelse($notifications as $notif)
         @php $data = is_array($notif->data) ? $notif->data : []; @endphp
-        <div class="p-4 flex items-center justify-between gap-4 {{ $notif->read_at ? 'opacity-75' : 'bg-blue-50/40 dark:bg-blue-950/20' }}">
-            <div>
-                <div class="flex items-center gap-2">
-                    @if(!$notif->read_at)<span class="w-2 h-2 rounded-full bg-[#D3003B]"></span>@endif
-                    <span class="font-bold text-slate-900 dark:text-white">{{ $data['title'] ?? 'System Notification' }}</span>
-                    <span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] uppercase">{{ $notif->category }}</span>
+        <div class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between {{ $notif->read_at ? 'opacity-75' : 'bg-blue-50/40' }}">
+            <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                    @if(!$notif->read_at)<span class="size-2 shrink-0 rounded-full bg-violet-600"></span>@endif
+                    <span class="break-words font-bold text-slate-900">{{ $data['title'] ?? 'System Notification' }}</span>
+                    <span class="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600">{{ str_replace('_', ' ', $notif->category) }}</span>
                 </div>
-                <p class="text-slate-600 dark:text-slate-300 mt-1">{{ $data['message'] ?? '' }}</p>
-                <div class="text-[10px] text-slate-400 mt-1 tabular-nums">{{ $notif->created_at?->format('d M Y, H:i') }}</div>
+                <p class="mt-1 break-words text-slate-600">{{ $data['message'] ?? '' }}</p>
+                <div class="mt-1 text-[10px] text-slate-400 tabular-nums">{{ $notif->created_at?->format('d M Y, H:i') }}</div>
             </div>
-            <form method="POST" action="{{ route('notifications.read', $notif) }}">
+            <form method="POST" action="{{ route('notifications.read', $notif) }}" class="shrink-0">
                 @csrf
-                <button type="submit" class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold hover:bg-slate-100">
+                <button type="submit" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100 sm:w-auto">
                     {{ $notif->action_url ? 'Open Record →' : 'Mark Read' }}
                 </button>
             </form>

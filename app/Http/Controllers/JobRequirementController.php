@@ -3,8 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\AtsNotification;
+use App\Models\CandidateApplication;
 use App\Models\Client;
 use App\Models\ClientContact;
+use App\Models\ClientSubmission;
+use App\Models\EmailLog;
 use App\Models\InterviewRoundDefinition;
 use App\Models\JobAssignment;
 use App\Models\JobRequirement;
@@ -19,6 +22,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class JobRequirementController extends Controller
@@ -979,5 +984,429 @@ class JobRequirementController extends Controller
         }
 
         AuditService::log('job.team_synced', $job, $job->id, ['previous' => $existingActiveIds], ['assigned' => $recruiterIds]);
+    }
+
+    /**
+     * Default IntelloHire-style candidate table columns.
+     *
+     * @return array<int, array{name: string, value: string}>
+     */
+    public static function defaultTableColumns(): array
+    {
+        return [
+            ['name' => 'Profile', 'value' => '{{ designation }}'],
+            ['name' => 'Candidate Name', 'value' => '{{ candidate_name }}'],
+            ['name' => 'Phone', 'value' => '{{ candidate_phone }}'],
+            ['name' => 'Email', 'value' => '{{ candidate_email }}'],
+            ['name' => 'Total experience', 'value' => '{{ total_experience }}'],
+            ['name' => 'Current ctc', 'value' => '{{ present_ctc }}'],
+            ['name' => 'Expected ctc', 'value' => '{{ expected_ctc }}'],
+            ['name' => 'Notice period', 'value' => '{{ notice_period }}'],
+            ['name' => 'Current location', 'value' => '{{ candidate_city }}'],
+            ['name' => 'Last company', 'value' => '{{ last_company }}'],
+        ];
+    }
+
+    /**
+     * Rich catalog of 24 commonly used columns for Customize Table -> Examples.
+     *
+     * @return array<int, array{name: string, value: string}>
+     */
+    public static function exampleTableColumns(): array
+    {
+        return [
+            ['name' => 'Serial Number', 'value' => '{{ s_no }}'],
+            ['name' => 'Candidate alternate mobile number', 'value' => '{{ candidate_alternate_phone }}'],
+            ['name' => 'Profile / Current Designation', 'value' => '{{ designation }}'],
+            ['name' => 'Candidate Name', 'value' => '{{ candidate_name }}'],
+            ['name' => 'Phone', 'value' => '{{ candidate_phone }}'],
+            ['name' => 'Email', 'value' => '{{ candidate_email }}'],
+            ['name' => 'Total experience', 'value' => '{{ total_experience }}'],
+            ['name' => 'Relevant experience', 'value' => '{{ relevant_experience }}'],
+            ['name' => 'Current CTC (Lacs)', 'value' => '{{ present_ctc }}'],
+            ['name' => 'Expected CTC (Lacs)', 'value' => '{{ expected_ctc }}'],
+            ['name' => 'Hike (%)', 'value' => '{{ hike_percent }}'],
+            ['name' => 'Notice period (Days)', 'value' => '{{ notice_period }}'],
+            ['name' => 'Current location', 'value' => '{{ candidate_city }}'],
+            ['name' => 'Preferred location', 'value' => '{{ preferred_location }}'],
+            ['name' => 'Last / Current company', 'value' => '{{ last_company }}'],
+            ['name' => 'Key Skills', 'value' => '{{ skills }}'],
+            ['name' => 'Highest Qualification', 'value' => '{{ education }}'],
+            ['name' => 'Offer in Hand', 'value' => '{{ offer_in_hand }}'],
+            ['name' => 'Last Working Date', 'value' => '{{ last_working_date }}'],
+            ['name' => 'Source', 'value' => '{{ source }}'],
+            ['name' => 'Recruiter Name', 'value' => '{{ recruiter_name }}'],
+            ['name' => 'Current Stage / Round', 'value' => '{{ current_stage }}'],
+            ['name' => 'Gender', 'value' => '{{ gender }}'],
+            ['name' => 'Age (in yrs)', 'value' => '{{ age }}'],
+            ['name' => 'LinkedIn Profile', 'value' => '{{ linkedin_url }}'],
+        ];
+    }
+
+    /**
+     * @return array<int, array{name: string, value: string}>
+     */
+    private function getJobTableColumns(JobRequirement $job): array
+    {
+        $custom = is_array($job->custom_fields_data) ? $job->custom_fields_data : [];
+        $saved = $custom['table_columns'] ?? null;
+
+        if (is_array($saved) && count($saved) > 0) {
+            return array_values(array_filter(array_map(fn ($col) => [
+                'name' => trim((string) ($col['name'] ?? '')),
+                'value' => trim((string) ($col['value'] ?? '')),
+            ], $saved), fn ($c) => $c['name'] !== ''));
+        }
+
+        return self::defaultTableColumns();
+    }
+
+    public static function resolveTableColumnValue(string $template, CandidateApplication $app, int $serialNo): string
+    {
+        $cand = $app->candidate;
+        $custom = is_array($cand?->custom_fields_data) ? $cand->custom_fields_data : [];
+        $curLacs = $cand?->current_ctc ? number_format(((float) $cand->current_ctc) / 100000, 2) : '—';
+        $expLacs = $cand?->expected_ctc ? number_format(((float) $cand->expected_ctc) / 100000, 2) : '—';
+        $hike = $custom['hike_percent'] ?? (($cand?->current_ctc > 0 && $cand?->expected_ctc > 0)
+            ? round(((((float) $cand->expected_ctc) - ((float) $cand->current_ctc)) / ((float) $cand->current_ctc)) * 100).'%'
+            : '—');
+
+        $map = [
+            's_no' => (string) $serialNo,
+            'designation' => (string) ($cand?->current_designation ?: $app->jobRequirement?->title ?: '—'),
+            'candidate_name' => (string) ($cand?->full_name ?: '—'),
+            'candidate_phone' => (string) ($cand?->mobile_number ?: '—'),
+            'candidate_alternate_phone' => (string) ($cand?->alternate_number ?: '—'),
+            'candidate_email' => (string) ($cand?->email ?: '—'),
+            'total_experience' => $cand?->total_experience !== null ? rtrim(rtrim((string) $cand->total_experience, '0'), '.').'y' : '—',
+            'relevant_experience' => $cand?->relevant_experience !== null ? rtrim(rtrim((string) $cand->relevant_experience, '0'), '.').'y' : '—',
+            'present_ctc' => $curLacs,
+            'expected_ctc' => $expLacs,
+            'hike_percent' => (string) $hike,
+            'notice_period' => $cand?->notice_period_days !== null ? (string) $cand->notice_period_days : '—',
+            'candidate_city' => (string) ($cand?->current_location ?: '—'),
+            'preferred_location' => (string) ($cand?->preferred_location ?: '—'),
+            'last_company' => (string) ($cand?->current_employer ?: '—'),
+            'skills' => $cand?->skills?->pluck('skill_name')->implode(', ') ?: '—',
+            'education' => (string) ($cand?->qualifications ?: '—'),
+            'offer_in_hand' => (string) ($custom['offer_in_hand'] ?? '—'),
+            'last_working_date' => $cand?->last_working_date?->format('d M Y') ?? '—',
+            'source' => (string) ($cand?->source ?: 'By Recruiter'),
+            'recruiter_name' => (string) ($app->recruiter?->name ?: $cand?->assignedRecruiter?->name ?: 'Unassigned'),
+            'current_stage' => $app->stageLabel(),
+            'gender' => (string) ($custom['gender'] ?? '—'),
+            'age' => (string) ($custom['age'] ?? '—'),
+            'linkedin_url' => (string) ($custom['linkedin_url'] ?? '—'),
+        ];
+
+        return (string) preg_replace_callback('/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/', function ($m) use ($map) {
+            return $map[$m[1]] ?? '—';
+        }, $template);
+    }
+
+    private function filteredJobApplications(Request $request, JobRequirement $job)
+    {
+        $query = $job->applications()
+            ->with(['candidate.primaryResume', 'candidate.skills', 'candidate.assignedRecruiter', 'recruiter', 'jobRequirement'])
+            ->orderByDesc('id');
+
+        $statusFilter = (string) $request->query('status_filter', 'active');
+        if ($statusFilter === 'active') {
+            $query->whereNotIn('pipeline_stage', ['internal_rejected', 'client_rejected', 'interview_failed', 'offer_declined', 'candidate_dropped', 'did_not_join']);
+        }
+
+        if ($stage = $request->query('stage')) {
+            $query->where('pipeline_stage', $stage);
+        }
+        if ($from = $request->query('from_date')) {
+            $query->whereDate('created_at', '>=', $from);
+        }
+        if ($to = $request->query('to_date')) {
+            $query->whereDate('created_at', '<=', $to);
+        }
+        if ($recId = $request->query('recruiter_id')) {
+            $query->where('recruiter_id', (int) $recId);
+        }
+        if ($loc = trim((string) $request->query('location', ''))) {
+            $query->whereHas('candidate', fn ($q) => $q->where('current_location', 'like', "%{$loc}%"));
+        }
+
+        return $query->get();
+    }
+
+    public function candidatesTable(Request $request, JobRequirement $job)
+    {
+        $job->load(['client', 'assignments.recruiter', 'interviewRoundDefinitions']);
+        $columns = $this->getJobTableColumns($job);
+        $applications = $this->filteredJobApplications($request, $job);
+        $recruiters = $job->assignments->map->recruiter->filter()->unique('id')->values();
+        $locations = $job->applications()->with('candidate:id,current_location')->get()
+            ->pluck('candidate.current_location')->filter()->unique()->sort()->values();
+
+        return view('jobs.table', compact('job', 'columns', 'applications', 'recruiters', 'locations'));
+    }
+
+    public function exportCandidatesTable(Request $request, JobRequirement $job)
+    {
+        $columns = $this->getJobTableColumns($job);
+        $applications = $this->filteredJobApplications($request, $job);
+
+        $headers = array_map(fn ($c) => $c['name'], $columns);
+        $filename = 'Candidates-'.Str::slug($job->job_code.'-'.$job->title).'.csv';
+
+        return response()->streamDownload(function () use ($headers, $columns, $applications) {
+            $out = fopen('php://output', 'w');
+            if ($out === false) {
+                return;
+            }
+            fprintf($out, chr(0xEF).chr(0xBB).chr(0xBF));
+            fputcsv($out, $headers);
+            foreach ($applications as $idx => $app) {
+                $row = [];
+                foreach ($columns as $col) {
+                    $val = self::resolveTableColumnValue($col['value'], $app, $idx + 1);
+                    if (preg_match('/^[=+\-@]/', $val)) {
+                        $val = "'".$val;
+                    }
+                    $row[] = $val;
+                }
+                fputcsv($out, $row);
+            }
+            fclose($out);
+        }, $filename, ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
+    public function customizeTable(JobRequirement $job)
+    {
+        $job->load(['client', 'applications.candidate.skills', 'applications.recruiter']);
+        $columns = $this->getJobTableColumns($job);
+        $examples = self::exampleTableColumns();
+        $otherJobs = RecruitmentAccess::query(JobRequirement::class)
+            ->with('client:id,company_name')
+            ->where('id', '!=', $job->id)
+            ->orderByDesc('id')
+            ->limit(100)
+            ->get(['id', 'job_code', 'title', 'client_id']);
+        $sampleApp = $job->applications->first();
+        $sampleValues = [];
+        if ($sampleApp) {
+            foreach ($examples as $ex) {
+                $key = trim(str_replace(['{{', '}}'], '', $ex['value']));
+                $sampleValues[$key] = self::resolveTableColumnValue($ex['value'], $sampleApp, 1);
+            }
+        }
+
+        return view('jobs.table-customize', compact('job', 'columns', 'examples', 'otherJobs', 'sampleValues'));
+    }
+
+    public function saveTableCustomization(Request $request, JobRequirement $job)
+    {
+        if ($copyJobId = $request->integer('copy_from_job_id')) {
+            $sourceJob = JobRequirement::findOrFail($copyJobId);
+            $copiedCols = $this->getJobTableColumns($sourceJob);
+            $custom = is_array($job->custom_fields_data) ? $job->custom_fields_data : [];
+            $custom['table_columns'] = $copiedCols;
+            $job->update(['custom_fields_data' => $custom]);
+
+            return redirect()->route('jobs.table.customize', $job)
+                ->with('success', "Copied table layout from {$sourceJob->title} ({$sourceJob->job_code}).");
+        }
+
+        $data = $request->validate([
+            'columns' => ['required', 'array', 'min:1'],
+            'columns.*.name' => ['required', 'string', 'max:100'],
+            'columns.*.value' => ['required', 'string', 'max:150'],
+        ]);
+
+        $cleanCols = array_values(array_map(fn ($col) => [
+            'name' => trim($col['name']),
+            'value' => trim($col['value']),
+        ], $data['columns']));
+
+        $custom = is_array($job->custom_fields_data) ? $job->custom_fields_data : [];
+        $custom['table_columns'] = $cleanCols;
+        $job->update(['custom_fields_data' => $custom]);
+
+        AuditService::log('job.table_customized', $job, $job->id, null, ['columns_count' => count($cleanCols)]);
+
+        return redirect()->route('jobs.table', $job)->with('success', 'Custom table columns saved successfully.');
+    }
+
+    public function shareCandidates(Request $request, JobRequirement $job)
+    {
+        $job->load(['client', 'assignments.recruiter', 'interviewRoundDefinitions']);
+        $columns = $this->getJobTableColumns($job);
+        $applications = $this->filteredJobApplications($request, $job);
+        $recruiters = $job->assignments->map->recruiter->filter()->unique('id')->values();
+        $locations = $job->applications()->with('candidate:id,current_location')->get()
+            ->pluck('candidate.current_location')->filter()->unique()->sort()->values();
+
+        $sender = RecruitmentAccess::effectiveUser() ?? Auth::user();
+        $custom = is_array($job->custom_fields_data) ? $job->custom_fields_data : [];
+        $defaultTo = $custom['hr_poc']['email'] ?? $job->client?->primary_hr_email ?? '';
+        $defaultSubject = "Profiles || {$job->title} @ {$job->client?->company_name} || orbitouch outsourcing private limited";
+        $defaultBody = "Dear Sir/Ma'am,\n\nHope you are doing well!\n\nPlease find the profiles below, and help us with the feedback.\n\nWarm Regards,\n{{recruiter_name}}\n{{recruiter_designation}}\n{{recruiter_email}} | {{recruiter_phone}}\nOrbitouch Outsourcing Private Limited";
+
+        return view('jobs.share', compact(
+            'job',
+            'columns',
+            'applications',
+            'recruiters',
+            'locations',
+            'sender',
+            'defaultTo',
+            'defaultSubject',
+            'defaultBody'
+        ));
+    }
+
+    public function sendShareCandidatesEmail(Request $request, JobRequirement $job)
+    {
+        $maxKb = $this->storageService->getMaxFileUploadKb();
+        $data = $request->validate([
+            'application_ids' => ['required', 'array', 'min:1'],
+            'application_ids.*' => ['integer', 'exists:candidate_applications,id'],
+            'from_email' => ['nullable', 'email', 'max:180'],
+            'to_emails' => ['required', 'string', 'max:500'],
+            'cc_emails' => ['nullable', 'string', 'max:500'],
+            'bcc_emails' => ['nullable', 'string', 'max:500'],
+            'subject' => ['required', 'string', 'max:255'],
+            'body' => ['required', 'string', 'max:10000'],
+            'attach_resumes' => ['nullable', 'boolean'],
+            'extra_attachment' => ['nullable', 'file', "max:{$maxKb}"],
+        ], [
+            'application_ids.required' => 'Please select at least one candidate to share with the client.',
+            'to_emails.required' => 'Please enter at least one client recipient email address (To).',
+        ]);
+
+        $parseEmails = fn (?string $raw): array => collect(preg_split('/[\s,;]+/', (string) $raw, -1, PREG_SPLIT_NO_EMPTY))
+            ->filter(fn ($e) => filter_var($e, FILTER_VALIDATE_EMAIL))
+            ->unique()
+            ->values()
+            ->all();
+
+        $toList = $parseEmails($data['to_emails']);
+        if (empty($toList)) {
+            return back()->withInput()->withErrors(['to_emails' => 'Please enter a valid recipient email address in To.']);
+        }
+        $ccList = $parseEmails($data['cc_emails'] ?? '');
+        $bccList = $parseEmails($data['bcc_emails'] ?? '');
+
+        $sender = RecruitmentAccess::effectiveUser() ?? Auth::user();
+        $columns = $this->getJobTableColumns($job);
+        $selectedApps = $job->applications()
+            ->with(['candidate.primaryResume.storageRecord', 'candidate.skills', 'recruiter', 'jobRequirement'])
+            ->whereIn('id', $data['application_ids'])
+            ->get();
+
+        $resolvedBody = str_replace(
+            ['{{recruiter_name}}', '{{recruiter_email}}', '{{recruiter_phone}}', '{{recruiter_designation}}', '{{logo}}'],
+            [$sender->name, $sender->email, $sender->phone ?? '', $sender->designation ?: ($sender->role?->name ?? 'Recruiter'), 'OrbiTouch HR'],
+            $data['body']
+        );
+
+        // Build clean HTML table of selected candidates using job's customized columns
+        $thHtml = implode('', array_map(fn ($c) => '<th style="border:1px solid #cbd5e1;padding:8px 10px;background:#f1f5f9;text-align:left;font-size:12px;">'.e($c['name']).'</th>', $columns));
+        $rowsHtml = '';
+        foreach ($selectedApps as $idx => $app) {
+            $tds = implode('', array_map(fn ($c) => '<td style="border:1px solid #cbd5e1;padding:7px 10px;font-size:12px;">'.e(self::resolveTableColumnValue($c['value'], $app, $idx + 1)).'</td>', $columns));
+            $rowsHtml .= "<tr>{$tds}</tr>";
+        }
+
+        $htmlEmail = '<div style="font-family:Arial,sans-serif;font-size:13px;color:#0f172a;line-height:1.6;">'
+            .'<div>'.nl2br(e($resolvedBody)).'</div>'
+            .'<br><table style="border-collapse:collapse;width:100%;margin-top:12px;"><thead><tr>'.$thHtml.'</tr></thead><tbody>'.$rowsHtml.'</tbody></table>'
+            .'</div>';
+
+        $attachments = [];
+        if ($request->boolean('attach_resumes', true)) {
+            foreach ($selectedApps as $app) {
+                $sr = $app->candidate?->primaryResume?->storageRecord;
+                if ($sr && Storage::disk($sr->disk)->exists($sr->file_path)) {
+                    $attachments[] = [
+                        'data' => Storage::disk($sr->disk)->get($sr->file_path),
+                        'name' => $sr->original_name,
+                        'mime' => $sr->mime_type ?: 'application/octet-stream',
+                    ];
+                }
+            }
+        }
+        if ($request->hasFile('extra_attachment') && $request->file('extra_attachment')->isValid()) {
+            $extra = $request->file('extra_attachment');
+            $attachments[] = [
+                'data' => $extra->get(),
+                'name' => $extra->getClientOriginalName(),
+                'mime' => $extra->getMimeType() ?: 'application/octet-stream',
+            ];
+        }
+
+        $status = 'sent';
+        $errorMsg = null;
+        try {
+            Mail::html($htmlEmail, function ($message) use ($toList, $ccList, $bccList, $data, $sender, $attachments) {
+                $message->to($toList);
+                if (! empty($ccList)) {
+                    $message->cc($ccList);
+                }
+                if (! empty($bccList)) {
+                    $message->bcc($bccList);
+                }
+                $message->subject($data['subject']);
+                $message->replyTo($data['from_email'] ?: $sender->email, $sender->name);
+                foreach ($attachments as $att) {
+                    $message->attachData($att['data'], $att['name'], ['mime' => $att['mime']]);
+                }
+            });
+        } catch (\Throwable $e) {
+            $status = 'failed';
+            $errorMsg = $e->getMessage();
+        }
+
+        EmailLog::create([
+            'recipient_email' => implode(', ', $toList),
+            'recipient_name' => $job->client?->company_name,
+            'subject' => $data['subject'],
+            'body' => $htmlEmail,
+            'status' => $status,
+            'error_message' => $errorMsg,
+            'related_type' => JobRequirement::class,
+            'related_id' => $job->id,
+            'sent_by' => $sender->id,
+            'sent_at' => now(),
+        ]);
+
+        // Record ClientSubmission entries for shared candidates if not already submitted
+        foreach ($selectedApps as $app) {
+            ClientSubmission::firstOrCreate(
+                [
+                    'candidate_application_id' => $app->id,
+                    'job_requirement_id' => $job->id,
+                ],
+                [
+                    'candidate_id' => $app->candidate_id,
+                    'client_id' => $job->client_id,
+                    'recruiter_id' => $sender->id,
+                    'resume_version_id' => $app->candidate?->primaryResume?->id,
+                    'snapshot_candidate_name' => $app->candidate?->full_name ?? 'Candidate',
+                    'screening_summary' => 'Shared via Client Email ('.$data['subject'].')',
+                    'submitted_at' => now(),
+                ]
+            );
+        }
+
+        AuditService::log('job.candidates_shared_with_client', $job, $job->id, null, [
+            'to' => $toList,
+            'candidates_count' => $selectedApps->count(),
+            'attachments_count' => count($attachments),
+            'mail_status' => $status,
+        ]);
+
+        if ($status === 'failed') {
+            return redirect()->route('jobs.share', $job)
+                ->with('success', "Logged share of {$selectedApps->count()} candidate(s) to ".implode(', ', $toList).' (SMTP delivery note: configure Email Configuration in Settings for live SMTP dispatch).');
+        }
+
+        return redirect()->route('jobs.share', $job)
+            ->with('success', "Successfully shared {$selectedApps->count()} candidate(s) with ".implode(', ', $toList).' ('.count($attachments).' attachment(s) included).');
     }
 }

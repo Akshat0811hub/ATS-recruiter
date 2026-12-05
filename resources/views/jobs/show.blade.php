@@ -294,6 +294,12 @@
             <button type="button" @click="showAddDrawer = true" class="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-violet-700">
                 + Candidate
             </button>
+            <a href="{{ route('jobs.table', $job) }}" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-violet-50 hover:text-violet-800" title="Switch to Table View">
+                ▦ Table View
+            </a>
+            <a href="{{ route('jobs.share', $job) }}" class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-600 hover:text-white" title="Share Selected Candidates with Client via Email">
+                ➤ Share with Client
+            </a>
             <button type="button" @click="showJobSpec = !showJobSpec" class="btn-secondary text-xs">
                 <span x-text="showJobSpec ? 'Hide Job Info' : 'Job Info'"></span>
             </button>

@@ -25,7 +25,7 @@
     $maxUploadBytesGlobal = $maxUploadKbGlobal * 1024;
     $maxUploadMbGlobal = round($maxUploadKbGlobal / 1024, 1);
 @endphp
-<body class="bg-[#F4F6FB] font-sans text-slate-800 antialiased selection:bg-violet-100 selection:text-violet-900"
+<body class="overflow-x-hidden bg-[#F4F6FB] font-sans text-slate-800 antialiased selection:bg-violet-100 selection:text-violet-900"
       data-max-upload-bytes="{{ $maxUploadBytesGlobal }}"
       data-max-upload-mb="{{ $maxUploadMbGlobal }}"
       data-allowed-extensions="pdf,doc,docx,rtf,txt,png,jpg,jpeg,csv,xlsx"
@@ -83,15 +83,15 @@
     }
 @endphp
 
-<div class="flex min-h-dvh flex-col">
+<div class="flex min-h-dvh w-full max-w-full flex-col overflow-x-hidden">
     <!-- Classy Royal Gradient Topbar (IntelloHire Muscle-Memory Layout) -->
-    <header class="app-topbar sticky top-0 z-30 flex h-14 items-center justify-between gap-3 bg-gradient-to-r from-[#4C1D95] via-[#5B21B6] to-[#4F46E5] px-4 text-white shadow-md sm:px-6">
-        <div class="flex min-w-0 items-center gap-3">
-            <a href="{{ route($homeRoute) }}" class="topbar-icon-btn bg-white/10" title="Home Dashboard" aria-label="Home Dashboard">
+    <header class="app-topbar sticky top-0 z-30 flex h-14 w-full items-center justify-between gap-2 bg-gradient-to-r from-[#4C1D95] via-[#5B21B6] to-[#4F46E5] px-3 text-white shadow-md sm:gap-3 sm:px-6">
+        <div class="flex min-w-0 items-center gap-2 sm:gap-3">
+            <a href="{{ route($homeRoute) }}" class="topbar-icon-btn shrink-0 bg-white/10" title="Home Dashboard" aria-label="Home Dashboard">
                 <x-icon name="home" class="size-5" />
             </a>
-            <span class="h-5 w-px bg-white/25" aria-hidden="true"></span>
-            <div class="flex min-w-0 items-center gap-2 text-sm">
+            <span class="hidden h-5 w-px bg-white/25 sm:inline-block" aria-hidden="true"></span>
+            <div class="hidden min-w-0 items-center gap-2 text-sm sm:flex">
                 <a href="{{ route($homeRoute) }}" class="truncate font-semibold tracking-tight text-white hover:text-violet-100">
                     Welcome {{ strtolower($currentUser?->name ?? 'user') }} <span class="mx-1 text-white/50">|</span> <span class="font-medium text-violet-100">{{ $orgLabel }}</span>
                 </a>
@@ -144,7 +144,7 @@
                         </span>
                     </button>
 
-                    <div x-show="onlineOpen" x-cloak class="absolute right-0 z-50 mt-2 w-64 overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-2xl">
+                    <div x-show="onlineOpen" x-cloak class="fixed inset-x-3 top-16 z-50 overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-2xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-64">
                         <div class="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs">
                             <span class="font-bold text-slate-800">{{ $currentUser->isSuperAdmin() ? 'Online Now' : 'My Team Online' }} ({{ $onlineUsersCount ?? 1 }})</span>
                             @if($currentUser->isSuperAdmin())
