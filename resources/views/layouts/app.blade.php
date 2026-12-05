@@ -104,6 +104,26 @@
         </div>
 
         <div class="flex items-center gap-1.5 sm:gap-2">
+            <!-- Official Google-Signed WebAPK Install Button (Zero Play Protect Warning; auto-hides once installed) -->
+            <div x-data="{
+                    deferredPrompt: null,
+                    init() {
+                        window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); this.deferredPrompt = e; });
+                        window.addEventListener('appinstalled', () => { this.deferredPrompt = null; });
+                    },
+                    async triggerInstall() {
+                        if (!this.deferredPrompt) return;
+                        this.deferredPrompt.prompt();
+                        await this.deferredPrompt.userChoice;
+                        this.deferredPrompt = null;
+                    }
+                 }" x-show="deferredPrompt !== null" x-cloak>
+                <button type="button" @click="triggerInstall()" class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-400 px-2.5 py-1.5 text-xs font-bold text-slate-950 shadow-xs transition hover:bg-emerald-300" title="Install OrbiTouch ATS App (Safe, No Play Protect Warning)">
+                    <span>📲</span>
+                    <span class="hidden sm:inline">Install App</span>
+                </button>
+            </div>
+
             <!-- Quick Search (Ctrl+K) -->
             <button type="button" @click="openSearch()" class="hidden items-center gap-2 rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs text-white/90 transition hover:bg-white/20 md:inline-flex" aria-label="Search workspace">
                 <x-icon name="search" class="size-3.5" />

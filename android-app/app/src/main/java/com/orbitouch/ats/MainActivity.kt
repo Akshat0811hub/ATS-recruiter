@@ -80,7 +80,7 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            allowFileAccess = true
+            allowFileAccess = false
             allowContentAccess = true
             loadsImagesAutomatically = true
             // Always load fresh live updates from server so NO APK re-install is ever needed!

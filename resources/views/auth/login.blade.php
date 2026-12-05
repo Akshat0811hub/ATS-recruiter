@@ -29,11 +29,44 @@
                     @endforeach
                 </div>
             </div>
-            <div class="mt-10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <div class="mt-10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500"
+                 x-data="{
+                    deferredPrompt: null,
+                    installed: window.matchMedia('(display-mode: standalone)').matches,
+                    showHint: false,
+                    init() {
+                        window.addEventListener('beforeinstallprompt', (e) => {
+                            e.preventDefault();
+                            this.deferredPrompt = e;
+                        });
+                        window.addEventListener('appinstalled', () => {
+                            this.installed = true;
+                            this.deferredPrompt = null;
+                        });
+                    },
+                    async installApp() {
+                        if (this.deferredPrompt) {
+                            this.deferredPrompt.prompt();
+                            const choice = await this.deferredPrompt.userChoice;
+                            if (choice.outcome === 'accepted') this.installed = true;
+                            this.deferredPrompt = null;
+                        } else {
+                            this.showHint = !this.showHint;
+                        }
+                    }
+                 }">
                 <span>OrbiTouch HR & Recruitment Consultants</span>
-                <a href="https://github.com/Akshat0811hub/ATS-recruiter/releases/latest" target="_blank" class="inline-flex items-center gap-1 rounded-full bg-white px-3 py-1 font-semibold text-violet-700 shadow-2xs ring-1 ring-violet-200 hover:bg-violet-50">
-                    📱 Download Android APK
-                </a>
+                <div class="flex flex-col items-end gap-1">
+                    <button type="button"
+                            x-show="!installed"
+                            @click="installApp()"
+                            class="inline-flex items-center gap-1.5 rounded-full bg-violet-600 px-3.5 py-1.5 font-semibold text-white shadow-xs transition hover:bg-violet-700">
+                        📲 Install Mobile App (Safe · No Warning)
+                    </button>
+                    <p x-show="showHint" x-cloak class="max-w-xs text-right text-[11px] text-slate-600">
+                        In Chrome tap <strong>⋮ Menu → Install app / Add to Home screen</strong> (or on iPhone Safari tap <strong>Share → Add to Home Screen</strong>).
+                    </p>
+                </div>
             </div>
         </section>
         <section class="p-8 lg:p-12">
