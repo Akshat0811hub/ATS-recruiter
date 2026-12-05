@@ -1345,41 +1345,48 @@ class JobRequirementController extends Controller
         $fixedFromEmail = 'neetu@orbitouch-hr.com';
         $fromName = (string) (SystemSetting::getValue('smtp_from_name', 'OrbiTouch HR') ?: 'OrbiTouch HR');
 
-        // Priority 1: Use verified server/Vercel environment SMTP credentials when configured
-        $envSmtpReady = config('mail.default') === 'smtp'
-            && ! empty(config('mail.mailers.smtp.host'))
-            && ! empty(config('mail.mailers.smtp.username'))
-            && ! empty(config('mail.mailers.smtp.password'));
+        // Resolve SMTP credentials (prefer encrypted UI Settings if saved, else server .env)
+        $smtpHost = trim((string) (SystemSetting::getValue('smtp_host') ?: config('mail.mailers.smtp.host') ?: 'smtp.gmail.com'));
+        $smtpPort = (int) (SystemSetting::getValue('smtp_port') ?: config('mail.mailers.smtp.port') ?: 465);
+        $smtpScheme = trim((string) (SystemSetting::getValue('smtp_scheme') ?: config('mail.mailers.smtp.scheme') ?: 'smtps'));
+        $smtpUser = trim((string) (SystemSetting::getValue('smtp_username') ?: config('mail.mailers.smtp.username') ?: $fixedFromEmail));
+        $smtpPass = '';
 
-        $useLiveSmtp = $envSmtpReady;
-
-        // Priority 2: Fall back to AES-256 encrypted SMTP settings saved in Settings -> Email Configuration
-        if (! $envSmtpReady) {
-            $smtpEnc = SystemSetting::getValue('smtp_password_enc');
-            if (! empty($smtpEnc)) {
-                try {
-                    $smtpPass = preg_replace('/\s+/', '', Crypt::decryptString((string) $smtpEnc));
-                    $smtpHost = (string) SystemSetting::getValue('smtp_host', 'smtp.gmail.com');
-                    $smtpPort = (int) SystemSetting::getValue('smtp_port', '465');
-                    $smtpScheme = (string) SystemSetting::getValue('smtp_scheme', 'smtps');
-                    $smtpUser = (string) SystemSetting::getValue('smtp_username', $fixedFromEmail);
-
-                    config([
-                        'mail.default' => 'smtp',
-                        'mail.mailers.smtp.host' => $smtpHost,
-                        'mail.mailers.smtp.port' => $smtpPort,
-                        'mail.mailers.smtp.scheme' => $smtpScheme,
-                        'mail.mailers.smtp.username' => $smtpUser,
-                        'mail.mailers.smtp.password' => $smtpPass,
-                        'mail.from.address' => $fixedFromEmail,
-                        'mail.from.name' => $fromName,
-                    ]);
-                    Mail::purge('smtp');
-                    $useLiveSmtp = true;
-                } catch (\Throwable) {
-                    // Fall back cleanly if encrypted key cannot be decrypted
-                }
+        $smtpEnc = SystemSetting::getValue('smtp_password_enc');
+        if (! empty($smtpEnc)) {
+            try {
+                $smtpPass = (string) preg_replace('/\s+/', '', Crypt::decryptString((string) $smtpEnc));
+            } catch (\Throwable) {
+                $smtpPass = '';
             }
+        }
+        if ($smtpPass === '') {
+            $smtpPass = (string) preg_replace('/\s+/', '', (string) (config('mail.mailers.smtp.password') ?? ''));
+        }
+
+        // orbitouch-hr.com & gmail.com are hosted on Google Workspace -> never dial smtp.hostinger.com
+        if (
+            (str_ends_with(strtolower($smtpUser), '@orbitouch-hr.com') || str_ends_with(strtolower($smtpUser), '@gmail.com'))
+            && in_array(strtolower($smtpHost), ['', '127.0.0.1', 'localhost', 'smtp.hostinger.com'], true)
+        ) {
+            $smtpHost = 'smtp.gmail.com';
+            $smtpPort = 465;
+            $smtpScheme = 'smtps';
+        }
+
+        $useLiveSmtp = $smtpPass !== '' && $smtpHost !== '' && $smtpUser !== '';
+        if ($useLiveSmtp) {
+            config([
+                'mail.default' => 'smtp',
+                'mail.mailers.smtp.host' => $smtpHost,
+                'mail.mailers.smtp.port' => $smtpPort,
+                'mail.mailers.smtp.scheme' => $smtpScheme,
+                'mail.mailers.smtp.username' => $smtpUser,
+                'mail.mailers.smtp.password' => $smtpPass,
+                'mail.from.address' => $fixedFromEmail,
+                'mail.from.name' => $fromName,
+            ]);
+            Mail::purge('smtp');
         }
 
         $status = 'sent';

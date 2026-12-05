@@ -619,7 +619,7 @@ class AdministrationController extends Controller
             'publish_default_status' => SystemSetting::getValue('publish_default_status', 'approved'),
             'publish_notify_recruiters' => SystemSetting::getValue('publish_notify_recruiters', '1'),
             'resume_auto_parse_enabled' => SystemSetting::getValue('resume_auto_parse_enabled', '1'),
-            'smtp_host' => SystemSetting::getValue('smtp_host', config('mail.mailers.smtp.host') ?: 'smtp.gmail.com'),
+            'smtp_host' => ($h = SystemSetting::getValue('smtp_host', config('mail.mailers.smtp.host') ?: 'smtp.gmail.com')) === 'smtp.hostinger.com' ? 'smtp.gmail.com' : $h,
             'smtp_port' => SystemSetting::getValue('smtp_port', (string) (config('mail.mailers.smtp.port') ?: '465')),
             'smtp_scheme' => SystemSetting::getValue('smtp_scheme', config('mail.mailers.smtp.scheme') ?: 'smtps'),
             'smtp_username' => SystemSetting::getValue('smtp_username', config('mail.mailers.smtp.username') ?: 'neetu@orbitouch-hr.com'),
