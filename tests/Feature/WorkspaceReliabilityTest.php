@@ -1407,4 +1407,83 @@ class WorkspaceReliabilityTest extends TestCase
             'job_requirement_id' => $job->id,
         ]);
     }
+
+    public function test_shared_job_strictly_isolates_recruiter_a_and_recruiter_b_candidates(): void
+    {
+        // Admin creates 1 job and assigns BOTH recruiter1 (A) and recruiter2 (B)
+        $sharedJob = JobRequirement::create([
+            'client_id' => $this->clientA->id,
+            'title' => 'Shared Sales Role',
+            'openings_count' => 5,
+            'remaining_count' => 5,
+            'min_experience' => 1,
+            'location' => 'Delhi',
+            'status' => 'assigned',
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        JobAssignment::create([
+            'job_requirement_id' => $sharedJob->id,
+            'recruiter_id' => $this->recruiter1->id,
+            'assigned_by' => $this->superAdmin->id,
+            'status' => 'active',
+        ]);
+        JobAssignment::create([
+            'job_requirement_id' => $sharedJob->id,
+            'recruiter_id' => $this->recruiter2->id,
+            'assigned_by' => $this->superAdmin->id,
+            'status' => 'active',
+        ]);
+
+        // Employee A adds candidate Alpha; Employee B adds candidate Beta on the SAME job
+        $candA = Candidate::create([
+            'full_name' => 'Alpha Candidate A',
+            'mobile_number' => '9811100001',
+            'assigned_recruiter_id' => $this->recruiter1->id,
+            'created_by' => $this->recruiter1->id,
+        ]);
+        CandidateApplication::create([
+            'candidate_id' => $candA->id,
+            'job_requirement_id' => $sharedJob->id,
+            'client_id' => $this->clientA->id,
+            'recruiter_id' => $this->recruiter1->id,
+            'pipeline_stage' => 'sourced',
+        ]);
+
+        $candB = Candidate::create([
+            'full_name' => 'Beta Candidate B',
+            'mobile_number' => '9811100002',
+            'assigned_recruiter_id' => $this->recruiter2->id,
+            'created_by' => $this->recruiter2->id,
+        ]);
+        CandidateApplication::create([
+            'candidate_id' => $candB->id,
+            'job_requirement_id' => $sharedJob->id,
+            'client_id' => $this->clientA->id,
+            'recruiter_id' => $this->recruiter2->id,
+            'pipeline_stage' => 'sourced',
+        ]);
+
+        // Employee A sees ONLY Alpha on Job Tracker, Table View, Share View & Talent Pool — NEVER Beta
+        foreach (["/jobs/{$sharedJob->id}", "/jobs/{$sharedJob->id}/table", "/jobs/{$sharedJob->id}/share", '/candidates'] as $url) {
+            $resA = $this->actingAs($this->recruiter1)->get($url);
+            $resA->assertOk();
+            $resA->assertSee('Alpha Candidate A');
+            $resA->assertDontSee('Beta Candidate B');
+        }
+
+        // Employee B sees ONLY Beta — NEVER Alpha
+        foreach (["/jobs/{$sharedJob->id}", "/jobs/{$sharedJob->id}/table", "/jobs/{$sharedJob->id}/share", '/candidates'] as $url) {
+            $resB = $this->actingAs($this->recruiter2)->get($url);
+            $resB->assertOk();
+            $resB->assertSee('Beta Candidate B');
+            $resB->assertDontSee('Alpha Candidate A');
+        }
+
+        // Super Admin sees BOTH Alpha & Beta
+        $resAdmin = $this->actingAs($this->superAdmin)->get("/jobs/{$sharedJob->id}");
+        $resAdmin->assertOk();
+        $resAdmin->assertSee('Alpha Candidate A');
+        $resAdmin->assertSee('Beta Candidate B');
+    }
 }

@@ -116,8 +116,16 @@ class RecruitmentAccess
             return $query;
         }
         if ($model instanceof Candidate) {
-            // Respect Settings -> Access Control -> "Restrict Talent Pool":
-            // When unrestricted (open_talent_pool granted), internal staff can browse the full Talent Pool.
+            // Strictly isolate Recruiters to their own candidates (Employee A never sees Employee B's candidates)
+            if ($user->isRecruiter()) {
+                $builder->where(function (Builder $candidates) use ($staffIds): void {
+                    $candidates->whereIn('assigned_recruiter_id', $staffIds)
+                        ->orWhereIn('created_by', $staffIds)
+                        ->orWhereHas('applications', fn (Builder $applications) => $applications->whereIn('recruiter_id', $staffIds));
+                });
+
+                return $query;
+            }
             if ($user->hasPermission('candidates.open_talent_pool')) {
                 return $query;
             }
@@ -130,10 +138,8 @@ class RecruitmentAccess
             return $query;
         }
         if ($model instanceof CandidateApplication) {
-            $builder->where(function (Builder $applications) use ($staffIds): void {
-                $applications->whereIn('recruiter_id', $staffIds)
-                    ->orWhereHas('jobRequirement', fn (Builder $jobs) => self::scope($jobs));
-            });
+            // Each employee only sees applications they own (Recruiter = self; TL/Manager = self + assigned team; Admin = all)
+            $builder->whereIn($table.'.recruiter_id', $staffIds);
 
             return $query;
         }

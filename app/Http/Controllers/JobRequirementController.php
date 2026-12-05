@@ -57,17 +57,17 @@ class JobRequirementController extends Controller
                 'assignments' => fn ($q) => $q->where('status', 'active')->with('recruiter'),
             ])
             ->withCount([
-                'applications',
-                'submissions',
-                'interviews',
-                'offers',
-                'joinings',
+                'applications' => fn ($q) => RecruitmentAccess::scope($q),
+                'submissions' => fn ($q) => RecruitmentAccess::scope($q),
+                'interviews' => fn ($q) => RecruitmentAccess::scope($q),
+                'offers' => fn ($q) => RecruitmentAccess::scope($q),
+                'joinings' => fn ($q) => RecruitmentAccess::scope($q),
                 'assignments as active_assignments_count' => fn ($q) => $q->where('status', 'active'),
-                'applications as leads_count' => fn ($q) => $q->whereIn('pipeline_stage', ['sourced', 'called']),
-                'applications as inprocess_count' => fn ($q) => $q->whereIn('pipeline_stage', [
+                'applications as leads_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['sourced', 'called']),
+                'applications as inprocess_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', [
                     'screened', 'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress', 'selected',
                 ]),
-                'applications as offered_count' => fn ($q) => $q->whereIn('pipeline_stage', ['offer_released', 'offer_accepted']),
+                'applications as offered_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['offer_released', 'offer_accepted']),
             ]);
 
         if ($status = $request->query('status')) {
@@ -463,14 +463,16 @@ class JobRequirementController extends Controller
             'assignments.recruiter',
             'screeningQuestions',
             'interviewRoundDefinitions',
-            'applications.candidate.primaryResume',
-            'applications.candidate.skills',
-            'applications.candidate.assignedRecruiter',
-            'applications.recruiter',
-            'submissions',
-            'interviews',
-            'offers',
-            'joinings',
+            'applications' => fn ($q) => RecruitmentAccess::scope($q)->with([
+                'candidate.primaryResume',
+                'candidate.skills',
+                'candidate.assignedRecruiter',
+                'recruiter',
+            ]),
+            'submissions' => fn ($q) => RecruitmentAccess::scope($q),
+            'interviews' => fn ($q) => RecruitmentAccess::scope($q),
+            'offers' => fn ($q) => RecruitmentAccess::scope($q),
+            'joinings' => fn ($q) => RecruitmentAccess::scope($q),
         ]);
 
         $recruiters = RecruitmentAccess::query(User::class)->whereHas('role', fn ($q) => $q->whereIn('slug', ['recruiter', 'team_leader']))
@@ -1108,7 +1110,7 @@ class JobRequirementController extends Controller
 
     private function filteredJobApplications(Request $request, JobRequirement $job)
     {
-        $query = $job->applications()
+        $query = RecruitmentAccess::scope($job->applications())
             ->with(['candidate.primaryResume', 'candidate.skills', 'candidate.assignedRecruiter', 'recruiter', 'jobRequirement'])
             ->orderByDesc('id');
 
@@ -1295,7 +1297,7 @@ class JobRequirementController extends Controller
 
         $sender = RecruitmentAccess::effectiveUser() ?? Auth::user();
         $columns = $this->getJobTableColumns($job);
-        $selectedApps = $job->applications()
+        $selectedApps = RecruitmentAccess::scope($job->applications())
             ->with(['candidate.primaryResume.storageRecord', 'candidate.skills', 'recruiter', 'jobRequirement'])
             ->whereIn('id', $data['application_ids'])
             ->get();

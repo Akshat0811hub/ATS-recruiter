@@ -161,11 +161,11 @@ class DashboardController extends Controller
             ->when($scopedRecruiterId, fn ($q) => $q->whereHas('assignments', fn ($aq) => $aq->where('recruiter_id', $scopedRecruiterId)->where('status', 'active')))
             ->withCount([
                 'assignments as active_assignments_count' => fn ($q) => $q->where('status', 'active'),
-                'applications as leads_count' => fn ($q) => $q->whereIn('pipeline_stage', ['sourced', 'called']),
-                'applications as inprocess_count' => fn ($q) => $q->whereIn('pipeline_stage', [
+                'applications as leads_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['sourced', 'called']),
+                'applications as inprocess_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', [
                     'screened', 'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress', 'selected',
                 ]),
-                'applications as offered_count' => fn ($q) => $q->whereIn('pipeline_stage', ['offer_released', 'offer_accepted']),
+                'applications as offered_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['offer_released', 'offer_accepted']),
             ])
             ->withSum(['assignments as target_submissions_sum' => fn ($q) => $q->where('status', 'active')], 'submission_target');
 

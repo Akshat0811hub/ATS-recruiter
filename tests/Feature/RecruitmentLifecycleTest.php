@@ -191,9 +191,10 @@ class RecruitmentLifecycleTest extends TestCase
 
         $this->assertEquals(1, $cand1->callLogs()->count());
 
-        // 7. Three profiles are submitted to the client
-        foreach (CandidateApplication::where('job_requirement_id', $job1->id)->get() as $application) {
-            $this->actingAs($this->recruiter1)->post("/applications/{$application->id}/submit", [
+        // 7. Three profiles are submitted to the client (each recruiter submits their own sourced candidate)
+        foreach (CandidateApplication::with('recruiter')->where('job_requirement_id', $job1->id)->get() as $application) {
+            $owner = $application->recruiter ?? $this->recruiter1;
+            $this->actingAs($owner)->post("/applications/{$application->id}/submit", [
                 'screening_summary' => "Screened {$application->candidate->full_name} for {$job1->title}",
                 'recruiter_recommendation' => 'Recommended',
             ])->assertSessionHasNoErrors();
@@ -269,7 +270,8 @@ class RecruitmentLifecycleTest extends TestCase
         $this->assertEquals(1, $job1->remaining_count);
         $this->assertEquals('partially_filled', $job1->status);
 
-        // 14. The dashboard reflects accurate results
+        // 14. The dashboard reflects accurate results for Executive / Super Admin
+        $this->actingAs($this->superAdmin);
         $analytics = app(DashboardAnalyticsService::class)->getExecutiveAnalytics();
         $this->assertEquals(3, $analytics['overview']['total_candidates']);
         $this->assertEquals(3, $analytics['overview']['total_submissions']);
@@ -401,8 +403,8 @@ class RecruitmentLifecycleTest extends TestCase
             'lock_version' => $staleLockVersion,
         ])->assertStatus(200);
 
-        // Second user sends the old stale lock_version
-        $this->actingAs($this->recruiter2)->postJson("/applications/{$appB->id}/transition", [
+        // Second authorised user (Super Admin) sends the old stale lock_version
+        $this->actingAs($this->superAdmin)->postJson("/applications/{$appB->id}/transition", [
             'target_stage' => 'selected',
             'lock_version' => $staleLockVersion,
         ])->assertStatus(409);
