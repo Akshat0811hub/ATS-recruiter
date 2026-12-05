@@ -194,14 +194,64 @@
             </div>
 
         @elseif($activeTab === 'email')
-            <div class="panel p-6 text-xs space-y-4">
-                <div class="flex items-center justify-between">
+            <div class="panel p-6 text-xs space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3">
                     <div>
                         <h1 class="text-xl font-bold text-slate-900">Email Configuration & Templates</h1>
-                        <p class="mt-0.5 text-slate-500">Active Mailer: <strong>{{ config('mail.default') }}</strong> · From: <strong>{{ config('mail.from.address') }}</strong></p>
+                        <p class="mt-0.5 text-slate-500">
+                            Fixed Sender: <strong class="text-violet-700">admin@orbitouch-hr.com</strong> ·
+                            SMTP Status:
+                            @if($moduleSettings['smtp_password_set'])
+                                <span class="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">Configured (Live SMTP Ready)</span>
+                            @else
+                                <span class="rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-800">Not Configured — Enter SMTP Password Below</span>
+                            @endif
+                        </p>
                     </div>
                     <a href="{{ route('admin.email-templates') }}" class="btn-primary text-xs">Edit All {{ $emailTemplates->count() }} Email Templates →</a>
                 </div>
+
+                <form method="POST" action="{{ route('admin.settings.module') }}" class="rounded-xl border border-violet-200 bg-violet-50/40 p-4 space-y-4">
+                    @csrf @method('PUT')
+                    <input type="hidden" name="tab" value="email">
+                    <div>
+                        <h2 class="text-sm font-bold text-slate-900">Outgoing SMTP Server (AES-256 Encrypted)</h2>
+                        <p class="text-[11px] text-slate-500">Enter your <code>admin@orbitouch-hr.com</code> mailbox SMTP details once (Hostinger: <code>smtp.hostinger.com</code>, Port <code>465</code>, SSL/TLS). All client emails will deliver directly to recipient inboxes.</p>
+                    </div>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">SMTP Host *</label>
+                            <input type="text" name="smtp_host" value="{{ $moduleSettings['smtp_host'] }}" placeholder="smtp.hostinger.com" required class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">SMTP Port *</label>
+                            <input type="number" name="smtp_port" value="{{ $moduleSettings['smtp_port'] }}" placeholder="465" required class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">Encryption</label>
+                            <select name="smtp_scheme" class="field text-xs">
+                                <option value="smtps" @selected($moduleSettings['smtp_scheme'] === 'smtps')>SSL / TLS (Port 465)</option>
+                                <option value="smtp" @selected($moduleSettings['smtp_scheme'] === 'smtp')>STARTTLS (Port 587)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">SMTP Username (Fixed From) *</label>
+                            <input type="email" name="smtp_username" value="{{ $moduleSettings['smtp_username'] }}" required class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">SMTP Password {{ $moduleSettings['smtp_password_set'] ? '(Leave blank to keep saved)' : '*' }}</label>
+                            <input type="password" name="smtp_password" autocomplete="new-password" placeholder="{{ $moduleSettings['smtp_password_set'] ? '•••••••• (Saved Encrypted)' : 'Enter email password / app password' }}" class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">Sender Display Name</label>
+                            <input type="text" name="smtp_from_name" value="{{ $moduleSettings['smtp_from_name'] }}" class="field text-xs">
+                        </div>
+                    </div>
+                    <div class="flex justify-end">
+                        <button type="submit" class="btn-emerald text-xs">Save SMTP Configuration</button>
+                    </div>
+                </form>
+
                 <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     @foreach($emailTemplates->take(6) as $tpl)
                         <div class="rounded-xl border border-slate-200 p-3.5">

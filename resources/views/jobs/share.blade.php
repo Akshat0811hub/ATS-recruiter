@@ -151,13 +151,16 @@
 
                 <div class="space-y-3">
                     <div>
-                        <label class="mb-1 block font-semibold text-slate-600">From</label>
-                        <input type="email" name="from_email" value="{{ old('from_email', $sender->email) }}" placeholder="From email" class="field text-xs">
+                        <div class="mb-1 flex items-center justify-between">
+                            <label class="font-semibold text-slate-600">From (Fixed Official Sender)</label>
+                            <span class="rounded bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-700">Locked: admin@orbitouch-hr.com</span>
+                        </div>
+                        <input type="email" name="from_email" value="admin@orbitouch-hr.com" readonly class="field cursor-not-allowed bg-slate-100 font-semibold text-slate-700 text-xs">
                     </div>
 
                     <div>
-                        <label class="mb-1 block font-semibold text-slate-600">To <span class="text-rose-600">*</span></label>
-                        <input type="text" name="to_emails" value="{{ old('to_emails', $defaultTo) }}" required placeholder="Client HR email(s), separated by comma" class="field text-xs">
+                        <label class="mb-1 block font-semibold text-slate-600">To <span class="text-rose-600">*</span> <span class="font-normal text-slate-400">(Enter any client email or multiple emails separated by comma)</span></label>
+                        <input type="text" name="to_emails" value="{{ old('to_emails', $defaultTo) }}" required placeholder="e.g. client.hr@company.com, manager@company.com" class="field text-xs">
                     </div>
 
                     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">

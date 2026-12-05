@@ -12,6 +12,7 @@ use App\Models\InterviewRoundDefinition;
 use App\Models\JobAssignment;
 use App\Models\JobRequirement;
 use App\Models\JobScreeningQuestion;
+use App\Models\SystemSetting;
 use App\Models\Team;
 use App\Models\User;
 use App\Services\AuditService;
@@ -21,6 +22,7 @@ use App\Services\StorageManagementService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
@@ -1340,10 +1342,44 @@ class JobRequirementController extends Controller
             ];
         }
 
+        // Always send from fixed official address admin@orbitouch-hr.com
+        $fixedFromEmail = 'admin@orbitouch-hr.com';
+        $fromName = (string) (SystemSetting::getValue('smtp_from_name', 'OrbiTouch HR') ?: 'OrbiTouch HR');
+
+        // Dynamically apply encrypted UI SMTP settings if configured in Settings -> Email Configuration
+        $useLiveSmtp = config('mail.default') === 'smtp' && ! empty(config('mail.mailers.smtp.password'));
+        $smtpEnc = SystemSetting::getValue('smtp_password_enc');
+        if (! empty($smtpEnc)) {
+            try {
+                $smtpPass = Crypt::decryptString((string) $smtpEnc);
+                $smtpHost = (string) SystemSetting::getValue('smtp_host', 'smtp.hostinger.com');
+                $smtpPort = (int) SystemSetting::getValue('smtp_port', '465');
+                $smtpScheme = (string) SystemSetting::getValue('smtp_scheme', 'smtps');
+                $smtpUser = (string) SystemSetting::getValue('smtp_username', $fixedFromEmail);
+
+                config([
+                    'mail.default' => 'smtp',
+                    'mail.mailers.smtp.host' => $smtpHost,
+                    'mail.mailers.smtp.port' => $smtpPort,
+                    'mail.mailers.smtp.scheme' => $smtpScheme,
+                    'mail.mailers.smtp.username' => $smtpUser,
+                    'mail.mailers.smtp.password' => $smtpPass,
+                    'mail.from.address' => $fixedFromEmail,
+                    'mail.from.name' => $fromName,
+                ]);
+                Mail::purge('smtp');
+                $useLiveSmtp = true;
+            } catch (\Throwable) {
+                // Fall back cleanly if encrypted key cannot be decrypted
+            }
+        }
+
         $status = 'sent';
         $errorMsg = null;
         try {
-            Mail::html($htmlEmail, function ($message) use ($toList, $ccList, $bccList, $data, $sender, $attachments) {
+            $mailer = $useLiveSmtp ? Mail::mailer('smtp') : Mail::mailer();
+            $mailer->html($htmlEmail, function ($message) use ($toList, $ccList, $bccList, $data, $sender, $attachments, $fixedFromEmail, $fromName) {
+                $message->from($fixedFromEmail, $fromName);
                 $message->to($toList);
                 if (! empty($ccList)) {
                     $message->cc($ccList);
@@ -1352,7 +1388,7 @@ class JobRequirementController extends Controller
                     $message->bcc($bccList);
                 }
                 $message->subject($data['subject']);
-                $message->replyTo($data['from_email'] ?: $sender->email, $sender->name);
+                $message->replyTo($sender->email ?: $fixedFromEmail, $sender->name);
                 foreach ($attachments as $att) {
                     $message->attachData($att['data'], $att['name'], ['mime' => $att['mime']]);
                 }
@@ -1395,18 +1431,25 @@ class JobRequirementController extends Controller
         }
 
         AuditService::log('job.candidates_shared_with_client', $job, $job->id, null, [
+            'from' => $fixedFromEmail,
             'to' => $toList,
             'candidates_count' => $selectedApps->count(),
             'attachments_count' => count($attachments),
             'mail_status' => $status,
+            'smtp_live' => $useLiveSmtp,
         ]);
 
         if ($status === 'failed') {
             return redirect()->route('jobs.share', $job)
-                ->with('success', "Logged share of {$selectedApps->count()} candidate(s) to ".implode(', ', $toList).' (SMTP delivery note: configure Email Configuration in Settings for live SMTP dispatch).');
+                ->withErrors(['mail' => 'SMTP delivery failed: '.$errorMsg.' — Please check SMTP Host, Port & Password in Settings → Email Configuration.']);
+        }
+
+        if (! $useLiveSmtp) {
+            return redirect()->route('jobs.share', $job)
+                ->with('success', "Recorded share of {$selectedApps->count()} candidate(s) to ".implode(', ', $toList).' — Note: Enter your admin@orbitouch-hr.com SMTP password once in Settings → Email Configuration to deliver live emails to client inboxes.');
         }
 
         return redirect()->route('jobs.share', $job)
-            ->with('success', "Successfully shared {$selectedApps->count()} candidate(s) with ".implode(', ', $toList).' ('.count($attachments).' attachment(s) included).');
+            ->with('success', "Email delivered from {$fixedFromEmail} to ".implode(', ', $toList)." with {$selectedApps->count()} candidate(s) and ".count($attachments).' attachment(s).');
     }
 }
