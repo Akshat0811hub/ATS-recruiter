@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="orbit_purple_dark">#4C1D95</color>
+    <color name="orbit_purple">#5B21B6</color>
+    <color name="orbit_emerald">#10B981</color>
+    <color name="orbit_bg">#F4F6FB</color>
+</resources>

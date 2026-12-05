@@ -4,8 +4,17 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#4C1D95">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="icon" type="image/png" href="/icons/icon-192.png">
+    <link rel="apple-touch-icon" href="/icons/icon-192.png">
     <title>Sign in — OrbiTouch ATS</title>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+        }
+    </script>
 </head>
 <body class="flex min-h-dvh items-center justify-center bg-[#f6f8fc] p-5 font-sans text-slate-800">
     <main class="w-full max-w-[1000px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm lg:grid lg:grid-cols-2">
@@ -20,7 +29,12 @@
                     @endforeach
                 </div>
             </div>
-            <p class="mt-10 text-xs text-slate-500">OrbiTouch HR & Recruitment Consultants</p>
+            <div class="mt-10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                <span>OrbiTouch HR & Recruitment Consultants</span>
+                <a href="https://github.com/Akshat0811hub/ATS-recruiter/releases/latest" target="_blank" class="inline-flex items-center gap-1 rounded-full bg-white px-3 py-1 font-semibold text-violet-700 shadow-2xs ring-1 ring-violet-200 hover:bg-violet-50">
+                    📱 Download Android APK
+                </a>
+            </div>
         </section>
         <section class="p-8 lg:p-12">
             <div class="mb-8"><h2 class="text-2xl font-semibold tracking-tight text-slate-950">Welcome back</h2><p class="mt-2 text-sm text-slate-500">Sign in to your recruitment workspace.</p></div>

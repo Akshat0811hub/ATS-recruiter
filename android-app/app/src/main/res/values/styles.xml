@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OrbiTouchATS" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">@color/orbit_purple</item>
+        <item name="colorPrimaryDark">@color/orbit_purple_dark</item>
+        <item name="colorAccent">@color/orbit_emerald</item>
+        <item name="android:statusBarColor">@color/orbit_purple_dark</item>
+        <item name="android:windowBackground">@color/orbit_bg</item>
+    </style>
+</resources>

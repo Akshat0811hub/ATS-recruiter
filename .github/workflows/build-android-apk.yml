@@ -1,0 +1,91 @@
+name: Build OrbiTouch ATS Android APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'android-app/**'
+      - '.github/workflows/build-android-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Compile & Sign Live-Connected Android APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate release signing keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore "${{ runner.temp }}/orbitouch-release.jks" \
+            -alias orbitouch \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "OrbiTouchApk2026" \
+            -keypass "OrbiTouchApk2026" \
+            -dname "CN=OrbiTouch ATS, OU=HR Tech, O=Orbitouch Outsourcing Private Limited, L=Delhi, ST=Delhi, C=IN"
+
+      - name: Build Signed APKs (Vercel & Hostinger live-connected)
+        working-directory: android-app
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/orbitouch-release.jks
+          ANDROID_KEYSTORE_PASS: OrbiTouchApk2026
+          ANDROID_KEY_ALIAS: orbitouch
+          ANDROID_KEY_PASS: OrbiTouchApk2026
+        run: |
+          gradle assembleVercelRelease assembleHostingerRelease --no-daemon --stacktrace
+
+      - name: Prepare renamed APK deliverables
+        run: |
+          mkdir -p dist-apk
+          cp android-app/app/build/outputs/apk/vercel/release/app-vercel-release.apk dist-apk/OrbiTouch-ATS-Vercel.apk
+          cp android-app/app/build/outputs/apk/hostinger/release/app-hostinger-release.apk dist-apk/OrbiTouch-ATS-Hostinger.apk
+          ls -lh dist-apk/
+
+      - name: Upload APK workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbiTouch-ATS-Android-APKs
+          path: dist-apk/*.apk
+
+      - name: Publish ready-to-install APKs to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-apk-latest
+          name: OrbiTouch ATS — Android App (Live Auto-Updating APK)
+          body: |
+            ### OrbiTouch ATS — Live-Connected Android App (Auto-Updating)
+
+            Install **once** on your Android phone — every web update you publish automatically appears inside the app without ever needing to re-send a new APK!
+
+            - **OrbiTouch-ATS-Vercel.apk** → Live connected to `https://ats-delta-flax.vercel.app`
+            - **OrbiTouch-ATS-Hostinger.apk** → Live connected to `https://crm.orbitverify.in`
+
+            **Features:**
+            - Full-screen native Android experience (no browser address bar)
+            - Resume Upload (`PDF`, `DOCX`, `DOC`, `TXT`, Images) directly from phone storage
+            - Resume & CSV Download directly into phone Downloads folder
+            - 1-Tap Phone Call (`tel:`), Email (`mailto:`), and WhatsApp (`wa.me`) integration
+            - Pull-to-refresh + Hardware Back button + Persistent Login Session
+          files: |
+            dist-apk/OrbiTouch-ATS-Vercel.apk
+            dist-apk/OrbiTouch-ATS-Hostinger.apk
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
