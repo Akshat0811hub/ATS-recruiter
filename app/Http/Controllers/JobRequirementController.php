@@ -1448,8 +1448,11 @@ class JobRequirementController extends Controller
         ]);
 
         if ($status === 'failed') {
+            $activeHost = (string) config('mail.mailers.smtp.host');
+            $activePort = (string) config('mail.mailers.smtp.port');
+
             return redirect()->route('jobs.share', $job)
-                ->withErrors(['mail' => 'SMTP delivery failed: '.$errorMsg.' — Please check SMTP Host, Port & Password in Settings → Email Configuration.']);
+                ->withErrors(['mail' => "SMTP delivery failed ({$activeHost}:{$activePort}): {$errorMsg} — Please check SMTP Host, Port & Password in Settings → Email Configuration."]);
         }
 
         if (! $useLiveSmtp) {
