@@ -153,9 +153,9 @@
                     <div>
                         <div class="mb-1 flex items-center justify-between">
                             <label class="font-semibold text-slate-600">From (Fixed Official Sender)</label>
-                            <span class="rounded bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-700">Locked: admin@orbitouch-hr.com</span>
+                            <span class="rounded bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-700">Locked: orbitouchit@gmail.com</span>
                         </div>
-                        <input type="email" name="from_email" value="admin@orbitouch-hr.com" readonly class="field cursor-not-allowed bg-slate-100 font-semibold text-slate-700 text-xs">
+                        <input type="email" name="from_email" value="orbitouchit@gmail.com" readonly class="field cursor-not-allowed bg-slate-100 font-semibold text-slate-700 text-xs">
                     </div>
 
                     <div>
