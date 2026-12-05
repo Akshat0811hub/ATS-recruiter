@@ -1244,8 +1244,7 @@ class JobRequirementController extends Controller
             ->pluck('candidate.current_location')->filter()->unique()->sort()->values();
 
         $sender = RecruitmentAccess::effectiveUser() ?? Auth::user();
-        $custom = is_array($job->custom_fields_data) ? $job->custom_fields_data : [];
-        $defaultTo = $custom['hr_poc']['email'] ?? $job->client?->primary_hr_email ?? '';
+        $defaultTo = '';
         $defaultSubject = "Profiles || {$job->title} @ {$job->client?->company_name} || orbitouch outsourcing private limited";
         $defaultBody = "Dear Sir/Ma'am,\n\nHope you are doing well!\n\nPlease find the profiles below, and help us with the feedback.\n\nWarm Regards,\n{{recruiter_name}}\n{{recruiter_designation}}\n{{recruiter_email}} | {{recruiter_phone}}\nOrbitouch Outsourcing Private Limited";
 
@@ -1346,31 +1345,40 @@ class JobRequirementController extends Controller
         $fixedFromEmail = 'neetu@orbitouch-hr.com';
         $fromName = (string) (SystemSetting::getValue('smtp_from_name', 'OrbiTouch HR') ?: 'OrbiTouch HR');
 
-        // Dynamically apply encrypted UI SMTP settings if configured in Settings -> Email Configuration
-        $useLiveSmtp = config('mail.default') === 'smtp' && ! empty(config('mail.mailers.smtp.password'));
-        $smtpEnc = SystemSetting::getValue('smtp_password_enc');
-        if (! empty($smtpEnc)) {
-            try {
-                $smtpPass = Crypt::decryptString((string) $smtpEnc);
-                $smtpHost = (string) SystemSetting::getValue('smtp_host', 'smtp.gmail.com');
-                $smtpPort = (int) SystemSetting::getValue('smtp_port', '465');
-                $smtpScheme = (string) SystemSetting::getValue('smtp_scheme', 'smtps');
-                $smtpUser = (string) SystemSetting::getValue('smtp_username', $fixedFromEmail);
+        // Priority 1: Use verified server/Vercel environment SMTP credentials when configured
+        $envSmtpReady = config('mail.default') === 'smtp'
+            && ! empty(config('mail.mailers.smtp.host'))
+            && ! empty(config('mail.mailers.smtp.username'))
+            && ! empty(config('mail.mailers.smtp.password'));
 
-                config([
-                    'mail.default' => 'smtp',
-                    'mail.mailers.smtp.host' => $smtpHost,
-                    'mail.mailers.smtp.port' => $smtpPort,
-                    'mail.mailers.smtp.scheme' => $smtpScheme,
-                    'mail.mailers.smtp.username' => $smtpUser,
-                    'mail.mailers.smtp.password' => $smtpPass,
-                    'mail.from.address' => $fixedFromEmail,
-                    'mail.from.name' => $fromName,
-                ]);
-                Mail::purge('smtp');
-                $useLiveSmtp = true;
-            } catch (\Throwable) {
-                // Fall back cleanly if encrypted key cannot be decrypted
+        $useLiveSmtp = $envSmtpReady;
+
+        // Priority 2: Fall back to AES-256 encrypted SMTP settings saved in Settings -> Email Configuration
+        if (! $envSmtpReady) {
+            $smtpEnc = SystemSetting::getValue('smtp_password_enc');
+            if (! empty($smtpEnc)) {
+                try {
+                    $smtpPass = preg_replace('/\s+/', '', Crypt::decryptString((string) $smtpEnc));
+                    $smtpHost = (string) SystemSetting::getValue('smtp_host', 'smtp.gmail.com');
+                    $smtpPort = (int) SystemSetting::getValue('smtp_port', '465');
+                    $smtpScheme = (string) SystemSetting::getValue('smtp_scheme', 'smtps');
+                    $smtpUser = (string) SystemSetting::getValue('smtp_username', $fixedFromEmail);
+
+                    config([
+                        'mail.default' => 'smtp',
+                        'mail.mailers.smtp.host' => $smtpHost,
+                        'mail.mailers.smtp.port' => $smtpPort,
+                        'mail.mailers.smtp.scheme' => $smtpScheme,
+                        'mail.mailers.smtp.username' => $smtpUser,
+                        'mail.mailers.smtp.password' => $smtpPass,
+                        'mail.from.address' => $fixedFromEmail,
+                        'mail.from.name' => $fromName,
+                    ]);
+                    Mail::purge('smtp');
+                    $useLiveSmtp = true;
+                } catch (\Throwable) {
+                    // Fall back cleanly if encrypted key cannot be decrypted
+                }
             }
         }
 
