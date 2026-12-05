@@ -1342,8 +1342,8 @@ class JobRequirementController extends Controller
             ];
         }
 
-        // Always send from fixed official address orbitouchit@gmail.com
-        $fixedFromEmail = 'orbitouchit@gmail.com';
+        // Always send from fixed official address neetu@orbitouch-hr.com
+        $fixedFromEmail = 'neetu@orbitouch-hr.com';
         $fromName = (string) (SystemSetting::getValue('smtp_from_name', 'OrbiTouch HR') ?: 'OrbiTouch HR');
 
         // Dynamically apply encrypted UI SMTP settings if configured in Settings -> Email Configuration
@@ -1446,7 +1446,7 @@ class JobRequirementController extends Controller
 
         if (! $useLiveSmtp) {
             return redirect()->route('jobs.share', $job)
-                ->with('success', "Recorded share of {$selectedApps->count()} candidate(s) to ".implode(', ', $toList).' — Note: Enter your orbitouchit@gmail.com 16-letter Google App Password once in Settings → Email Configuration to deliver live emails to client inboxes.');
+                ->with('success', "Recorded share of {$selectedApps->count()} candidate(s) to ".implode(', ', $toList).' — Note: Enter your neetu@orbitouch-hr.com 16-letter Google App Password once in Settings → Email Configuration to deliver live emails to client inboxes.');
         }
 
         return redirect()->route('jobs.share', $job)

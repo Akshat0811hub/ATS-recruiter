@@ -199,7 +199,7 @@
                     <div>
                         <h1 class="text-xl font-bold text-slate-900">Email Configuration & Templates</h1>
                         <p class="mt-0.5 text-slate-500">
-                            Fixed Sender: <strong class="text-violet-700">orbitouchit@gmail.com</strong> ·
+                            Fixed Sender: <strong class="text-violet-700">neetu@orbitouch-hr.com</strong> ·
                             SMTP Status:
                             @if($moduleSettings['smtp_password_set'])
                                 <span class="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">Configured (Live SMTP Ready)</span>
@@ -216,7 +216,7 @@
                     <input type="hidden" name="tab" value="email">
                     <div>
                         <h2 class="text-sm font-bold text-slate-900">Outgoing SMTP Server (AES-256 Encrypted)</h2>
-                        <p class="text-[11px] text-slate-500">Enter your <code>orbitouchit@gmail.com</code> 16-letter Google App Password once (Host: <code>smtp.gmail.com</code>, Port <code>465</code>, SSL/TLS). All client emails will deliver directly to recipient inboxes.</p>
+                        <p class="text-[11px] text-slate-500">Enter your <code>neetu@orbitouch-hr.com</code> 16-letter Google App Password once (Host: <code>smtp.gmail.com</code>, Port <code>465</code>, SSL/TLS). All client emails will deliver directly to recipient inboxes.</p>
                     </div>
                     <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
                         <div>

@@ -622,7 +622,7 @@ class AdministrationController extends Controller
             'smtp_host' => SystemSetting::getValue('smtp_host', config('mail.mailers.smtp.host') ?: 'smtp.gmail.com'),
             'smtp_port' => SystemSetting::getValue('smtp_port', (string) (config('mail.mailers.smtp.port') ?: '465')),
             'smtp_scheme' => SystemSetting::getValue('smtp_scheme', config('mail.mailers.smtp.scheme') ?: 'smtps'),
-            'smtp_username' => SystemSetting::getValue('smtp_username', config('mail.mailers.smtp.username') ?: 'orbitouchit@gmail.com'),
+            'smtp_username' => SystemSetting::getValue('smtp_username', config('mail.mailers.smtp.username') ?: 'neetu@orbitouch-hr.com'),
             'smtp_from_name' => SystemSetting::getValue('smtp_from_name', 'OrbiTouch HR'),
             'smtp_password_set' => ! empty(SystemSetting::getValue('smtp_password_enc')) || ! empty(config('mail.mailers.smtp.password')),
         ];
