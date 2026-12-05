@@ -105,6 +105,10 @@ class RecruitmentAccess
             return $query;
         }
         if ($model instanceof Client) {
+            // Governed by Roles & Permissions / Access Control: "See Every Client" vs "Individual Clients Only"
+            if ($user->hasPermission('clients.view_all')) {
+                return $query;
+            }
             $builder->where(function (Builder $clients) use ($user): void {
                 $clients->whereHas('jobRequirements', fn (Builder $jobs) => self::scope($jobs))
                     ->orWhere('created_by', $user->id);

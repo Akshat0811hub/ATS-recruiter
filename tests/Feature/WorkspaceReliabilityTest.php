@@ -1486,4 +1486,39 @@ class WorkspaceReliabilityTest extends TestCase
         $resAdmin->assertSee('Alpha Candidate A');
         $resAdmin->assertSee('Beta Candidate B');
     }
+
+    public function test_roles_and_permissions_see_every_client_vs_individual_client_toggle(): void
+    {
+        // Roles & Permissions and Settings -> Access Control both expose the client visibility option
+        $this->actingAs($this->superAdmin)->get('/admin/roles')
+            ->assertOk()
+            ->assertSee('See Every Client');
+        $this->actingAs($this->superAdmin)->get('/admin/settings?tab=access_control')
+            ->assertOk()
+            ->assertSee('See Every Client');
+
+        $clientUnassigned = Client::create([
+            'company_name' => 'Unassigned Global Corp',
+            'primary_hr_name' => 'HR Head',
+            'primary_hr_email' => 'hr@unassigned.example.com',
+            'primary_hr_phone' => '9800000001',
+            'status' => 'active',
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        // Default (unchecked = See Individual Clients Only): recruiter1 does NOT see Unassigned Global Corp
+        $this->actingAs($this->recruiter1)->get('/clients')
+            ->assertOk()
+            ->assertDontSee('Unassigned Global Corp');
+
+        // Grant clients.view_all (See Every Client) to recruiter role
+        $viewAllPerm = Permission::where('slug', 'clients.view_all')->firstOrFail();
+        $this->recruiter1->role->permissions()->syncWithoutDetaching([$viewAllPerm->id]);
+        $this->recruiter1->load('role.permissions');
+
+        // Now recruiter1 sees EVERY client including Unassigned Global Corp
+        $this->actingAs($this->recruiter1)->get('/clients')
+            ->assertOk()
+            ->assertSee('Unassigned Global Corp');
+    }
 }

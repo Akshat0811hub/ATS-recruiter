@@ -406,6 +406,11 @@ class AdministrationController extends Controller
 
     public function roles()
     {
+        Permission::firstOrCreate(
+            ['slug' => 'clients.view_all'],
+            ['name' => 'See Every Client (Unchecked = See Individual Clients Only)', 'module' => 'clients']
+        );
+
         $roles = Role::with('permissions')->orderBy('id')->get();
         $permissions = Permission::orderBy('module')->orderBy('slug')->get()->groupBy('module');
 
@@ -490,6 +495,7 @@ class AdministrationController extends Controller
         ['label' => 'Add Job', 'slug' => 'jobs.create', 'module' => 'jobs'],
         ['label' => 'Add Client', 'slug' => 'clients.create', 'module' => 'clients'],
         ['label' => 'Edit Client', 'slug' => 'clients.manage', 'module' => 'clients'],
+        ['label' => 'See Every Client (Unchecked = Individual Clients Only)', 'slug' => 'clients.view_all', 'module' => 'clients'],
         ['label' => 'Restrict Talent Pool', 'slug' => 'candidates.open_talent_pool', 'module' => 'candidates', 'inverted' => true],
         ['label' => 'Internal ATS Movement', 'slug' => 'screening.perform', 'module' => 'operations'],
         ['label' => 'ATS Client Pipeline Movement', 'slug' => 'submissions.create', 'module' => 'operations'],
