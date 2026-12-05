@@ -157,4 +157,96 @@ class JobRequirement extends Model
             'closed_at' => $remaining === 0 ? ($this->closed_at ?? now()) : null,
         ]);
     }
+
+    /**
+     * Parse raw job description text into clean metadata pills & structured heading/bullet sections.
+     *
+     * @return array{meta: array<string, string>, sections: array<int, array{heading: string, items: array<int, string>, is_bullets: bool}>}
+     */
+    public function formattedDescription(): array
+    {
+        $raw = trim((string) ($this->description ?? ''));
+        if ($raw === '') {
+            return ['meta' => [], 'sections' => []];
+        }
+
+        // Decode HTML entities like &amp; or &nbsp; cleanly
+        $clean = html_entity_decode($raw, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $clean = str_replace(["\r\n", "\r", "\xC2\xA0"], ["\n", "\n", ' '], $clean);
+        $clean = preg_replace('/[ \t]+/', ' ', $clean) ?? $clean;
+
+        // Extract inline top metadata like "Working days- 5 days (9:30am- 5:30 pm)", "Website- www.example.com"
+        $meta = [];
+        $metaPatterns = [
+            'Working Days / Shift' => '/Working\s*days\s*[-:]\s*([^\n]+?)(?=\s+(?:Website|About|Key\s+Responsibilities|Role|Job\s+Summary)\b|\n|$)/i',
+            'Website' => '/Website\s*[-:]\s*(https?:\/\/\S+|www\.\S+)/i',
+        ];
+        foreach ($metaPatterns as $label => $pattern) {
+            if (preg_match($pattern, $clean, $m)) {
+                $meta[$label] = trim($m[1], " \t\n\r\0\x0B.,;");
+            }
+        }
+
+        // Strip redundant leading inline header block ("Company Name- ... Location- ... Profile- ... Experience- ... Ctc- ... Website- ...")
+        $body = preg_replace(
+            '/^(?:Company\s*Name|Location|Profile|Experience|Ctc|Salary|Working\s*days|Website)\s*[-:].*?(?=\b(?:About\s+[A-Z]|Role\s+Overview|Job\s+Summary|Job\s+Description|Key\s+Responsibilities|Responsibilities|Preferred\s+Profile)\b)/is',
+            '',
+            $clean
+        ) ?? $clean;
+        $body = trim($body);
+        if ($body === '') {
+            $body = $clean;
+        }
+
+        // Insert section markers before standard JD headings
+        $headingPattern = '/(?<!\w)(About\s+(?:the\s+)?[A-Za-z0-9 &\/]{2,35}|Company\s+Overview|Job\s+Summary|Role\s+Overview|Job\s+Description|Key\s+Responsibilities|Roles?\s*(?:&|and)\s*Responsibilities|Responsibilities|Preferred\s+Profile|Candidate\s+Profile|Required\s+Skills|Skills\s*(?:&|and)\s*Qualifications|Qualifications|Requirements|Eligibility|What\s+We\s+Offer|Perks\s*(?:&|and)\s*Benefits|Benefits)\s*[:\-]?\s+/i';
+        $marked = preg_replace($headingPattern, "\n###SECTION###$1###BODY###", $body) ?? $body;
+
+        $chunks = explode('###SECTION###', $marked);
+        $sections = [];
+
+        foreach ($chunks as $chunk) {
+            $chunk = trim($chunk);
+            if ($chunk === '') {
+                continue;
+            }
+
+            if (str_contains($chunk, '###BODY###')) {
+                [$heading, $content] = explode('###BODY###', $chunk, 2);
+                $heading = trim($heading, " \t\n\r\0\x0B:-");
+                $content = trim($content);
+            } else {
+                $heading = 'Role Overview';
+                $content = $chunk;
+            }
+
+            if ($content === '') {
+                continue;
+            }
+
+            $isBulletSection = (bool) preg_match('/responsibilit|profile|skill|qualif|require|eligib|benefit|perk|offer/i', $heading);
+
+            // Split by explicit newlines/bullets first; if it's a single dense paragraph in a bullet section, split by sentences
+            $lines = array_values(array_filter(array_map(
+                fn ($l) => trim(ltrim($l, "•-*–— \t")),
+                preg_split('/\n+/', $content) ?: []
+            )));
+
+            if ($isBulletSection && count($lines) <= 2) {
+                $sentences = preg_split('/(?<=[.!?])\s+(?=[A-Z0-9])/', implode(' ', $lines)) ?: $lines;
+                $lines = array_values(array_filter(array_map(fn ($s) => trim($s, " \t\n\r\0\x0B."), $sentences), fn ($s) => mb_strlen($s) > 3));
+            }
+
+            $sections[] = [
+                'heading' => $heading,
+                'items' => $lines,
+                'is_bullets' => $isBulletSection && count($lines) > 1,
+            ];
+        }
+
+        return [
+            'meta' => $meta,
+            'sections' => $sections,
+        ];
+    }
 }

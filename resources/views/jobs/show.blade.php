@@ -309,17 +309,100 @@
         </div>
     </div>
 
-    {{-- Optional Collapsible Job Spec Strip --}}
-    <div x-show="showJobSpec" x-cloak class="rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-2xs">
-        <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
-            <div><span class="text-[10px] font-semibold uppercase text-slate-400">Client</span><div class="font-bold text-slate-800">{{ $job->client?->company_name }}</div></div>
-            <div><span class="text-[10px] font-semibold uppercase text-slate-400">Experience</span><div class="font-bold text-slate-800">{{ $job->min_experience }}–{{ $job->max_experience ?? '+' }} Yrs</div></div>
-            <div><span class="text-[10px] font-semibold uppercase text-slate-400">CTC Range</span><div class="font-bold text-emerald-700">{{ $job->min_salary ? '₹' . number_format(((float)$job->min_salary)/100000, 2) . 'L' : '—' }} – {{ $job->max_salary ? '₹' . number_format(((float)$job->max_salary)/100000, 2) . 'L' : '—' }}</div></div>
-            <div><span class="text-[10px] font-semibold uppercase text-slate-400">Notice Pref</span><div class="font-bold text-slate-800">{{ $job->notice_period_preference ?: 'Any' }}</div></div>
-            <div><span class="text-[10px] font-semibold uppercase text-slate-400">Assigned Team</span><div class="font-bold text-violet-700">{{ $job->assignments->where('status', 'active')->count() }} Recruiter(s)</div></div>
+    {{-- Structured, Clean Job Info Panel (Auto-Formatted Headings & Bullets) --}}
+    @php
+        $formattedJd = $job->formattedDescription();
+        $reqSkillsList = is_array($job->required_skills) ? array_filter($job->required_skills) : [];
+    @endphp
+    <div x-show="showJobSpec" x-cloak class="overflow-hidden rounded-xl border border-slate-200 bg-white text-xs shadow-sm">
+        {{-- Top Key Specs Grid --}}
+        <div class="grid grid-cols-2 gap-3 border-b border-slate-100 bg-gradient-to-r from-violet-50/70 via-white to-indigo-50/50 p-4 sm:grid-cols-3 lg:grid-cols-6">
+            <div class="rounded-lg border border-slate-200/80 bg-white px-3 py-2.5">
+                <div class="text-[10px] font-bold uppercase tracking-wide text-slate-400">Client Company</div>
+                <div class="mt-0.5 font-bold text-slate-900">{{ $job->client?->company_name ?: '—' }}</div>
+            </div>
+            <div class="rounded-lg border border-slate-200/80 bg-white px-3 py-2.5">
+                <div class="text-[10px] font-bold uppercase tracking-wide text-slate-400">Location & Mode</div>
+                <div class="mt-0.5 font-bold text-slate-900">{{ $job->location }} · {{ strtoupper($job->work_mode) }}</div>
+            </div>
+            <div class="rounded-lg border border-slate-200/80 bg-white px-3 py-2.5">
+                <div class="text-[10px] font-bold uppercase tracking-wide text-slate-400">Experience</div>
+                <div class="mt-0.5 font-bold text-slate-900">{{ $job->min_experience }}–{{ $job->max_experience ?? '+' }} Years</div>
+            </div>
+            <div class="rounded-lg border border-slate-200/80 bg-white px-3 py-2.5">
+                <div class="text-[10px] font-bold uppercase tracking-wide text-slate-400">CTC Range</div>
+                <div class="mt-0.5 font-bold text-emerald-700">
+                    {{ $job->min_salary ? '₹' . number_format(((float)$job->min_salary)/100000, 2) . 'L' : '—' }} – {{ $job->max_salary ? '₹' . number_format(((float)$job->max_salary)/100000, 2) . 'L' : '—' }}
+                </div>
+            </div>
+            <div class="rounded-lg border border-slate-200/80 bg-white px-3 py-2.5">
+                <div class="text-[10px] font-bold uppercase tracking-wide text-slate-400">Notice Period</div>
+                <div class="mt-0.5 font-bold text-slate-900">{{ $job->notice_period_preference ?: 'Any' }}</div>
+            </div>
+            <div class="rounded-lg border border-slate-200/80 bg-white px-3 py-2.5">
+                <div class="text-[10px] font-bold uppercase tracking-wide text-slate-400">Assigned Team</div>
+                <div class="mt-0.5 font-bold text-violet-700">{{ $job->assignments->where('status', 'active')->count() }} Recruiter(s)</div>
+            </div>
         </div>
-        @if($job->description)
-            <p class="mt-3 border-t border-slate-100 pt-2.5 text-slate-600">{{ $job->description }}</p>
+
+        {{-- Extra Chips: Working Days, Website, Education, Skills --}}
+        @if(!empty($formattedJd['meta']) || $job->required_education || !empty($reqSkillsList))
+            <div class="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50/60 px-4 py-2.5">
+                @foreach($formattedJd['meta'] as $mLabel => $mVal)
+                    <span class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px]">
+                        <span class="font-semibold text-slate-500">{{ $mLabel }}:</span>
+                        <span class="font-bold text-slate-800">{{ $mVal }}</span>
+                    </span>
+                @endforeach
+                @if($job->required_education)
+                    <span class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px]">
+                        <span class="font-semibold text-slate-500">Education:</span>
+                        <span class="font-bold text-slate-800">{{ $job->required_education }}</span>
+                    </span>
+                @endif
+                @foreach($reqSkillsList as $sk)
+                    <span class="rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-semibold text-violet-800">{{ $sk }}</span>
+                @endforeach
+            </div>
+        @endif
+
+        {{-- Structured Job Description Sections (Headings + Clean Bullet Points) --}}
+        @if(!empty($formattedJd['sections']))
+            <div class="space-y-4 p-5">
+                @foreach($formattedJd['sections'] as $sec)
+                    <div class="space-y-1.5">
+                        <h3 class="flex items-center gap-2 text-sm font-bold text-violet-900">
+                            <span class="h-4 w-1 rounded-full bg-violet-600"></span>
+                            <span>{{ $sec['heading'] }}</span>
+                        </h3>
+                        @if($sec['is_bullets'])
+                            <ul class="ml-3 list-disc space-y-1.5 pl-3 leading-relaxed text-slate-700 marker:text-violet-500">
+                                @foreach($sec['items'] as $bullet)
+                                    <li>{{ $bullet }}</li>
+                                @endforeach
+                            </ul>
+                        @else
+                            <div class="space-y-1.5 pl-3 leading-relaxed text-slate-700">
+                                @foreach($sec['items'] as $para)
+                                    <p>{{ $para }}</p>
+                                @endforeach
+                            </div>
+                        @endif
+                    </div>
+                @endforeach
+            </div>
+        @endif
+
+        {{-- Interview Rounds Footer Strip --}}
+        @if($job->interviewRoundDefinitions->isNotEmpty())
+            <div class="flex flex-wrap items-center gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-3">
+                <span class="text-[11px] font-bold uppercase text-slate-500">Interview Process:</span>
+                @foreach($job->interviewRoundDefinitions as $rd)
+                    <span class="rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800">
+                        {{ $rd->round_name }} ({{ ucfirst(str_replace('_', ' ', $rd->interview_mode)) }})
+                    </span>
+                @endforeach
+            </div>
         @endif
     </div>
 
