@@ -98,6 +98,7 @@ class DatabaseSeeder extends Seeder
             'candidates.export' => ['Export Candidate Data', 'candidates', ['super_admin', 'manager']],
             'calls.record' => ['Record Call Discussions', 'operations', ['super_admin', 'manager', 'team_leader', 'recruiter']],
             'screening.perform' => ['Perform Candidate Screening', 'operations', ['super_admin', 'manager', 'team_leader', 'recruiter']],
+            'pipeline.move' => ['Move Candidates Across Pipeline Stages (Internal Screening & Drag-and-Drop)', 'operations', ['super_admin', 'manager', 'team_leader', 'recruiter']],
             'submissions.create' => ['Submit Profiles to Clients', 'operations', ['super_admin', 'manager', 'team_leader', 'recruiter']],
             'submissions.decide' => ['Record Client Shortlist/Rejection', 'operations', ['super_admin', 'manager', 'team_leader', 'recruiter', 'client']],
             'interviews.schedule' => ['Schedule & Reschedule Interviews', 'interviews', ['super_admin', 'manager', 'team_leader', 'recruiter', 'client']],

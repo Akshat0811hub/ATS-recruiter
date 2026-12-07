@@ -4,15 +4,21 @@
 @section('page_subtitle', 'Move applications forward and see what needs to happen next.')
 
 @section('content')
+@php
+    $effUser = $effectiveUser ?? auth()->user();
+    $canMoveStage = $effUser->canMovePipelineStages();
+@endphp
 <div x-data="{
+    canMoveStage: @js($canMoveStage),
     draggingAppId: null,
     draggingLockVersion: null,
     handleDragStart(appId, lockVer) {
+        if (!this.canMoveStage) return;
         this.draggingAppId = appId;
         this.draggingLockVersion = lockVer;
     },
     async handleDrop(targetStage) {
-        if (!this.draggingAppId) return;
+        if (!this.canMoveStage || !this.draggingAppId) return;
         const form = document.getElementById('transition-form-' + this.draggingAppId);
         if (form) {
             form.querySelector('select[name=target_stage]').value = targetStage;
@@ -83,16 +89,20 @@
                             <td class="px-4 py-3">{{ $app->recruiter?->name }}</td>
                             <td class="px-4 py-3"><span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-bold text-[10px]">{{ $app->stageLabel() }}</span></td>
                             <td class="px-4 py-3">
-                                <form method="POST" action="{{ route('applications.transition', $app) }}" class="flex items-center gap-1.5">
-                                    @csrf
-                                    <input type="hidden" name="lock_version" value="{{ $app->lock_version }}">
-                                    <select name="target_stage" class="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]">
-                                        @foreach(\App\Models\CandidateApplication::allStages() as $sk => $sl)
-                                            <option value="{{ $sk }}" {{ $app->pipeline_stage === $sk ? 'selected' : '' }}>{{ $sl }}</option>
-                                        @endforeach
-                                    </select>
-                                    <button type="submit" class="px-2 py-1 rounded bg-[#D3003B] text-white font-semibold text-[10px]">Move</button>
-                                </form>
+                                @if($canMoveStage)
+                                    <form method="POST" action="{{ route('applications.transition', $app) }}" class="flex items-center gap-1.5">
+                                        @csrf
+                                        <input type="hidden" name="lock_version" value="{{ $app->lock_version }}">
+                                        <select name="target_stage" class="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]">
+                                            @foreach(\App\Models\CandidateApplication::allStages() as $sk => $sl)
+                                                <option value="{{ $sk }}" {{ $app->pipeline_stage === $sk ? 'selected' : '' }}>{{ $sl }}</option>
+                                            @endforeach
+                                        </select>
+                                        <button type="submit" class="px-2 py-1 rounded bg-[#D3003B] text-white font-semibold text-[10px]">Move</button>
+                                    </form>
+                                @else
+                                    <span class="text-[10px] text-slate-400">Read-only</span>
+                                @endif
                             </td>
                         </tr>
                     @endforeach
@@ -120,9 +130,9 @@
 
                     <div class="space-y-2.5 overflow-y-auto flex-1 pr-0.5 text-xs">
                         @foreach($stageApps as $app)
-                            <div draggable="true"
+                            <div draggable="{{ $canMoveStage ? 'true' : 'false' }}"
                                  @dragstart="handleDragStart({{ $app->id }}, {{ $app->lock_version }})"
-                                 class="p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs hover:border-[#D3003B] cursor-grab transition space-y-2">
+                                 class="p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs hover:border-[#D3003B] {{ $canMoveStage ? 'cursor-grab' : 'cursor-default' }} transition space-y-2">
                                 <div class="flex items-center justify-between">
                                     <span class="font-mono text-[10px] text-[#D3003B] font-bold">{{ $app->application_code }}</span>
                                     <button type="button" @click="openCandidatePreview({{ $app->candidate_id }})" class="text-[10px] text-[#1E40AF] font-semibold hover:underline">360° Preview</button>
@@ -138,15 +148,17 @@
                                     <span>{{ $app->recruiter?->name ?? 'Unassigned' }}</span>
                                     <span>{{ $app->notice_period_days !== null ? $app->notice_period_days.'d notice' : 'Notice N/A' }}</span>
                                 </div>
-                                <form id="transition-form-{{ $app->id }}" method="POST" action="{{ route('applications.transition', $app) }}" class="pt-1 flex items-center gap-1">
-                                    @csrf
-                                    <input type="hidden" name="lock_version" value="{{ $app->lock_version }}">
-                                    <select name="target_stage" onchange="this.form.submit()" class="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[10px]">
-                                        @foreach(\App\Models\CandidateApplication::allStages() as $sk => $sl)
-                                            <option value="{{ $sk }}" {{ $app->pipeline_stage === $sk ? 'selected' : '' }}>Move → {{ $sl }}</option>
-                                        @endforeach
-                                    </select>
-                                </form>
+                                @if($canMoveStage)
+                                    <form id="transition-form-{{ $app->id }}" method="POST" action="{{ route('applications.transition', $app) }}" class="pt-1 flex items-center gap-1">
+                                        @csrf
+                                        <input type="hidden" name="lock_version" value="{{ $app->lock_version }}">
+                                        <select name="target_stage" onchange="this.form.submit()" class="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[10px]">
+                                            @foreach(\App\Models\CandidateApplication::allStages() as $sk => $sl)
+                                                <option value="{{ $sk }}" {{ $app->pipeline_stage === $sk ? 'selected' : '' }}>Move → {{ $sl }}</option>
+                                            @endforeach
+                                        </select>
+                                    </form>
+                                @endif
                             </div>
                         @endforeach
                     </div>

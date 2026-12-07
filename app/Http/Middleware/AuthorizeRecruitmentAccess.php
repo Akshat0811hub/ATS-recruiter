@@ -6,6 +6,7 @@ use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\Client;
 use App\Models\JobRequirement;
+use App\Models\Permission;
 use App\Models\Team;
 use App\Models\User;
 use App\Services\RecruitmentAccess;
@@ -34,6 +35,7 @@ class AuthorizeRecruitmentAccess
             str_starts_with($name, 'candidates.') => $request->isMethod('GET') ? 'candidates.view' : 'candidates.update',
             str_starts_with($name, 'tasks.') => 'tasks.manage',
             $name === 'applications.screening.store' => 'screening.perform',
+            $name === 'applications.transition' => Permission::PIPELINE_MOVE,
             $name === 'applications.submit', str_starts_with($name, 'submissions.') => $name === 'submissions.decision' ? 'submissions.decide' : 'submissions.create',
             $name === 'applications.interviews.schedule', $name === 'interviews.index' => 'interviews.schedule',
             $name === 'interviews.result' => 'interviews.feedback',
@@ -46,7 +48,9 @@ class AuthorizeRecruitmentAccess
             $name === 'reports.index', str_starts_with($name, 'management.') => 'reports.view',
             default => null,
         };
-        if ($permission) {
+        if ($permission === Permission::PIPELINE_MOVE) {
+            abort_unless($request->user()->canMovePipelineStages(), 403, 'Your role does not allow moving candidates across pipeline stages.');
+        } elseif ($permission) {
             abort_unless($request->user()->hasPermission($permission), 403, 'Your role does not allow this action.');
         }
         foreach ($request->route()->parameters() as $record) {

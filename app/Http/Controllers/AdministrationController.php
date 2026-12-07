@@ -410,6 +410,7 @@ class AdministrationController extends Controller
             ['slug' => 'clients.view_all'],
             ['name' => 'See Every Client (Unchecked = See Individual Clients Only)', 'module' => 'clients']
         );
+        Permission::ensurePipelineMovePermission();
 
         $roles = Role::with('permissions')->orderBy('id')->get();
         $permissions = Permission::orderBy('module')->orderBy('slug')->get()->groupBy('module');
@@ -498,6 +499,7 @@ class AdministrationController extends Controller
         ['label' => 'See Every Client (Unchecked = Individual Clients Only)', 'slug' => 'clients.view_all', 'module' => 'clients'],
         ['label' => 'Restrict Talent Pool', 'slug' => 'candidates.open_talent_pool', 'module' => 'candidates', 'inverted' => true],
         ['label' => 'Internal ATS Movement', 'slug' => 'screening.perform', 'module' => 'operations'],
+        ['label' => 'Move Candidates Across Pipeline Stages (Drag & Drop)', 'slug' => 'pipeline.move', 'module' => 'operations'],
         ['label' => 'ATS Client Pipeline Movement', 'slug' => 'submissions.create', 'module' => 'operations'],
         ['label' => 'Configure Table View', 'slug' => 'workspace.configure_tables', 'module' => 'workspace'],
         ['label' => 'Share Candidates Via Email', 'slug' => 'candidates.share_email', 'module' => 'operations'],
@@ -597,6 +599,7 @@ class AdministrationController extends Controller
         $settings = SystemSetting::orderBy('group')->orderBy('id')->get()->groupBy('group');
 
         // Ensure matrix permission slugs exist
+        Permission::ensurePipelineMovePermission();
         foreach (self::ACCESS_CONTROL_MATRIX as $row) {
             Permission::firstOrCreate(
                 ['slug' => $row['slug']],

@@ -195,4 +195,24 @@ class User extends Authenticatable
 
         return $this->role->permissions->contains('slug', $permissionSlug);
     }
+
+    public function canMovePipelineStages(): bool
+    {
+        if ($this->isSuperAdmin()) {
+            return true;
+        }
+
+        if ($this->hasPermission(Permission::PIPELINE_MOVE)) {
+            return true;
+        }
+
+        if (! Permission::where('slug', Permission::PIPELINE_MOVE)->exists()) {
+            Permission::ensurePipelineMovePermission();
+            $this->role?->load('permissions');
+
+            return $this->hasPermission(Permission::PIPELINE_MOVE);
+        }
+
+        return false;
+    }
 }

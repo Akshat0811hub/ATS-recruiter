@@ -1521,4 +1521,79 @@ class WorkspaceReliabilityTest extends TestCase
             ->assertOk()
             ->assertSee('Unassigned Global Corp');
     }
+
+    public function test_recruiter_pipeline_stage_drag_and_drop_permission_in_roles_and_access_control(): void
+    {
+        // Roles & Permissions and Settings -> Access Control both expose pipeline.move
+        $this->actingAs($this->superAdmin)->get('/admin/roles')
+            ->assertOk()
+            ->assertSee('Move Candidates Across Pipeline Stages');
+        $this->actingAs($this->superAdmin)->get('/admin/settings?tab=access_control')
+            ->assertOk()
+            ->assertSee('Move Candidates Across Pipeline Stages (Drag &amp; Drop)', false);
+
+        $job = JobRequirement::create([
+            'client_id' => $this->clientA->id,
+            'title' => 'Recruiter Drag Drop Role',
+            'openings_count' => 2,
+            'location' => 'Delhi',
+            'status' => 'active',
+        ]);
+        JobAssignment::create([
+            'job_requirement_id' => $job->id,
+            'recruiter_id' => $this->recruiter1->id,
+            'assigned_by' => $this->superAdmin->id,
+            'is_primary' => true,
+            'status' => 'active',
+        ]);
+
+        $candidate = Candidate::create([
+            'full_name' => 'Riya DragDrop Candidate',
+            'mobile_number' => '9871234567',
+            'assigned_recruiter_id' => $this->recruiter1->id,
+        ]);
+        $application = CandidateApplication::create([
+            'candidate_id' => $candidate->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $this->clientA->id,
+            'recruiter_id' => $this->recruiter1->id,
+            'pipeline_stage' => 'sourced',
+        ]);
+
+        // By default, Recruiter HAS pipeline.move authority and can drag & drop to Internal Screening (screened)
+        $this->assertTrue($this->recruiter1->canMovePipelineStages());
+        $this->actingAs($this->recruiter1)->get("/jobs/{$job->id}")
+            ->assertOk()
+            ->assertSee('draggable="true"', false);
+
+        $this->actingAs($this->recruiter1)
+            ->postJson("/applications/{$application->id}/transition", [
+                'target_stage' => 'screened',
+                'lock_version' => $application->lock_version,
+            ])
+            ->assertOk()
+            ->assertJson([
+                'success' => true,
+                'new_stage' => 'screened',
+            ]);
+
+        $this->assertSame('screened', $application->fresh()->pipeline_stage);
+
+        // If Admin revokes pipeline.move from Recruiter role, drag-and-drop & transition endpoint are blocked (403)
+        $movePerm = Permission::where('slug', Permission::PIPELINE_MOVE)->firstOrFail();
+        $this->recruiter1->role->permissions()->detach($movePerm->id);
+        $this->recruiter1->load('role.permissions');
+
+        $this->assertFalse($this->recruiter1->canMovePipelineStages());
+        $this->actingAs($this->recruiter1)->get("/jobs/{$job->id}")
+            ->assertOk()
+            ->assertSee('draggable="false"', false);
+
+        $this->actingAs($this->recruiter1)
+            ->postJson("/applications/{$application->id}/transition", [
+                'target_stage' => 'submitted',
+                'lock_version' => $application->fresh()->lock_version,
+            ])
+            ->assertForbidden();
+    }
 }

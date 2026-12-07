@@ -5,12 +5,13 @@
 @section('content')
 @php
     $effUser = $effectiveUser ?? auth()->user();
+    $canMoveStage = $effUser->canMovePipelineStages();
     $stageColumns = [
-        ['key' => 'leads', 'label' => 'Candidate Leads', 'stages' => ['sourced', 'called'], 'drop_stage' => 'sourced', 'next' => 'screened'],
+        ['key' => 'leads', 'label' => 'Candidate Leads', 'stages' => ['sourced', 'contacted', 'interested'], 'drop_stage' => 'sourced', 'next' => 'screened'],
         ['key' => 'internal', 'label' => 'Internal Screening', 'stages' => ['screened'], 'drop_stage' => 'screened', 'next' => 'submitted'],
         ['key' => 'screening', 'label' => 'Screening (Client)', 'stages' => ['submitted', 'client_shortlisted'], 'drop_stage' => 'submitted', 'next' => 'interview_scheduled'],
         ['key' => 'interview', 'label' => $job->interviewRoundDefinitions->first()?->round_name ?: 'Round - 1 (Interview)', 'stages' => ['interview_scheduled', 'interview_in_progress', 'selected'], 'drop_stage' => 'interview_scheduled', 'next' => 'offer_released'],
-        ['key' => 'offered', 'label' => 'Offered', 'stages' => ['offer_released', 'offer_accepted'], 'drop_stage' => 'offer_released', 'next' => 'joined'],
+        ['key' => 'offered', 'label' => 'Offered', 'stages' => ['offer_released', 'offer_accepted', 'joining_pending'], 'drop_stage' => 'offer_released', 'next' => 'joined'],
         ['key' => 'joined', 'label' => 'Joined', 'stages' => ['joined'], 'drop_stage' => 'joined', 'next' => 'joined'],
     ];
 
@@ -74,7 +75,7 @@
             'stage_label' => $app->stageLabel(),
             'next_stage' => $col['next'] ?? 'screened',
             'column' => $col['key'] ?? 'other',
-            'is_active' => ! in_array($app->pipeline_stage, ['internal_rejected', 'client_rejected', 'interview_failed', 'offer_declined', 'candidate_dropped', 'did_not_join', 'on_hold'], true),
+            'is_active' => ! in_array($app->pipeline_stage, array_keys(\App\Models\CandidateApplication::ALTERNATIVE_STATES), true),
             'recruiter_id' => (int) ($app->recruiter_id ?? 0),
             'recruiter_name' => $app->recruiter?->name ?? $cand?->assignedRecruiter?->name ?? 'Unassigned',
             'created_label' => $app->created_at?->format('jS M') ?? '',
@@ -113,6 +114,7 @@
     deleteCandidateTarget: null,
 
     // Trello-style Drag & Drop state
+    canMoveStage: @js($canMoveStage),
     draggingAppId: null,
     dragOverCol: null,
     toastMessage: '',
@@ -155,6 +157,7 @@
     },
 
     startDrag(card, event) {
+        if (!this.canMoveStage) return;
         this.draggingAppId = card.app_id;
         if (event.dataTransfer) {
             event.dataTransfer.effectAllowed = 'move';
@@ -168,6 +171,7 @@
     },
 
     async dropOnColumn(colKey, targetStage, nextStage, colLabel) {
+        if (!this.canMoveStage) return;
         const appId = this.draggingAppId;
         this.dragOverCol = null;
         this.draggingAppId = null;
@@ -433,11 +437,11 @@
 
                         <div class="min-h-[420px] space-y-3 p-3">
                             <template x-for="card in filteredByCol('{{ $col['key'] }}')" :key="card.app_id">
-                                <div draggable="true"
+                                <div draggable="{{ $canMoveStage ? 'true' : 'false' }}"
                                      @dragstart="startDrag(card, $event)"
                                      @dragend="endDrag()"
                                      @click="selectedApp = card"
-                                     class="w-full cursor-grab rounded-lg border-t-2 bg-white p-3.5 text-left text-xs shadow-xs transition hover:shadow-md active:cursor-grabbing"
+                                     class="w-full {{ $canMoveStage ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer' }} rounded-lg border-t-2 bg-white p-3.5 text-left text-xs shadow-xs transition hover:shadow-md"
                                      :class="[
                                         selectedApp && selectedApp.app_id === card.app_id
                                             ? 'border-t-emerald-500 border-x border-b border-violet-400 bg-violet-50/40 ring-1 ring-violet-300'
@@ -446,7 +450,9 @@
                                      ]">
                                     <div class="flex items-center justify-between gap-2">
                                         <div class="truncate font-bold text-slate-900" x-text="card.full_name"></div>
-                                        <span class="shrink-0 text-[10px] text-slate-300" title="Drag to move stage">⋮⋮</span>
+                                        @if($canMoveStage)
+                                            <span class="shrink-0 text-[10px] text-slate-300" title="Drag to move stage">⋮⋮</span>
+                                        @endif
                                     </div>
                                     <div class="mt-1 truncate text-[11px] text-slate-600" x-text="'📞 ' + card.phone"></div>
                                     <div class="mt-0.5 truncate text-[11px] text-slate-500" x-show="card.email" x-text="'✉ ' + card.email"></div>
@@ -510,12 +516,14 @@
                             <a :href="selectedApp.profile_url" class="text-sky-600 hover:underline">FULL PROFILE</a>
                         </div>
                         <div class="flex items-center gap-2.5">
-                            <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
-                                @csrf
-                                <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
-                                <input type="hidden" name="target_stage" value="on_hold">
-                                <button type="submit" class="text-[10px] font-bold text-amber-600 hover:underline">ON HOLD</button>
-                            </form>
+                            @if($canMoveStage)
+                                <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                    @csrf
+                                    <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                    <input type="hidden" name="target_stage" value="on_hold">
+                                    <button type="submit" class="text-[10px] font-bold text-amber-600 hover:underline">ON HOLD</button>
+                                </form>
+                            @endif
                             <button type="button"
                                     @click="deleteCandidateTarget = { id: selectedApp.candidate_id, name: selectedApp.full_name, code: selectedApp.candidate_code }"
                                     class="text-[10px] font-bold text-rose-600 hover:underline">
@@ -525,37 +533,39 @@
                     </div>
 
                     {{-- Screening Feedback 1-Click Buttons --}}
-                    <div class="space-y-2">
-                        <div class="text-xs font-bold text-slate-800">Screening Feedback</div>
-                        <div class="flex flex-wrap items-center gap-2">
-                            <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
-                                @csrf
-                                <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
-                                <input type="hidden" name="target_stage" :value="selectedApp.next_stage">
-                                <button type="submit" class="rounded-md border border-emerald-400 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
-                                    Shortlisted
-                                </button>
-                            </form>
+                    @if($canMoveStage)
+                        <div class="space-y-2">
+                            <div class="text-xs font-bold text-slate-800">Screening Feedback</div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                    @csrf
+                                    <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                    <input type="hidden" name="target_stage" :value="selectedApp.next_stage">
+                                    <button type="submit" class="rounded-md border border-emerald-400 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
+                                        Shortlisted
+                                    </button>
+                                </form>
 
-                            <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
-                                @csrf
-                                <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
-                                <input type="hidden" name="target_stage" value="client_rejected">
-                                <button type="submit" class="rounded-md border border-rose-400 bg-rose-50 px-3.5 py-1.5 text-xs font-bold text-rose-700 transition hover:bg-rose-600 hover:text-white">
-                                    Rejected
-                                </button>
-                            </form>
+                                <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                    @csrf
+                                    <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                    <input type="hidden" name="target_stage" value="rejected">
+                                    <button type="submit" class="rounded-md border border-rose-400 bg-rose-50 px-3.5 py-1.5 text-xs font-bold text-rose-700 transition hover:bg-rose-600 hover:text-white">
+                                        Rejected
+                                    </button>
+                                </form>
 
-                            <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
-                                @csrf
-                                <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
-                                <input type="hidden" name="target_stage" value="candidate_dropped">
-                                <button type="submit" class="rounded-md border border-amber-400 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-700 transition hover:bg-amber-500 hover:text-white">
-                                    Dropped
-                                </button>
-                            </form>
+                                <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                    @csrf
+                                    <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                    <input type="hidden" name="target_stage" value="dropped_out">
+                                    <button type="submit" class="rounded-md border border-amber-400 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-700 transition hover:bg-amber-500 hover:text-white">
+                                        Dropped
+                                    </button>
+                                </form>
+                            </div>
                         </div>
-                    </div>
+                    @endif
 
                     {{-- Clean Profile Snapshot --}}
                     <div class="space-y-2 border-t border-slate-100 pt-3">
