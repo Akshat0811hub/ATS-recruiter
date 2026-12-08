@@ -126,7 +126,143 @@ export function createOrbitShell() {
     };
 }
 
-document.addEventListener('alpine:init', () => Alpine.data('orbitShell', createOrbitShell));
+function createResumeAutofill() {
+    let pendingRequest;
+    const autofilled = new Map();
+    const edited = new Set();
+
+    return {
+        parsingResume: false,
+        parseMessage: '',
+        parseNotice: '',
+        parseError: '',
+        init() {
+            this.$el.addEventListener('input', this.trackEdit);
+            this.$el.addEventListener('manual-edit', this.trackManualEvent);
+        },
+        destroy() {
+            pendingRequest?.abort();
+            this.$el.removeEventListener('input', this.trackEdit);
+            this.$el.removeEventListener('manual-edit', this.trackManualEvent);
+        },
+        trackEdit(event) {
+            if (event.isTrusted && event.target.type !== 'file') {
+                edited.add(event.target);
+                autofilled.delete(event.target);
+            }
+        },
+        trackManualEvent(event) {
+            if (event.target && event.target.type !== 'file') {
+                edited.add(event.target);
+                autofilled.delete(event.target);
+            }
+        },
+        async parseResume(event) {
+            pendingRequest?.abort();
+            const form = event.currentTarget.form;
+            const reviewed = form.elements.resume_autofilled;
+            reviewed.value = '0';
+            this.parseMessage = '';
+            this.parseNotice = '';
+            this.parseError = '';
+
+            // Clear only values that came from the previous PDF; preserve all manually entered/edited values.
+            for (const [field, value] of autofilled) {
+                if (!edited.has(field) && field.value === value) {
+                    field.value = '';
+                    field.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+            }
+            autofilled.clear();
+
+            const file = event.target.files[0];
+            if (!file) {
+                pendingRequest = null;
+                this.parsingResume = false;
+                return;
+            }
+
+            const controller = new AbortController();
+            pendingRequest = controller;
+            this.parsingResume = true;
+            const body = new FormData();
+            body.append('resume_file', file);
+            body.append('_token', form.elements._token.value);
+
+            try {
+                const response = await fetch(form.dataset.resumeParseUrl, {
+                    method: 'POST',
+                    headers: { Accept: 'application/json' },
+                    body,
+                    signal: controller.signal,
+                });
+                if (response.redirected || response.status === 419) throw new Error(responseError(response));
+
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok || !result.data) {
+                    throw new Error(result.errors?.resume_file?.[0] || result.message || 'Could not read the resume. Enter the candidate details below.');
+                }
+                if (pendingRequest !== controller) return;
+
+                const {
+                    detected_fields: detected,
+                    text_status: status,
+                    is_image_only: isImageOnly,
+                    is_encrypted: isEncrypted,
+                    ocr_available: ocrAvailable,
+                    used_ocr: usedOcr,
+                    parse_notice: parseNotice,
+                    ...fields
+                } = result.data;
+
+                let keptManualCount = 0;
+                for (const [name, value] of Object.entries(fields)) {
+                    const field = form.elements.namedItem(name);
+                    if (!field || value === null || value === '') continue;
+                    if (edited.has(field) || field.value !== '') {
+                        keptManualCount++;
+                        continue;
+                    }
+
+                    field.value = String(value);
+                    field.dispatchEvent(new Event('input', { bubbles: true }));
+                    autofilled.set(field, field.value);
+                    const details = field.closest('details');
+                    if (details) details.open = true;
+                }
+                reviewed.value = '1';
+
+                if (detected?.length) {
+                    const ocrSuffix = usedOcr ? ' (via local OCR)' : '';
+                    const keptSuffix = keptManualCount > 0 ? ' Existing manual entries were kept.' : '';
+                    this.parseMessage = `Found ${detected.join(', ')} in the resume${ocrSuffix}.${keptSuffix} Review and edit before saving.`;
+                } else if (parseNotice) {
+                    this.parseNotice = parseNotice;
+                } else if (status === 'unreadable' && /\.pdf$/i.test(file.name)) {
+                    this.parseNotice = isImageOnly && !ocrAvailable
+                        ? 'This PDF appears to be image-only (scanned) and local OCR is not installed. Enter the candidate details manually below.'
+                        : 'No readable text found in this PDF. Upload a text-based copy or enter the details manually.';
+                } else {
+                    this.parseNotice = 'Resume attached, but no candidate fields were confidently detected. Enter the details manually below.';
+                }
+            } catch (error) {
+                if (error.name !== 'AbortError' && pendingRequest === controller) {
+                    this.parseError = error instanceof TypeError ? 'Could not reach the server. Re-select the resume to try again.' : error.message;
+                }
+            } finally {
+                if (pendingRequest === controller) {
+                    pendingRequest = null;
+                    this.parsingResume = false;
+                }
+            }
+        },
+    };
+}
+
+document.addEventListener('alpine:init', () => {
+    Alpine.data('orbitShell', createOrbitShell);
+    Alpine.data('resumeAutofill', createResumeAutofill);
+});
 Alpine.start();
 
 // Native form submission stays server-confirmed; prevent accidental double clicks.
@@ -160,7 +296,7 @@ document.querySelectorAll('label:not([for])').forEach((label, index) => {
     }
 });
 
-// Global strict file-size & format filter across all file inputs before upload starts.
+// Validate file selections before form-specific upload handlers run.
 document.addEventListener('change', (event) => {
     const input = event.target;
     if (!(input instanceof HTMLInputElement) || input.type !== 'file' || !input.files?.length) return;
@@ -200,7 +336,7 @@ document.addEventListener('change', (event) => {
             return;
         }
     }
-});
+}, true);
 
 // Keep keyboard focus within an open dialog.
 document.addEventListener('keydown', (event) => {

@@ -31,10 +31,14 @@
                 this.query = city;
             @endif
             this.open = false;
+            this.$nextTick(() => {
+                this.$refs.locInput?.dispatchEvent(new CustomEvent('manual-edit', { bubbles: true }));
+            });
         }
      }"
      @click.outside="open = false">
     <input type="text"
+           x-ref="locInput"
            name="{{ $name }}"
            @if($model)
                x-model="{{ $model }}"
@@ -42,7 +46,7 @@
                x-model="query"
            @endif
            @focus="open = true"
-           @input="open = true"
+           @input="if ($event.isTrusted) open = true"
            @keydown.escape="open = false"
            autocomplete="off"
            placeholder="{{ $placeholder }}"

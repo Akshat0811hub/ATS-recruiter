@@ -1,0 +1,272 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\User;
+use Database\Seeders\DatabaseSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Tests\TestCase;
+
+class ResumeParserTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_pdf_upload_reads_fragmented_text_and_resume_fields(): void
+    {
+        $user = $this->resumeRecruiter();
+        $content = <<<'PDF'
+        BT
+        /F1 20 Tf
+        1 0 0 1 45 770 Tm
+        [(!lodie) -280 (D'Souza)] TJ
+        /F1 11 Tf
+        1 0 0 1 45 740 Tm
+        (Email: elodie.) Tj [(dsouza) <406578616D706C652E636F6D>] TJ
+        0 -16 Td
+        (Phone: +91 \(987\) 654-3210) Tj
+        0 -16 Td
+        (Current Location: Navi Mumbai) Tj
+        0 -16 Td
+        (Total Experience: 4 years 6 months) Tj
+        0 -16 Td
+        (Expected CTC: INR 12,50,000) Tj
+        0 -16 Td
+        (Availability: Immediately) Tj
+        0 -16 Td
+        (Technical Skills: FMEA, SAP S/4HANA, Python) Tj
+        0 -16 Td
+        (Education) Tj
+        0 -16 Td
+        (Bachelor of Engineering) Tj
+        ET
+        PDF;
+        $resume = $this->pdfResume($content);
+
+        $response = $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume]);
+
+        $response->assertOk()->assertJsonPath('data.text_status', 'readable')
+            ->assertJsonPath('data.full_name', "Élodie D'Souza")
+            ->assertJsonPath('data.email', 'elodie.dsouza@example.com')
+            ->assertJsonPath('data.mobile_number', '9876543210')
+            ->assertJsonPath('data.current_location', 'Navi Mumbai')
+            ->assertJsonPath('data.total_experience', 4.5)
+            ->assertJsonPath('data.current_ctc', null)
+            ->assertJsonPath('data.expected_ctc', 1250000)
+            ->assertJsonPath('data.notice_period_days', 0)
+            ->assertJsonPath('data.skills_csv', 'FMEA, SAP S/4HANA, Python');
+    }
+
+    public function test_image_only_pdf_does_not_treat_filename_or_metadata_as_candidate_fields(): void
+    {
+        $user = $this->resumeRecruiter();
+        $resume = $this->pdfResume('q 400 0 0 400 40 300 cm /Im0 Do Q');
+
+        $response = $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume]);
+
+        $response->assertOk()->assertJsonPath('data.text_status', 'unreadable')
+            ->assertJsonPath('data.is_image_only', true)
+            ->assertJsonPath('data.full_name', null)
+            ->assertJsonPath('data.email', null)
+            ->assertJsonPath('data.detected_fields', []);
+        $this->assertNotEmpty($response->json('data.parse_notice'));
+    }
+
+    public function test_two_column_interleaved_pdf_extracts_clean_fields_without_mixing_columns(): void
+    {
+        $user = $this->resumeRecruiter();
+        // Left sidebar at x=35 and right main column at x=230 sharing the exact same Y coordinates.
+        $content = <<<'PDF'
+        BT
+        /F1 11 Tf
+        1 0 0 1 35 740 Tm (CONTACT) Tj
+        1 0 0 1 230 740 Tm /F1 18 Tf (Rohan Sharma) Tj
+        /F1 11 Tf
+        1 0 0 1 35 720 Tm (Mob: +91-98111-22334) Tj
+        1 0 0 1 230 720 Tm (Senior Backend Developer) Tj
+        1 0 0 1 35 700 Tm (rohan.dev92@example.com) Tj
+        1 0 0 1 230 700 Tm (Total Experience: 3 yrs 6 mos) Tj
+        1 0 0 1 35 680 Tm (Location: Gurugram) Tj
+        1 0 0 1 230 680 Tm (Current CTC: 8.5 LPA) Tj
+        1 0 0 1 35 660 Tm (Immediate Joiner) Tj
+        1 0 0 1 230 660 Tm (Expected CTC: INR 12,00,000) Tj
+        1 0 0 1 35 640 Tm (Technical Skills) Tj
+        1 0 0 1 35 622 Tm (Languages: PHP, Python) Tj
+        1 0 0 1 35 604 Tm (Frameworks: Laravel, React) Tj
+        ET
+        PDF;
+        $resume = $this->pdfResume($content);
+
+        $response = $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.text_status', 'readable')
+            ->assertJsonPath('data.full_name', 'Rohan Sharma')
+            ->assertJsonPath('data.mobile_number', '9811122334')
+            ->assertJsonPath('data.email', 'rohan.dev92@example.com')
+            ->assertJsonPath('data.current_location', 'Gurugram')
+            ->assertJsonPath('data.total_experience', 3.5)
+            ->assertJsonPath('data.current_ctc', 850000)
+            ->assertJsonPath('data.expected_ctc', 1200000)
+            ->assertJsonPath('data.notice_period_days', 0)
+            ->assertJsonPath('data.skills_csv', 'PHP, Python, Laravel, React');
+    }
+
+    public function test_multipage_word_browser_pdf_with_reused_f1_font_names_decodes_both_pages(): void
+    {
+        $user = $this->resumeRecruiter();
+
+        $cmap1 = <<<'PDF'
+        /CIDInit /ProcSet findresource begin
+        12 dict begin begincmap
+        1 begincodespacerange <20> <7E> endcodespacerange
+        1 beginbfrange <20> <7E> <0020> endbfrange
+        endcmap CMapName currentdict /CMap defineresource pop end end
+        PDF;
+        $cmap2 = $cmap1;
+
+        $page1Stream = gzcompress("BT\n/F1 16 Tf\n1 0 0 1 40 750 Tm (Meera Nair) Tj\n/F1 11 Tf\n1 0 0 1 40 725 Tm (Phone: 09876501234) Tj\n1 0 0 1 40 705 Tm (meera.nair@example.com) Tj\nET");
+        $page2Stream = gzcompress("BT\n/F1 11 Tf\n1 0 0 1 40 740 Tm (Current Location: Bengaluru) Tj\n1 0 0 1 40 720 Tm (Expected CTC: 15 LPA) Tj\n1 0 0 1 40 700 Tm (Notice Period: 2 months) Tj\nET");
+
+        // Page 1 uses /F1 -> obj 5 (indirect /Resources 4 0 R); Page 2 also uses /F1 -> obj 9 (indirect /Resources 8 0 R).
+        $objects = [
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Count 2 /Kids [3 0 R 7 0 R] >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources 4 0 R /Contents 6 0 R >>',
+            '<< /Font << /F1 5 0 R >> >>',
+            '<< /Type /Font /Subtype /Type0 /BaseFont /Calibri /ToUnicode 11 0 R >>',
+            '<< /Length '.strlen($page1Stream)." /Filter /FlateDecode >>\nstream\n".$page1Stream."\nendstream",
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources 8 0 R /Contents 10 0 R >>',
+            '<< /Font << /F1 9 0 R >> >>',
+            '<< /Type /Font /Subtype /Type0 /BaseFont /Calibri /ToUnicode 12 0 R >>',
+            '<< /Length '.strlen($page2Stream)." /Filter /FlateDecode >>\nstream\n".$page2Stream."\nendstream",
+            '<< /Length '.strlen($cmap1)." >>\nstream\n".$cmap1."\nendstream",
+            '<< /Length '.strlen($cmap2)." >>\nstream\n".$cmap2."\nendstream",
+        ];
+
+        $pdf = "%PDF-1.4\n";
+        $xref = "0000000000 65535 f \n";
+        foreach ($objects as $index => $object) {
+            $xref .= sprintf("%010d 00000 n \n", strlen($pdf));
+            $pdf .= ($index + 1)." 0 obj\n{$object}\nendobj\n";
+        }
+        $xrefOffset = strlen($pdf);
+        $size = count($objects) + 1;
+        $pdf .= "xref\n0 {$size}\n{$xref}trailer\n<< /Size {$size} /Root 1 0 R >>\nstartxref\n{$xrefOffset}\n%%EOF\n";
+
+        $resume = UploadedFile::fake()->createWithContent('NotCandidateName.pdf', $pdf);
+
+        $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', 'Meera Nair')
+            ->assertJsonPath('data.mobile_number', '9876501234')
+            ->assertJsonPath('data.email', 'meera.nair@example.com')
+            ->assertJsonPath('data.current_location', 'Bengaluru')
+            ->assertJsonPath('data.current_ctc', null)
+            ->assertJsonPath('data.expected_ctc', 1500000)
+            ->assertJsonPath('data.notice_period_days', 60);
+    }
+
+    public function test_pdf_upload_prefers_the_name_supported_by_the_resume_email_over_sidebar_text(): void
+    {
+        $user = $this->resumeRecruiter();
+        $resume = $this->pdfResume(<<<'PDF'
+        BT
+        /F1 11 Tf
+        35 730 Td
+        (Customer Success) Tj
+        0 -16 Td
+        (Account Management) Tj
+        0 -16 Td
+        (Salesforce) Tj
+        ET
+        BT
+        /F1 16 Tf
+        220 730 Td
+        (Ananya Kumar) Tj
+        0 -16 Td
+        (ananya.kumar@example.com) Tj
+        ET
+        PDF);
+
+        $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', 'Ananya Kumar');
+    }
+
+    public function test_saving_directly_with_a_pdf_keeps_manual_details_and_fills_zero_day_notice(): void
+    {
+        Storage::fake('local');
+        $user = $this->resumeRecruiter();
+        $resume = $this->pdfResume(<<<'PDF'
+        BT
+        /F1 13 Tf
+        45 740 Td
+        (Ananya Kumar) Tj
+        0 -16 Td
+        (Mobile: 9876543210) Tj
+        0 -16 Td
+        (Current Salary: INR 60,000 per month) Tj
+        0 -16 Td
+        (Notice Period: Immediate) Tj
+        ET
+        PDF);
+
+        $this->actingAs($user)->post(route('candidates.store'), [
+            'full_name' => 'Ananya Gupta',
+            'resume_file' => $resume,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->assertDatabaseHas('candidates', [
+            'full_name' => 'Ananya Gupta',
+            'mobile_number' => '9876543210',
+            'current_ctc' => 720000,
+            'notice_period_days' => 0,
+        ]);
+    }
+
+    private function resumeRecruiter(): User
+    {
+        (new DatabaseSeeder)->seedCoreFoundation();
+
+        return User::where('email', 'admin@orbitouch-hr.com')->firstOrFail();
+    }
+
+    private function pdfResume(string $pageContent): UploadedFile
+    {
+        $cmap = <<<'PDF'
+        /CIDInit /ProcSet findresource begin
+        12 dict begin begincmap
+        /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+        /CMapName /ResumeMap def /CMapType 2 def
+        1 begincodespacerange <20> <7E> endcodespacerange
+        1 beginbfrange <20> <7E> <0020> endbfrange
+        1 beginbfchar <21> <00C9> endbfchar
+        endcmap CMapName currentdict /CMap defineresource pop end end
+        PDF;
+        $stream = gzcompress($pageContent);
+        $image = "\x20\x40\x60";
+        $objects = [
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> /XObject << /Im0 7 0 R >> >> /Contents 5 0 R >>',
+            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>',
+            '<< /Length '.strlen($stream)." /Filter /FlateDecode >>\nstream\n".$stream."\nendstream",
+            '<< /Length '.strlen($cmap)." >>\nstream\n".$cmap."\nendstream",
+            '<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>'."\nstream\n".$image."\nendstream",
+            '<< /Title (Random Applicant) /Author (designer@example.com) >>',
+        ];
+        $pdf = "%PDF-1.4\n";
+        $xref = "0000000000 65535 f \n";
+        foreach ($objects as $index => $object) {
+            $xref .= sprintf("%010d 00000 n \n", strlen($pdf));
+            $pdf .= ($index + 1)." 0 obj\n{$object}\nendobj\n";
+        }
+        $xrefOffset = strlen($pdf);
+        $size = count($objects) + 1;
+        $pdf .= "xref\n0 {$size}\n{$xref}trailer\n<< /Size {$size} /Root 1 0 R /Info 8 0 R >>\nstartxref\n{$xrefOffset}\n%%EOF\n";
+
+        return UploadedFile::fake()->createWithContent('Different Person.pdf', $pdf);
+    }
+}

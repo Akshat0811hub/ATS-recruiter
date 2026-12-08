@@ -134,12 +134,12 @@ class CandidateController extends Controller
     public function store(Request $request)
     {
         // Auto-fetch Name, Phone, Email & CTC from uploaded resume if left blank by recruiter
-        if ($request->hasFile('resume_file') && $request->file('resume_file')->isValid()) {
+        if (! $request->boolean('resume_autofilled') && $request->hasFile('resume_file') && $request->file('resume_file')->isValid()) {
             try {
                 $parsed = $this->resumeParserService->parseUploadedFile($request->file('resume_file'));
                 $merge = [];
                 foreach (['full_name', 'mobile_number', 'email', 'current_ctc', 'expected_ctc', 'total_experience', 'notice_period_days', 'current_location', 'skills_csv'] as $key) {
-                    if (! $request->filled($key) && ! empty($parsed[$key])) {
+                    if (! $request->filled($key) && $parsed[$key] !== null && $parsed[$key] !== '') {
                         $merge[$key] = $parsed[$key];
                     }
                 }

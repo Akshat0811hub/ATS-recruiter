@@ -120,21 +120,6 @@
     toastMessage: '',
     toastType: 'success',
 
-    // Quick Add Drawer state (auto-populated by Resume Upload!)
-    parsingResume: false,
-    parseMessage: '',
-    parseError: '',
-    quickPhone: '',
-    quickName: '',
-    quickEmail: '',
-    quickSource: 'By Recruiter',
-    quickLocation: '',
-    quickExp: '',
-    quickCurrentCtc: '',
-    quickExpectedCtc: '',
-    quickNotice: '',
-    quickSkills: '',
-
     init() {
         const firstActive = this.apps.find(a => a.is_active) || this.apps[0] || null;
         this.selectedApp = firstActive;
@@ -226,47 +211,6 @@
         }
     },
 
-    async parseQuickResume(event) {
-        const file = event.target.files[0];
-        if (!file) return;
-        this.parsingResume = true;
-        this.parseMessage = 'Reading resume & auto-fetching Name, Phone, Email...';
-        this.parseError = '';
-
-        const fd = new FormData();
-        fd.append('resume_file', file);
-        fd.append('_token', document.querySelector('meta[name=csrf-token]').content);
-
-        try {
-            const res = await fetch('{{ route('candidates.parse-resume') }}', { method: 'POST', body: fd });
-            const json = await res.json();
-            if (json.ok && json.data) {
-                const d = json.data;
-                if (d.mobile_number) this.quickPhone = d.mobile_number;
-                if (d.full_name) this.quickName = d.full_name;
-                if (d.email) this.quickEmail = d.email;
-                if (d.current_location) this.quickLocation = d.current_location;
-                if (d.total_experience !== null && d.total_experience !== undefined) this.quickExp = d.total_experience;
-                if (d.current_ctc) this.quickCurrentCtc = d.current_ctc;
-                if (d.expected_ctc) this.quickExpectedCtc = d.expected_ctc;
-                if (d.notice_period_days !== null && d.notice_period_days !== undefined) this.quickNotice = d.notice_period_days;
-                if (d.skills_csv) this.quickSkills = d.skills_csv;
-
-                const fetched = [d.full_name ? 'Name' : null, d.mobile_number ? 'Phone' : null, d.email ? 'Email' : null, d.current_ctc ? 'CTC' : null].filter(Boolean);
-                this.parseMessage = fetched.length
-                    ? '✓ Auto-fetched ' + fetched.join(', ') + ' from ' + file.name
-                    : 'Resume attached (' + file.name + '). Please fill any missing fields below.';
-            } else {
-                this.parseError = 'Resume attached, please enter details below.';
-                this.parseMessage = '';
-            }
-        } catch (e) {
-            this.parseError = 'Resume attached, please enter details below.';
-            this.parseMessage = '';
-        } finally {
-            this.parsingResume = false;
-        }
-    }
 }" class="space-y-4">
 
     {{-- Top IntelloHire Applicant Tracker Header Bar --}}
@@ -609,26 +553,21 @@
                 <button type="button" @click="showAddDrawer = false" class="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">✕</button>
             </div>
 
-            <form method="POST" action="{{ route('candidates.store') }}" enctype="multipart/form-data" class="flex flex-1 flex-col overflow-y-auto p-5 text-xs space-y-4">
+            <form method="POST" action="{{ route('candidates.store') }}" enctype="multipart/form-data" x-data="resumeAutofill" data-resume-parse-url="{{ route('candidates.parse-resume') }}" @submit="if (parsingResume) $event.preventDefault()" class="flex flex-1 flex-col overflow-y-auto p-5 text-xs space-y-4">
                 @csrf
                 <input type="hidden" name="job_requirement_id" value="{{ $job->id }}">
                 <input type="hidden" name="quick_attach_existing" value="1">
-                <input type="hidden" name="current_location" :value="quickLocation">
-                <input type="hidden" name="total_experience" :value="quickExp">
-                <input type="hidden" name="current_ctc" :value="quickCurrentCtc">
-                <input type="hidden" name="expected_ctc" :value="quickExpectedCtc">
-                <input type="hidden" name="notice_period_days" :value="quickNotice">
-                <input type="hidden" name="skills_csv" :value="quickSkills">
+                <input type="hidden" name="resume_autofilled" value="0">
 
-                {{-- Full-Width Green Upload Resume Button (Auto-Fetches Name, Phone, Email!) --}}
                 <div>
                     <label class="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700">
                         <span x-show="!parsingResume">⬆ Upload Resume (Auto-Fill)</span>
                         <span x-show="parsingResume" x-cloak>⏳ Reading Resume...</span>
-                        <input type="file" name="resume_file" accept=".pdf,.doc,.docx,.rtf,.txt" class="hidden" @change="parseQuickResume($event)">
+                        <input type="file" name="resume_file" accept=".pdf,.doc,.docx,.rtf,.txt" class="hidden" @change="parseResume($event)">
                     </label>
-                    <p x-show="parseMessage" x-cloak class="mt-1.5 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700" x-text="parseMessage"></p>
-                    <p x-show="parseError" x-cloak class="mt-1.5 text-[11px] text-amber-600" x-text="parseError"></p>
+                    <p role="status" x-show="parseMessage" x-cloak class="mt-1.5 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700" x-text="parseMessage"></p>
+                    <p role="status" x-show="parseNotice" x-cloak class="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800" x-text="parseNotice"></p>
+                    <p role="alert" x-show="parseError" x-cloak class="mt-1.5 text-[11px] text-rose-600" x-text="parseError"></p>
                 </div>
 
                 <div class="border-t border-slate-100 pt-3">
@@ -637,22 +576,22 @@
                     <div class="space-y-3.5">
                         <div>
                             <label class="mb-1 block font-semibold text-slate-700">Phone Number <span class="text-rose-600">*</span></label>
-                            <input type="tel" name="mobile_number" x-model="quickPhone" required placeholder="Phone number (auto-filled from resume)" class="field text-xs">
+                            <input type="tel" name="mobile_number" value="{{ old('mobile_number') }}" required placeholder="Phone number (auto-filled from resume)" class="field text-xs">
                         </div>
 
                         <div>
                             <label class="mb-1 block font-semibold text-slate-700">Full Name <span class="text-rose-600">*</span></label>
-                            <input type="text" name="full_name" x-model="quickName" required placeholder="Candidate name (auto-filled from resume)" class="field text-xs">
+                            <input type="text" name="full_name" value="{{ old('full_name') }}" required placeholder="Candidate name (auto-filled from resume)" class="field text-xs">
                         </div>
 
                         <div>
                             <label class="mb-1 block font-semibold text-slate-700">Email Id</label>
-                            <input type="email" name="email" x-model="quickEmail" placeholder="Email ID (auto-filled from resume)" class="field text-xs">
+                            <input type="email" name="email" value="{{ old('email') }}" placeholder="Email ID (auto-filled from resume)" class="field text-xs">
                         </div>
 
                         <div>
                             <label class="mb-1 block font-semibold text-slate-700">Source</label>
-                            <select name="source" x-model="quickSource" class="field text-xs">
+                            <select name="source" class="field text-xs">
                                 @foreach(['By Recruiter', 'Naukri', 'Shine', 'LinkedIn', 'Indeed', 'Foundit', 'Reference', 'Walk-in', 'Other'] as $srcOpt)
                                     <option value="{{ $srcOpt }}">{{ $srcOpt }}</option>
                                 @endforeach
@@ -661,7 +600,24 @@
                     </div>
                 </div>
 
-                <button type="submit" class="mt-2 w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700">
+                <details class="rounded-lg border border-slate-200 p-3">
+                    <summary class="cursor-pointer font-semibold text-slate-700">Experience, salary & other details</summary>
+                    <div class="mt-3 grid grid-cols-2 gap-3">
+                        @foreach([
+                            ['current_location', 'Current location', 'text', null],
+                            ['total_experience', 'Total experience (years)', 'number', '0.1'],
+                            ['current_ctc', 'Current annual CTC (INR)', 'number', '1'],
+                            ['expected_ctc', 'Expected annual CTC (INR)', 'number', '1'],
+                            ['notice_period_days', 'Notice period (days)', 'number', '1'],
+                            ['skills_csv', 'Skills', 'text', null],
+                        ] as [$field, $label, $type, $step])
+                            <label>{{ $label }}
+                                <input type="{{ $type }}" name="{{ $field }}" value="{{ old($field) }}" @if($step) min="0" step="{{ $step }}" @endif class="field mt-1 text-xs">
+                            </label>
+                        @endforeach
+                    </div>
+                </details>
+                <button type="submit" :disabled="parsingResume" class="mt-2 w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700">
                     Add Candidate
                 </button>
             </form>
