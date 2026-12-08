@@ -134,14 +134,18 @@ class CandidateController extends Controller
 
     public function store(Request $request)
     {
-        // Auto-fetch Name, Phone, Email & CTC from uploaded resume if left blank by recruiter
-        if (! $request->boolean('resume_autofilled') && $request->hasFile('resume_file') && $request->file('resume_file')->isValid()) {
+        // Parse uploaded resume once so both direct submits and reviewed submits capture structured experience/education metadata
+        $parsedResume = null;
+        if ($request->hasFile('resume_file') && $request->file('resume_file')->isValid()) {
             try {
-                $parsed = $this->resumeParserService->parseUploadedFile($request->file('resume_file'));
+                $parsedResume = $this->resumeParserService->parseUploadedFile($request->file('resume_file'));
+                $fillKeys = $request->boolean('resume_autofilled')
+                    ? ['current_employer', 'current_designation', 'qualifications', 'preferred_location']
+                    : ['full_name', 'mobile_number', 'email', 'current_employer', 'current_designation', 'qualifications', 'preferred_location', 'current_ctc', 'expected_ctc', 'total_experience', 'notice_period_days', 'current_location', 'skills_csv'];
                 $merge = [];
-                foreach (['full_name', 'mobile_number', 'email', 'current_ctc', 'expected_ctc', 'total_experience', 'notice_period_days', 'current_location', 'skills_csv'] as $key) {
-                    if (! $request->filled($key) && $parsed[$key] !== null && $parsed[$key] !== '') {
-                        $merge[$key] = $parsed[$key];
+                foreach ($fillKeys as $key) {
+                    if (! $request->filled($key) && isset($parsedResume[$key]) && $parsedResume[$key] !== null && $parsedResume[$key] !== '') {
+                        $merge[$key] = $parsedResume[$key];
                     }
                 }
                 if (! empty($merge)) {
@@ -304,7 +308,7 @@ class CandidateController extends Controller
                 ->with('duplicate_warning', "Candidate already exists: {$existing->full_name} ({$existing->candidate_code}) — currently in {$whereText}.");
         }
 
-        return DB::transaction(function () use ($request, $data, $resumeChecksum) {
+        return DB::transaction(function () use ($request, $data, $resumeChecksum, $parsedResume) {
             $tags = ! empty($data['tags_csv'])
                 ? array_values(array_filter(array_map('trim', explode(',', $data['tags_csv']))))
                 : [];
@@ -313,10 +317,26 @@ class CandidateController extends Controller
             $totalExp = isset($data['total_experience']) && $data['total_experience'] !== null ? (float) $data['total_experience'] : 0.0;
             $relevantExp = isset($data['relevant_experience']) && $data['relevant_experience'] !== null ? (float) $data['relevant_experience'] : $totalExp;
 
+            $customFieldsData = [];
+            if (is_array($parsedResume)) {
+                if (! empty($parsedResume['experiences']) && is_array($parsedResume['experiences'])) {
+                    $customFieldsData['experiences'] = $parsedResume['experiences'];
+                }
+                if (! empty($parsedResume['academics']) && is_array($parsedResume['academics'])) {
+                    $customFieldsData['academics'] = $parsedResume['academics'];
+                }
+                foreach (['linkedin_url', 'naukri_url', 'portfolio_url', 'gender'] as $metaKey) {
+                    if (! empty($parsedResume[$metaKey])) {
+                        $customFieldsData[$metaKey] = $parsedResume[$metaKey];
+                    }
+                }
+            }
+
             $candidate = Candidate::create([
                 'full_name' => $data['full_name'],
                 'mobile_number' => $data['mobile_number'],
                 'alternate_number' => $data['alternate_number'] ?? null,
+                'custom_fields_data' => $customFieldsData !== [] ? $customFieldsData : null,
                 'email' => $data['email'] ?? null,
                 'current_location' => $data['current_location'] ?? null,
                 'preferred_location' => $data['preferred_location'] ?? null,

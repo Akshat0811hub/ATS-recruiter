@@ -23,9 +23,30 @@
         $curLacs = $cand->current_ctc ? round(((float) $cand->current_ctc) / 100000, 2) : '';
         $expLacs = $cand->expected_ctc ? round(((float) $cand->expected_ctc) / 100000, 2) : '';
         $hike = $custom['hike_percent'] ?? (($curLacs > 0 && $expLacs > 0) ? round((($expLacs - $curLacs) / $curLacs) * 100) : '');
-        $experiences = ! empty($custom['experiences']) ? $custom['experiences'] : [
-            ['company' => $cand->current_employer ?? '', 'title' => $cand->current_designation ?? '', 'from' => '', 'until' => ''],
-        ];
+        $normalizeMonth = function ($raw) {
+            $raw = trim((string) $raw);
+            if ($raw === '' || preg_match('/^\d{4}-\d{2}$/', $raw)) {
+                return $raw;
+            }
+            if (preg_match('/^(0?[1-9]|1[0-2])[\/\-](\d{4})$/', $raw, $m)) {
+                return $m[2].'-'.str_pad($m[1], 2, '0', STR_PAD_LEFT);
+            }
+            if (preg_match('/^(\d{4})$/', $raw, $m)) {
+                return $m[1].'-01';
+            }
+
+            return '';
+        };
+        $experiences = ! empty($custom['experiences'])
+            ? array_map(fn ($e) => [
+                'company' => $e['company'] ?? '',
+                'title' => $e['title'] ?? '',
+                'from' => $normalizeMonth($e['from'] ?? ''),
+                'until' => $normalizeMonth($e['until'] ?? ''),
+            ], $custom['experiences'])
+            : [
+                ['company' => $cand->current_employer ?? '', 'title' => $cand->current_designation ?? '', 'from' => '', 'until' => ''],
+            ];
         $academics = ! empty($custom['academics']) ? $custom['academics'] : [
             ['education' => $cand->qualifications ?? '', 'college' => '', 'passing_year' => ''],
         ];

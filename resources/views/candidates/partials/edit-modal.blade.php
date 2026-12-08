@@ -19,6 +19,72 @@
             <form method="POST"
                   :action="'{{ url('/candidates') }}/' + editCandidate.id"
                   enctype="multipart/form-data"
+                  x-data="{
+                      editParsingResume: false,
+                      editParseMessage: '',
+                      editParseNotice: '',
+                      async parseEditResume(event) {
+                          const file = event.target.files?.[0];
+                          if (!file) return;
+                          editCandidate.new_resume_name = file.name;
+                          editCandidate.resume_filename = file.name;
+                          this.editParsingResume = true;
+                          this.editParseMessage = '';
+                          this.editParseNotice = '';
+                          const fd = new FormData();
+                          fd.append('resume_file', file);
+                          fd.append('_token', document.querySelector('meta[name=csrf-token]')?.content || '');
+                          try {
+                              const res = await fetch('{{ route('candidates.parse-resume') }}', { method: 'POST', headers: { Accept: 'application/json' }, body: fd });
+                              const json = await res.json().catch(() => ({}));
+                              const d = json.data;
+                              if (!res.ok || !d) {
+                                  this.editParseNotice = 'Resume attached. Review or edit details below.';
+                                  return;
+                              }
+                              const fillIfBlank = (key, val) => {
+                                  if (val !== null && val !== undefined && val !== '' && (editCandidate[key] === null || editCandidate[key] === undefined || String(editCandidate[key]).trim() === '')) {
+                                      editCandidate[key] = String(val);
+                                  }
+                              };
+                              fillIfBlank('full_name', d.full_name);
+                              fillIfBlank('mobile_number', d.mobile_number);
+                              fillIfBlank('email', d.email);
+                              fillIfBlank('current_location', d.current_location);
+                              fillIfBlank('preferred_location', d.preferred_location);
+                              fillIfBlank('total_experience', d.total_experience);
+                              fillIfBlank('notice_period_days', d.notice_period_days);
+                              fillIfBlank('skills_csv', d.skills_csv);
+                              fillIfBlank('linkedin_url', d.linkedin_url);
+                              fillIfBlank('naukri_url', d.naukri_url);
+                              fillIfBlank('portfolio_url', d.portfolio_url);
+                              fillIfBlank('gender', d.gender);
+                              if (d.current_ctc && !editCandidate.current_ctc_lakhs) {
+                                  editCandidate.current_ctc_lakhs = String(Number((Number(d.current_ctc) / 100000).toFixed(2)));
+                              }
+                              if (d.expected_ctc && !editCandidate.expected_ctc_lakhs) {
+                                  editCandidate.expected_ctc_lakhs = String(Number((Number(d.expected_ctc) / 100000).toFixed(2)));
+                              }
+                              const hasFilledExp = Array.isArray(editCandidate.experiences) && editCandidate.experiences.some(e => (e.company || '').trim() !== '' || (e.title || '').trim() !== '');
+                              if (!hasFilledExp && Array.isArray(d.experiences) && d.experiences.length > 0) {
+                                  editCandidate.experiences = d.experiences;
+                              }
+                              const hasFilledAcad = Array.isArray(editCandidate.academics) && editCandidate.academics.some(a => (a.education || '').trim() !== '' || (a.college || '').trim() !== '');
+                              if (!hasFilledAcad && Array.isArray(d.academics) && d.academics.length > 0) {
+                                  editCandidate.academics = d.academics;
+                              }
+                              if (d.detected_fields?.length) {
+                                  this.editParseMessage = 'Auto-fetched from resume: ' + d.detected_fields.join(', ') + '. Review and click Save.';
+                              } else if (d.parse_notice) {
+                                  this.editParseNotice = d.parse_notice;
+                              }
+                          } catch {
+                              this.editParseNotice = 'Resume attached. Review or edit details below.';
+                          } finally {
+                              this.editParsingResume = false;
+                          }
+                      }
+                  }"
                   class="flex flex-1 flex-col overflow-hidden text-xs">
                 @csrf
                 @method('PUT')
@@ -26,31 +92,36 @@
 
                 <div class="flex-1 space-y-5 overflow-y-auto px-6 py-5">
                     {{-- Top Resume Upload & Rename Strip --}}
-                    <div class="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                        <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-emerald-700">
-                            <span>⬆ Upload Resume</span>
-                            <input type="file" name="resume_file" accept=".pdf,.doc,.docx,.rtf,.txt" class="hidden"
-                                   @change="editCandidate.new_resume_name = $event.target.files[0]?.name || ''; if (editCandidate.new_resume_name) editCandidate.resume_filename = editCandidate.new_resume_name;">
-                        </label>
-                        <template x-if="editCandidate.new_resume_name">
-                            <span class="font-semibold text-emerald-700" x-text="'Selected: ' + editCandidate.new_resume_name"></span>
-                        </template>
-                        <template x-if="!editCandidate.new_resume_name && editCandidate.resume_url">
-                            <a :href="editCandidate.resume_url" target="_blank" class="inline-flex items-center gap-1.5 font-semibold text-sky-600 hover:underline">
-                                <span x-text="editCandidate.resume_filename || 'View Current Resume'"></span>
-                                <span>↗</span>
-                            </a>
-                        </template>
-                        <template x-if="editCandidate.resume_url || editCandidate.new_resume_name">
-                            <div class="flex min-w-[220px] flex-1 items-center gap-2 sm:justify-end">
-                                <label class="whitespace-nowrap text-[11px] font-semibold text-slate-600">Rename Resume:</label>
-                                <input type="text"
-                                       name="resume_display_name"
-                                       x-model="editCandidate.resume_filename"
-                                       placeholder="e.g. Priya_Yadav_Resume.pdf"
-                                       class="field max-w-xs py-1 text-xs">
-                            </div>
-                        </template>
+                    <div class="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                        <div class="flex flex-wrap items-center gap-3">
+                            <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-emerald-700">
+                                <span x-show="!editParsingResume">⬆ Upload Resume (Auto-Fill)</span>
+                                <span x-show="editParsingResume" x-cloak>⏳ Reading Resume...</span>
+                                <input type="file" name="resume_file" accept=".pdf,.doc,.docx,.rtf,.txt" class="hidden"
+                                       @change="parseEditResume($event)">
+                            </label>
+                            <template x-if="editCandidate.new_resume_name">
+                                <span class="font-semibold text-emerald-700" x-text="'Selected: ' + editCandidate.new_resume_name"></span>
+                            </template>
+                            <template x-if="!editCandidate.new_resume_name && editCandidate.resume_url">
+                                <a :href="editCandidate.resume_url" target="_blank" class="inline-flex items-center gap-1.5 font-semibold text-sky-600 hover:underline">
+                                    <span x-text="editCandidate.resume_filename || 'View Current Resume'"></span>
+                                    <span>↗</span>
+                                </a>
+                            </template>
+                            <template x-if="editCandidate.resume_url || editCandidate.new_resume_name">
+                                <div class="flex min-w-[220px] flex-1 items-center gap-2 sm:justify-end">
+                                    <label class="whitespace-nowrap text-[11px] font-semibold text-slate-600">Rename Resume:</label>
+                                    <input type="text"
+                                           name="resume_display_name"
+                                           x-model="editCandidate.resume_filename"
+                                           placeholder="e.g. Priya_Yadav_Resume.pdf"
+                                           class="field max-w-xs py-1 text-xs">
+                                </div>
+                            </template>
+                        </div>
+                        <p x-show="editParseMessage" x-cloak x-text="editParseMessage" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-800"></p>
+                        <p x-show="editParseNotice" x-cloak x-text="editParseNotice" class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800"></p>
                     </div>
 
                     {{-- Row 1: Name, Phone, Email --}}
@@ -165,12 +236,12 @@
                                     <input type="text" :name="'experiences[' + eIdx + '][title]'" x-model="exp.title" placeholder="Role / Designation" class="field text-xs">
                                 </div>
                                 <div class="sm:col-span-2">
-                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">From</label>
-                                    <input type="text" :name="'experiences[' + eIdx + '][from]'" x-model="exp.from" placeholder="MM/YYYY" class="field text-xs">
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">From (Month/Year)</label>
+                                    <input type="month" :name="'experiences[' + eIdx + '][from]'" x-model="exp.from" class="field text-xs">
                                 </div>
                                 <div class="sm:col-span-2">
-                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Until</label>
-                                    <input type="text" :name="'experiences[' + eIdx + '][until]'" x-model="exp.until" placeholder="Blank if current" class="field text-xs">
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Until <span class="font-normal text-slate-400">(blank = current)</span></label>
+                                    <input type="month" :name="'experiences[' + eIdx + '][until]'" x-model="exp.until" class="field text-xs">
                                 </div>
                                 <div class="sm:col-span-1">
                                     <button type="button" @click="editCandidate.experiences.splice(eIdx, 1)" class="w-full rounded-lg bg-rose-600 px-2 py-2 text-[11px] font-bold text-white hover:bg-rose-700">

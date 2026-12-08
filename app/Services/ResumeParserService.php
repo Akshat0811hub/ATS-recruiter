@@ -131,7 +131,14 @@ class ResumeParserService
         $totalExperience = $this->extractExperience($flat);
         $noticeDays = $this->extractNoticePeriod($flat);
         $location = $this->extractLocation($flat, $lines);
+        $preferredLocation = $this->extractPreferredLocation($flat);
         $skills = $this->extractSkills($lines, $flat);
+        $experiences = $this->extractExperiences($lines);
+        $academics = $this->extractAcademics($lines);
+        [$currentEmployer, $currentDesignation] = $this->extractEmployerAndDesignation($flat, $experiences);
+        $qualifications = $this->extractQualifications($flat, $academics);
+        $links = $this->extractSocialLinks($flat);
+        $gender = $this->extractGender($flat);
 
         $detected = [];
         if ($fullName) {
@@ -142,6 +149,12 @@ class ResumeParserService
         }
         if ($email) {
             $detected[] = 'Email';
+        }
+        if ($currentEmployer) {
+            $detected[] = 'Company';
+        }
+        if ($currentDesignation) {
+            $detected[] = 'Role';
         }
         if ($currentCtc !== null) {
             $detected[] = 'Current CTC';
@@ -158,6 +171,9 @@ class ResumeParserService
         if ($location) {
             $detected[] = 'Location';
         }
+        if ($qualifications) {
+            $detected[] = 'Education';
+        }
         if (! empty($skills)) {
             $detected[] = 'Skills';
         }
@@ -166,12 +182,22 @@ class ResumeParserService
             'full_name' => $fullName,
             'mobile_number' => $phone,
             'email' => $email,
+            'current_employer' => $currentEmployer,
+            'current_designation' => $currentDesignation,
+            'qualifications' => $qualifications,
             'current_ctc' => $currentCtc,
             'expected_ctc' => $expectedCtc,
             'total_experience' => $totalExperience,
             'notice_period_days' => $noticeDays,
             'current_location' => $location,
+            'preferred_location' => $preferredLocation,
             'skills_csv' => implode(', ', $skills),
+            'experiences' => $experiences,
+            'academics' => $academics,
+            'linkedin_url' => $links['linkedin_url'],
+            'naukri_url' => $links['naukri_url'],
+            'portfolio_url' => $links['portfolio_url'],
+            'gender' => $gender,
             'detected_fields' => $detected,
         ];
     }
@@ -538,5 +564,264 @@ class ResumeParserService
         }
 
         return array_values(array_unique($cities));
+    }
+
+    /**
+     * Extract structured work history entries (company, title, from YYYY-MM, until YYYY-MM or '').
+     *
+     * @param  list<string>  $lines
+     * @return list<array{company: string, title: string, from: string, until: string}>
+     */
+    private function extractExperiences(array $lines): array
+    {
+        $monthMap = [
+            'jan' => '01', 'january' => '01', 'feb' => '02', 'february' => '02',
+            'mar' => '03', 'march' => '03', 'apr' => '04', 'april' => '04',
+            'may' => '05', 'jun' => '06', 'june' => '06', 'jul' => '07', 'july' => '07',
+            'aug' => '08', 'august' => '08', 'sep' => '09', 'sept' => '09', 'september' => '09',
+            'oct' => '10', 'october' => '10', 'nov' => '11', 'november' => '11',
+            'dec' => '12', 'december' => '12',
+        ];
+
+        $dateToken = '(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?[\h,\-\/]+\d{4}|(?:0?[1-9]|1[0-2])[\/\-]\d{4}|(?:19|20)\d{2})';
+        $endToken = '(?:'.$dateToken.'|Present|Current|Till\h+Date|Now|Ongoing)';
+        $rangeRegex = '/('.$dateToken.')\h*(?:-|–|—|to)\h*('.$endToken.')/i';
+
+        $toYearMonth = function (string $raw) use ($monthMap): string {
+            $raw = trim($raw);
+            if (preg_match('/^(?:present|current|till\h+date|now|ongoing)$/i', $raw)) {
+                return '';
+            }
+            if (preg_match('/^([A-Za-z]+)\.?[\h,\-\/]+((?:19|20)\d{2})$/', $raw, $m)) {
+                $mm = $monthMap[strtolower($m[1])] ?? '01';
+
+                return $m[2].'-'.$mm;
+            }
+            if (preg_match('/^(0?[1-9]|1[0-2])[\/\-]((?:19|20)\d{2})$/', $raw, $m)) {
+                return $m[2].'-'.str_pad($m[1], 2, '0', STR_PAD_LEFT);
+            }
+            if (preg_match('/^((?:19|20)\d{2})$/', $raw, $m)) {
+                return $m[1].'-01';
+            }
+
+            return '';
+        };
+
+        $sectionStart = 0;
+        $sectionEnd = count($lines);
+        foreach ($lines as $idx => $line) {
+            if (preg_match('/^(?:work\h+experience|professional\h+experience|employment\h+history|experience|career\h+history)\h*:?$/i', $line)) {
+                $sectionStart = $idx + 1;
+                break;
+            }
+        }
+        if ($sectionStart > 0) {
+            for ($i = $sectionStart; $i < count($lines); $i++) {
+                if (preg_match('/^(?:education|academic|qualifications?|certifications?|projects?|skills|technical\h+skills|personal\h+details|declaration|references?)\h*:?$/i', $lines[$i])) {
+                    $sectionEnd = $i;
+                    break;
+                }
+            }
+        }
+
+        $roleWords = '/\b(?:engineer|developer|manager|executive|analyst|consultant|specialist|coordinator|officer|lead|head|director|associate|assistant|architect|designer|intern|trainee|recruiter|accountant|supervisor|administrator|representative|technician|sales|hr|marketing|operations)\b/i';
+        $companyWords = '/\b(?:pvt\.?|private|limited|ltd\.?|llp|inc\.?|corp\.?|solutions|technologies|services|systems|industries|electronics|enterprises|consultants|consulting|group|infotech|india|hospital|bank|labs|motors|logistics|finance|media|retail|pharma|strips)\b/i';
+
+        $experiences = [];
+        for ($i = $sectionStart; $i < $sectionEnd && count($experiences) < 5; $i++) {
+            $line = $lines[$i];
+            if (! preg_match($rangeRegex, $line, $m)) {
+                continue;
+            }
+
+            $from = $toYearMonth($m[1]);
+            $until = $toYearMonth($m[2]);
+            if ($from === '') {
+                continue;
+            }
+
+            $withoutRange = trim(preg_replace($rangeRegex, '', $line) ?? '', " \t\n\r\0\x0B|–—-(),");
+            $company = '';
+            $title = '';
+
+            // Check same line first (e.g. "Assistant Executive - HR | Uttam Strips Limited (Mar 2025 - Present)")
+            if ($withoutRange !== '' && mb_strlen($withoutRange) <= 120) {
+                $parts = array_values(array_filter(array_map('trim', preg_split('/\h*(?:\||@|\bat\b|—|–)\h*/i', $withoutRange) ?: [])));
+                if (count($parts) >= 2) {
+                    if (preg_match($companyWords, $parts[0]) && ! preg_match($companyWords, $parts[1])) {
+                        $company = $parts[0];
+                        $title = $parts[1];
+                    } else {
+                        $title = $parts[0];
+                        $company = $parts[1];
+                    }
+                } elseif (preg_match($companyWords, $withoutRange)) {
+                    $company = $withoutRange;
+                } elseif (preg_match($roleWords, $withoutRange)) {
+                    $title = $withoutRange;
+                }
+            }
+
+            // Look at the 1–2 lines right above the date range for missing Company / Title
+            for ($back = 1; $back <= 2 && ($company === '' || $title === ''); $back++) {
+                $prevIdx = $i - $back;
+                if ($prevIdx < $sectionStart) {
+                    break;
+                }
+                $prev = trim($lines[$prevIdx], " \t\n\r\0\x0B•·▪-");
+                if ($prev === '' || mb_strlen($prev) > 100 || preg_match($rangeRegex, $prev)) {
+                    break;
+                }
+                if (preg_match('/^(?:responsibilities|key\h+responsibilities|roles?\h+and\h+responsibilities|achievements?)\b/i', $prev)) {
+                    continue;
+                }
+
+                $parts = array_values(array_filter(array_map('trim', preg_split('/\h*(?:\||@|\bat\b|—|–)\h*/i', $prev) ?: [])));
+                if (count($parts) >= 2 && $company === '' && $title === '') {
+                    if (preg_match($companyWords, $parts[0]) && ! preg_match($companyWords, $parts[1])) {
+                        $company = $parts[0];
+                        $title = $parts[1];
+                    } else {
+                        $title = $parts[0];
+                        $company = $parts[1];
+                    }
+                } elseif ($company === '' && preg_match($companyWords, $prev)) {
+                    $company = $prev;
+                } elseif ($title === '' && preg_match($roleWords, $prev)) {
+                    $title = $prev;
+                } elseif ($company === '' && $title !== '') {
+                    $company = $prev;
+                } elseif ($title === '' && $company !== '') {
+                    $title = $prev;
+                }
+            }
+
+            if ($company !== '' || $title !== '') {
+                $experiences[] = [
+                    'company' => mb_substr($company, 0, 160),
+                    'title' => mb_substr($title, 0, 140),
+                    'from' => $from,
+                    'until' => $until,
+                ];
+            }
+        }
+
+        return $experiences;
+    }
+
+    /**
+     * Extract academic / education entries (education, college, passing_year).
+     *
+     * @param  list<string>  $lines
+     * @return list<array{education: string, college: string, passing_year: string}>
+     */
+    private function extractAcademics(array $lines): array
+    {
+        $degreeRegex = '/\b(?:B\.?\h*Tech|B\.?\h*E\.?|M\.?\h*Tech|M\.?\h*E\.?|BCA|MCA|MBA|PGDM|BBA|B\.?\h*Com|M\.?\h*Com|B\.?\h*Sc|M\.?\h*Sc|B\.?\h*A\.?|M\.?\h*A\.?|LLB|CA|CS|ICWA|Ph\.?\h*D|Diploma|Bachelor\h+of\h+[A-Za-z &]+|Master\h+of\h+[A-Za-z &]+)\b/i';
+        $academics = [];
+
+        foreach ($lines as $idx => $line) {
+            if (! preg_match($degreeRegex, $line, $degMatch) || mb_strlen($line) > 160) {
+                continue;
+            }
+            $year = preg_match('/\b((?:19|20)\d{2})\b/', $line, $ym) ? $ym[1] : '';
+            $education = trim($degMatch[0]);
+            $college = trim(preg_replace([$degreeRegex, '/\b(?:19|20)\d{2}\b/'], '', $line) ?? '', " \t\n\r\0\x0B|–—-,()");
+
+            if ($college === '' && isset($lines[$idx + 1]) && preg_match('/\b(?:university|college|institute|school|academy|board)\b/i', $lines[$idx + 1])) {
+                $college = trim($lines[$idx + 1]);
+                if ($year === '' && preg_match('/\b((?:19|20)\d{2})\b/', $college, $ym2)) {
+                    $year = $ym2[1];
+                }
+            }
+
+            $key = strtolower($education.'|'.$year);
+            if (! isset($academics[$key])) {
+                $academics[$key] = [
+                    'education' => mb_substr($education, 0, 140),
+                    'college' => mb_substr($college, 0, 180),
+                    'passing_year' => $year,
+                ];
+            }
+            if (count($academics) >= 3) {
+                break;
+            }
+        }
+
+        return array_values($academics);
+    }
+
+    /**
+     * @param  list<array{company: string, title: string, from: string, until: string}>  $experiences
+     * @return array{0: ?string, 1: ?string}
+     */
+    private function extractEmployerAndDesignation(string $text, array $experiences): array
+    {
+        $employer = null;
+        if (preg_match('/(?:^|[|;])\h*(?:current\h+(?:company|employer|organi[sz]ation)|employer)\h*[:=\-]\h*([^\r\n|;]{2,120})/im', $text, $m)) {
+            $employer = trim($m[1]);
+        } elseif (! empty($experiences[0]['company'])) {
+            $employer = $experiences[0]['company'];
+        }
+
+        $designation = null;
+        if (preg_match('/(?:^|[|;])\h*(?:current\h+(?:designation|role|title|position)|designation|job\h+title)\h*[:=\-]\h*([^\r\n|;]{2,120})/im', $text, $m)) {
+            $designation = trim($m[1]);
+        } elseif (! empty($experiences[0]['title'])) {
+            $designation = $experiences[0]['title'];
+        }
+
+        return [$employer ?: null, $designation ?: null];
+    }
+
+    /** @param  list<array{education: string, college: string, passing_year: string}>  $academics */
+    private function extractQualifications(string $text, array $academics): ?string
+    {
+        if (preg_match('/(?:^|[|;])\h*(?:highest\h+)?qualifications?\h*[:=\-]\h*([^\r\n|;]{2,140})/im', $text, $m)) {
+            return trim($m[1]);
+        }
+        if (! empty($academics[0]['education'])) {
+            return trim($academics[0]['education'].($academics[0]['college'] ? ' — '.$academics[0]['college'] : ''));
+        }
+
+        return null;
+    }
+
+    private function extractPreferredLocation(string $text): ?string
+    {
+        if (preg_match('/(?:^|[|;])\h*(?:preferred\h+(?:location|city)|looking\h+for\h+jobs?\h+in)\h*[:=\-]\h*([\p{L}][\p{L}\p{M}\h,.\/\'-]{1,79})(?=$|[|;])/imu', $text, $m)) {
+            return trim($m[1], " \t\n\r\0\x0B,-/");
+        }
+
+        return null;
+    }
+
+    /** @return array{linkedin_url: ?string, naukri_url: ?string, portfolio_url: ?string} */
+    private function extractSocialLinks(string $text): array
+    {
+        $linkedin = preg_match('/(?:https?:\/\/)?(?:www\.)?linkedin\.com\/in\/[A-Za-z0-9\-_%]+/i', $text, $lm)
+            ? (str_starts_with(strtolower($lm[0]), 'http') ? $lm[0] : 'https://'.$lm[0])
+            : null;
+        $naukri = preg_match('/(?:https?:\/\/)?(?:www\.)?naukri\.com\/[^\s|;,]+/i', $text, $nm)
+            ? (str_starts_with(strtolower($nm[0]), 'http') ? $nm[0] : 'https://'.$nm[0])
+            : null;
+        $portfolio = preg_match('/(?:https?:\/\/)?(?:www\.)?(?:github\.com|behance\.net|dribbble\.com)\/[A-Za-z0-9\-_\/%]+/i', $text, $pm)
+            ? (str_starts_with(strtolower($pm[0]), 'http') ? $pm[0] : 'https://'.$pm[0])
+            : null;
+
+        return [
+            'linkedin_url' => $linkedin,
+            'naukri_url' => $naukri,
+            'portfolio_url' => $portfolio,
+        ];
+    }
+
+    private function extractGender(string $text): ?string
+    {
+        if (preg_match('/(?:^|[|;])\h*gender\h*[:=\-]\h*(male|female|other)\b/im', $text, $m)) {
+            return ucfirst(strtolower($m[1]));
+        }
+
+        return null;
     }
 }

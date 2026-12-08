@@ -217,8 +217,9 @@ function createResumeAutofill() {
 
                 let keptManualCount = 0;
                 for (const [name, value] of Object.entries(fields)) {
+                    if (value === null || value === '' || typeof value === 'object') continue;
                     const field = form.elements.namedItem(name);
-                    if (!field || value === null || value === '') continue;
+                    if (!field) continue;
                     if (edited.has(field) || field.value !== '') {
                         keptManualCount++;
                         continue;

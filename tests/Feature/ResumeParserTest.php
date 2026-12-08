@@ -565,6 +565,71 @@ class ResumeParserTest extends TestCase
         $shareResponse->assertSeeInOrder(['Not Shared Yet (1)', 'Aarti Unshared', 'Already Shared with Client (1)', 'Priya Yadav']);
     }
 
+    public function test_pdf_resume_autofetches_work_history_previous_companies_dates_education_and_links(): void
+    {
+        Storage::fake('local');
+        $user = $this->resumeRecruiter();
+        $resume = $this->pdfResume(<<<'PDF'
+        BT
+        /F1 18 Tf
+        45 770 Td
+        (Priya Yadav) Tj
+        /F1 11 Tf
+        0 -16 Td
+        (Phone: +91 89503 44746 | yadavpriya2565@gmail.com) Tj
+        0 -16 Td
+        (Current Location: Rewari | Preferred Location: Bhiwadi) Tj
+        0 -16 Td
+        (LinkedIn: linkedin.com/in/priya-yadav-hr) Tj
+        0 -18 Td
+        (Work Experience) Tj
+        0 -16 Td
+        (Assistant Executive - HR | Uttam Strips Limited) Tj
+        0 -16 Td
+        (Mar 2025 - Present) Tj
+        0 -16 Td
+        (HR Executive | Apex Industries Pvt. Ltd.) Tj
+        0 -16 Td
+        (Jan 2023 - Feb 2025) Tj
+        0 -18 Td
+        (Education) Tj
+        0 -16 Td
+        (MBA, Maharshi Dayanand University, 2022) Tj
+        ET
+        PDF);
+
+        $response = $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.full_name', 'Priya Yadav')
+            ->assertJsonPath('data.current_employer', 'Uttam Strips Limited')
+            ->assertJsonPath('data.current_designation', 'Assistant Executive - HR')
+            ->assertJsonPath('data.preferred_location', 'Bhiwadi')
+            ->assertJsonPath('data.linkedin_url', 'https://linkedin.com/in/priya-yadav-hr')
+            ->assertJsonPath('data.experiences.0.company', 'Uttam Strips Limited')
+            ->assertJsonPath('data.experiences.0.from', '2025-03')
+            ->assertJsonPath('data.experiences.0.until', '')
+            ->assertJsonPath('data.experiences.1.company', 'Apex Industries Pvt. Ltd.')
+            ->assertJsonPath('data.experiences.1.from', '2023-01')
+            ->assertJsonPath('data.experiences.1.until', '2025-02')
+            ->assertJsonPath('data.academics.0.education', 'MBA')
+            ->assertJsonPath('data.academics.0.passing_year', '2022');
+
+        // Saving the candidate automatically persists structured experiences & education into the profile
+        $this->actingAs($user)->post(route('candidates.store'), [
+            'full_name' => 'Priya Yadav',
+            'mobile_number' => '8950344746',
+            'resume_file' => $resume,
+            'resume_autofilled' => '1',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $saved = Candidate::where('mobile_number', '8950344746')->firstOrFail();
+        $this->assertSame('Uttam Strips Limited', $saved->current_employer);
+        $this->assertSame('Assistant Executive - HR', $saved->current_designation);
+        $this->assertCount(2, $saved->custom_fields_data['experiences'] ?? []);
+        $this->assertSame('2025-03', $saved->custom_fields_data['experiences'][0]['from']);
+    }
+
     private function resumeRecruiter(): User
     {
         (new DatabaseSeeder)->seedCoreFoundation();
