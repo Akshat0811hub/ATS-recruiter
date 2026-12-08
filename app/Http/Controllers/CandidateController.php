@@ -528,7 +528,8 @@ class CandidateController extends Controller
             'expected_ctc' => ['nullable', 'numeric', 'min:0'],
             'current_ctc_lakhs' => ['nullable', 'numeric', 'min:0'],
             'expected_ctc_lakhs' => ['nullable', 'numeric', 'min:0'],
-            'hike_percent' => ['nullable', 'numeric', 'min:0', 'max:500'],
+            'hike_percent' => ['nullable', 'numeric', 'min:-100', 'max:1000'],
+            'resume_display_name' => ['nullable', 'string', 'max:180'],
             'currency' => ['nullable', 'string', 'max:20'],
             'pay_duration' => ['nullable', 'string', 'max:20'],
             'notice_period_days' => ['nullable', 'integer', 'min:0', 'max:365'],
@@ -568,7 +569,7 @@ class CandidateController extends Controller
         $extraKeys = [
             'skills_csv', 'current_ctc_lakhs', 'expected_ctc_lakhs', 'hike_percent', 'pay_duration',
             'may_also_know', 'labels', 'offer_in_hand', 'naukri_url', 'linkedin_url', 'portfolio_url',
-            'gender', 'age', 'experiences', 'academics', 'resume_file',
+            'gender', 'age', 'experiences', 'academics', 'resume_file', 'resume_display_name',
         ];
         $payload = collect($data)->except($extraKeys)->toArray();
 
@@ -631,8 +632,7 @@ class CandidateController extends Controller
         if ($request->hasFile('resume_file') && $request->file('resume_file')->isValid()) {
             $storageRecord = $this->storageService->storePrivateFile(
                 $request->file('resume_file'),
-                'resumes',
-                'candidate_resume',
+                'resume',
                 Candidate::class,
                 $candidate->id
             );
@@ -642,15 +642,35 @@ class CandidateController extends Controller
                 'candidate_id' => $candidate->id,
                 'storage_record_id' => $storageRecord->id,
                 'version_number' => $nextVer,
-                'original_filename' => $storageRecord->original_filename,
+                'original_filename' => $storageRecord->original_name,
                 'mime_type' => $storageRecord->mime_type,
-                'size_bytes' => $storageRecord->size_bytes,
+                'file_size_bytes' => $storageRecord->size_bytes,
                 'sha256_checksum' => $storageRecord->sha256_checksum,
                 'is_primary' => true,
                 'uploaded_by' => Auth::id(),
                 'notes' => 'Uploaded via Edit Candidate',
             ]);
             $candidate->update(['primary_resume_checksum' => $storageRecord->sha256_checksum]);
+        }
+
+        // Allow any authorised recruiter to rename the candidate's primary resume filename cleanly
+        if (! empty(trim((string) ($data['resume_display_name'] ?? '')))) {
+            $primaryResume = $candidate->primaryResume()->with('storageRecord')->first();
+            if ($primaryResume) {
+                $cleanName = trim((string) preg_replace('/[\\\\\/:*?"<>|\x00-\x1F]+/', ' ', $data['resume_display_name']));
+                $cleanName = trim(preg_replace('/\s+/', ' ', $cleanName) ?? '');
+                if ($cleanName !== '') {
+                    $origExt = strtolower((string) pathinfo((string) $primaryResume->original_filename, PATHINFO_EXTENSION));
+                    $newExt = strtolower((string) pathinfo($cleanName, PATHINFO_EXTENSION));
+                    if ($origExt !== '' && $newExt !== $origExt) {
+                        $cleanName .= '.'.$origExt;
+                    }
+                    $primaryResume->update(['original_filename' => $cleanName]);
+                    if ($primaryResume->storageRecord) {
+                        $primaryResume->storageRecord->update(['original_name' => $cleanName]);
+                    }
+                }
+            }
         }
 
         if (array_key_exists('skills_csv', $data)) {

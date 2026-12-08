@@ -1241,6 +1241,17 @@ class JobRequirementController extends Controller
         $job->load(['client', 'assignments.recruiter', 'interviewRoundDefinitions']);
         $columns = $this->getJobTableColumns($job);
         $applications = $this->filteredJobApplications($request, $job);
+        $applications->load('clientSubmission');
+
+        $unsharedApplications = $applications
+            ->filter(fn (CandidateApplication $app) => $app->clientSubmission === null)
+            ->values();
+        $sharedApplications = $applications
+            ->filter(fn (CandidateApplication $app) => $app->clientSubmission !== null)
+            ->sortByDesc(fn (CandidateApplication $app) => $app->clientSubmission?->submitted_at?->timestamp ?? 0)
+            ->values();
+        $applications = $unsharedApplications->concat($sharedApplications)->values();
+
         $recruiters = $job->assignments->map->recruiter->filter()->unique('id')->values();
         $locations = $job->applications()->with('candidate:id,current_location')->get()
             ->pluck('candidate.current_location')->filter()->unique()->sort()->values();
@@ -1254,6 +1265,8 @@ class JobRequirementController extends Controller
             'job',
             'columns',
             'applications',
+            'unsharedApplications',
+            'sharedApplications',
             'recruiters',
             'locations',
             'sender',
@@ -1328,7 +1341,7 @@ class JobRequirementController extends Controller
                 if ($sr && Storage::disk($sr->disk)->exists($sr->file_path)) {
                     $attachments[] = [
                         'data' => Storage::disk($sr->disk)->get($sr->file_path),
-                        'name' => $sr->original_name,
+                        'name' => $app->candidate?->primaryResume?->original_filename ?: $sr->original_name,
                         'mime' => $sr->mime_type ?: 'application/octet-stream',
                     ];
                 }

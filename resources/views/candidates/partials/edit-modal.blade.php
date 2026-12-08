@@ -25,12 +25,12 @@
                 <input type="hidden" name="_form" value="candidate_update">
 
                 <div class="flex-1 space-y-5 overflow-y-auto px-6 py-5">
-                    {{-- Top Resume Upload Strip --}}
-                    <div class="flex flex-wrap items-center gap-3">
+                    {{-- Top Resume Upload & Rename Strip --}}
+                    <div class="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
                         <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-emerald-700">
                             <span>⬆ Upload Resume</span>
                             <input type="file" name="resume_file" accept=".pdf,.doc,.docx,.rtf,.txt" class="hidden"
-                                   @change="editCandidate.new_resume_name = $event.target.files[0]?.name || ''">
+                                   @change="editCandidate.new_resume_name = $event.target.files[0]?.name || ''; if (editCandidate.new_resume_name) editCandidate.resume_filename = editCandidate.new_resume_name;">
                         </label>
                         <template x-if="editCandidate.new_resume_name">
                             <span class="font-semibold text-emerald-700" x-text="'Selected: ' + editCandidate.new_resume_name"></span>
@@ -40,6 +40,16 @@
                                 <span x-text="editCandidate.resume_filename || 'View Current Resume'"></span>
                                 <span>↗</span>
                             </a>
+                        </template>
+                        <template x-if="editCandidate.resume_url || editCandidate.new_resume_name">
+                            <div class="flex min-w-[220px] flex-1 items-center gap-2 sm:justify-end">
+                                <label class="whitespace-nowrap text-[11px] font-semibold text-slate-600">Rename Resume:</label>
+                                <input type="text"
+                                       name="resume_display_name"
+                                       x-model="editCandidate.resume_filename"
+                                       placeholder="e.g. Priya_Yadav_Resume.pdf"
+                                       class="field max-w-xs py-1 text-xs">
+                            </div>
                         </template>
                     </div>
 
@@ -98,23 +108,23 @@
                         </div>
                         <div>
                             <label class="mb-1 block font-semibold text-slate-700">Current Salary (Lacs)</label>
-                            <input type="number" step="0.01" min="0" name="current_ctc_lakhs" x-model="editCandidate.current_ctc_lakhs"
-                                   @input="if (editCandidate.hike_percent !== '' && editCandidate.current_ctc_lakhs > 0) { editCandidate.expected_ctc_lakhs = (Number(editCandidate.current_ctc_lakhs) * (1 + Number(editCandidate.hike_percent)/100)).toFixed(2); }"
+                            <input type="text" inputmode="decimal" name="current_ctc_lakhs" x-model="editCandidate.current_ctc_lakhs"
+                                   @input="editCandidate.current_ctc_lakhs = $event.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1')"
                                    placeholder="e.g. 3.50" class="field text-xs">
-                            <div class="mt-0.5 text-[10px] text-slate-400" x-show="editCandidate.current_ctc_lakhs" x-text="'~₹' + Number(editCandidate.current_ctc_lakhs).toFixed(2) + ' L/Year'"></div>
+                            <div class="mt-0.5 text-[10px] text-slate-400" x-show="editCandidate.current_ctc_lakhs !== '' && !isNaN(Number(editCandidate.current_ctc_lakhs))" x-text="'~₹' + Number(editCandidate.current_ctc_lakhs).toFixed(2) + ' L/Year'"></div>
                         </div>
                         <div>
                             <label class="mb-1 block font-semibold text-slate-700">Hike (%)</label>
-                            <input type="number" step="1" min="0" max="300" name="hike_percent" x-model="editCandidate.hike_percent"
-                                   @input="if (editCandidate.current_ctc_lakhs > 0 && editCandidate.hike_percent !== '') { editCandidate.expected_ctc_lakhs = (Number(editCandidate.current_ctc_lakhs) * (1 + Number(editCandidate.hike_percent)/100)).toFixed(2); }"
-                                   placeholder="e.g. 30" class="field text-xs">
+                            <input type="text" inputmode="decimal" name="hike_percent" x-model="editCandidate.hike_percent"
+                                   @input="editCandidate.hike_percent = $event.target.value.replace(/[^0-9.-]/g, '').replace(/(?!^)-/g, '').replace(/(\..*)\./g, '$1')"
+                                   placeholder="Optional" class="field text-xs">
                         </div>
                         <div>
                             <label class="mb-1 block font-semibold text-slate-700">Expected Salary (Lacs)</label>
-                            <input type="number" step="0.01" min="0" name="expected_ctc_lakhs" x-model="editCandidate.expected_ctc_lakhs"
-                                   @input="if (editCandidate.current_ctc_lakhs > 0 && editCandidate.expected_ctc_lakhs > 0) { editCandidate.hike_percent = Math.round(((Number(editCandidate.expected_ctc_lakhs) - Number(editCandidate.current_ctc_lakhs)) / Number(editCandidate.current_ctc_lakhs)) * 100); }"
+                            <input type="text" inputmode="decimal" name="expected_ctc_lakhs" x-model="editCandidate.expected_ctc_lakhs"
+                                   @input="editCandidate.expected_ctc_lakhs = $event.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1')"
                                    placeholder="e.g. 4.50" class="field text-xs">
-                            <div class="mt-0.5 text-[10px] text-slate-400" x-show="editCandidate.expected_ctc_lakhs" x-text="'~₹' + Number(editCandidate.expected_ctc_lakhs).toFixed(2) + ' L/Year'"></div>
+                            <div class="mt-0.5 text-[10px] text-slate-400" x-show="editCandidate.expected_ctc_lakhs !== '' && !isNaN(Number(editCandidate.expected_ctc_lakhs))" x-text="'~₹' + Number(editCandidate.expected_ctc_lakhs).toFixed(2) + ' L/Year'"></div>
                         </div>
                     </div>
 

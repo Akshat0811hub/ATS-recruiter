@@ -5,7 +5,9 @@ namespace Tests\Feature;
 use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\Client;
+use App\Models\ClientSubmission;
 use App\Models\JobRequirement;
+use App\Models\ResumeVersion;
 use App\Models\User;
 use App\Services\StorageManagementService;
 use Database\Seeders\DatabaseSeeder;
@@ -470,6 +472,97 @@ class ResumeParserTest extends TestCase
         ])->assertOk()->assertJsonPath('new_stage', 'screened');
 
         $this->assertTrue((bool) $app->fresh()->is_active);
+    }
+
+    public function test_recruiter_can_rename_resume_enter_free_decimal_ctc_and_share_view_splits_unshared_above_shared(): void
+    {
+        Storage::fake('local');
+        $admin = $this->resumeRecruiter();
+        $client = Client::create([
+            'company_name' => 'Rainbow Creative',
+            'primary_hr_name' => 'HR',
+            'primary_hr_email' => 'hr@rainbow.example.com',
+            'primary_hr_phone' => '9800099887',
+            'status' => 'active',
+            'created_by' => $admin->id,
+        ]);
+        $job = JobRequirement::create([
+            'client_id' => $client->id,
+            'title' => 'HR Executive',
+            'openings_count' => 3,
+            'location' => 'Bhiwadi',
+            'status' => 'active',
+        ]);
+        $cand1 = Candidate::create([
+            'full_name' => 'Priya Yadav',
+            'mobile_number' => '8950344746',
+            'email' => 'priya.yadav@example.com',
+            'assigned_recruiter_id' => $admin->id,
+            'created_by' => $admin->id,
+        ]);
+        $storage = app(StorageManagementService::class)->storePrivateFile($this->pdfResume("BT\n/F1 12 Tf 40 750 Td (Priya Yadav) Tj\nET"), 'resume', Candidate::class, $cand1->id);
+        $rv = ResumeVersion::create([
+            'candidate_id' => $cand1->id,
+            'version_number' => 1,
+            'storage_record_id' => $storage->id,
+            'original_filename' => 'PRIYA RESUME.pdf',
+            'mime_type' => 'application/pdf',
+            'file_size_bytes' => $storage->size_bytes,
+            'sha256_checksum' => $storage->sha256_checksum,
+            'is_primary' => true,
+            'uploaded_by' => $admin->id,
+        ]);
+
+        // Rename resume PDF + enter free decimal CTC (even expected < current)
+        $this->actingAs($admin)->put(route('candidates.update', $cand1), [
+            'full_name' => 'Priya Yadav',
+            'mobile_number' => '8950344746',
+            'email' => 'priya.yadav@example.com',
+            'current_ctc_lakhs' => '3.75',
+            'expected_ctc_lakhs' => '2.50',
+            'resume_display_name' => 'Priya_Yadav_HR_Executive',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->assertSame('Priya_Yadav_HR_Executive.pdf', $rv->fresh()->original_filename);
+        $this->assertSame('Priya_Yadav_HR_Executive.pdf', $storage->fresh()->original_name);
+        $this->assertEquals(375000, (int) $cand1->fresh()->current_ctc);
+        $this->assertEquals(250000, (int) $cand1->fresh()->expected_ctc);
+
+        // Share view: none pre-selected (selectedIds: []), unshared candidate appears ABOVE already-shared candidate
+        $cand2 = Candidate::create([
+            'full_name' => 'Aarti Unshared',
+            'mobile_number' => '9811100022',
+            'assigned_recruiter_id' => $admin->id,
+            'created_by' => $admin->id,
+        ]);
+        $appShared = CandidateApplication::create([
+            'candidate_id' => $cand1->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $client->id,
+            'recruiter_id' => $admin->id,
+            'pipeline_stage' => 'submitted',
+        ]);
+        ClientSubmission::create([
+            'candidate_application_id' => $appShared->id,
+            'candidate_id' => $cand1->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $client->id,
+            'recruiter_id' => $admin->id,
+            'snapshot_candidate_name' => 'Priya Yadav',
+            'screening_summary' => 'Shared via Client Email',
+            'submitted_at' => now(),
+        ]);
+        CandidateApplication::create([
+            'candidate_id' => $cand2->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $client->id,
+            'recruiter_id' => $admin->id,
+            'pipeline_stage' => 'screened',
+        ]);
+
+        $shareResponse = $this->actingAs($admin)->get(route('jobs.share', $job))->assertOk();
+        $shareResponse->assertSee('selectedIds: []', false);
+        $shareResponse->assertSeeInOrder(['Not Shared Yet (1)', 'Aarti Unshared', 'Already Shared with Client (1)', 'Priya Yadav']);
     }
 
     private function resumeRecruiter(): User

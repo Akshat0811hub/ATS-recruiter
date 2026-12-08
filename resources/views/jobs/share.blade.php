@@ -4,13 +4,23 @@
 
 @section('content')
 @php
+    $unsharedApplications = $unsharedApplications ?? $applications->filter(fn ($a) => ! $a->clientSubmission)->values();
+    $sharedApplications = $sharedApplications ?? $applications->filter(fn ($a) => (bool) $a->clientSubmission)->values();
     $allAppIds = $applications->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+    $unsharedIds = $unsharedApplications->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
 @endphp
 <div x-data="{
     allIds: @js($allAppIds),
-    selectedIds: @js($allAppIds),
+    unsharedIds: @js($unsharedIds),
+    selectedIds: [],
     toggleAll(checked) {
         this.selectedIds = checked ? [...this.allIds] : [];
+    },
+    selectUnshared() {
+        this.selectedIds = [...this.unsharedIds];
+    },
+    clearSelection() {
+        this.selectedIds = [];
     },
     toggleOne(id, checked) {
         if (checked) {
@@ -88,47 +98,107 @@
     <form method="POST" action="{{ route('jobs.share.send', $job) }}" enctype="multipart/form-data" class="space-y-5">
         @csrf
 
-        {{-- Select Candidates Table --}}
+        {{-- Select Candidates Table (Unshared on TOP, Already Shared separated at BOTTOM; None pre-selected) --}}
         <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 text-[11px]">
+                <div class="flex flex-wrap items-center gap-2 font-semibold text-slate-700">
+                    <span class="rounded-full bg-violet-100 px-2.5 py-0.5 text-violet-800">Not Shared Yet: {{ $unsharedApplications->count() }}</span>
+                    <span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-800">Already Shared: {{ $sharedApplications->count() }}</span>
+                </div>
+                <div class="flex items-center gap-2">
+                    @if($unsharedApplications->isNotEmpty())
+                        <button type="button" @click="selectUnshared()" class="rounded-md border border-violet-300 bg-white px-2.5 py-1 font-semibold text-violet-700 hover:bg-violet-50">
+                            Select Unshared ({{ $unsharedApplications->count() }})
+                        </button>
+                    @endif
+                    <button type="button" x-show="selectedIds.length > 0" x-cloak @click="clearSelection()" class="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-600 hover:bg-slate-100">
+                        Clear Selection
+                    </button>
+                </div>
+            </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs">
                     <thead class="border-b border-slate-200 bg-slate-50 font-bold text-slate-700">
                         <tr>
                             <th class="w-12 px-4 py-3">
                                 <input type="checkbox"
+                                       title="Select / Deselect All"
                                        :checked="allIds.length > 0 && selectedIds.length === allIds.length"
                                        @change="toggleAll($event.target.checked)"
                                        class="size-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500">
                             </th>
+                            <th class="whitespace-nowrap px-4 py-3">Share Status</th>
                             @foreach($columns as $col)
                                 <th class="whitespace-nowrap px-4 py-3">{{ $col['name'] }}</th>
                             @endforeach
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100">
-                        @forelse($applications as $idx => $app)
-                            <tr class="hover:bg-violet-50/30">
-                                <td class="px-4 py-3">
-                                    <input type="checkbox"
-                                           name="application_ids[]"
-                                           value="{{ $app->id }}"
-                                           :checked="selectedIds.includes({{ $app->id }})"
-                                           @change="toggleOne({{ $app->id }}, $event.target.checked)"
-                                           class="size-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500">
+                        @if($unsharedApplications->isNotEmpty())
+                            <tr class="bg-violet-50/50">
+                                <td colspan="{{ count($columns) + 2 }}" class="px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-violet-800">
+                                    Not Shared Yet ({{ $unsharedApplications->count() }})
                                 </td>
-                                @foreach($columns as $col)
-                                    <td class="whitespace-nowrap px-4 py-3 text-slate-700">
-                                        {{ \App\Http\Controllers\JobRequirementController::resolveTableColumnValue($col['value'], $app, $idx + 1) }}
-                                    </td>
-                                @endforeach
                             </tr>
-                        @empty
+                            @foreach($unsharedApplications as $idx => $app)
+                                <tr class="hover:bg-violet-50/30">
+                                    <td class="px-4 py-3">
+                                        <input type="checkbox"
+                                               name="application_ids[]"
+                                               value="{{ $app->id }}"
+                                               :checked="selectedIds.includes({{ $app->id }})"
+                                               @change="toggleOne({{ $app->id }}, $event.target.checked)"
+                                               class="size-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500">
+                                    </td>
+                                    <td class="whitespace-nowrap px-4 py-3">
+                                        <span class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 border border-amber-200">Not Shared</span>
+                                    </td>
+                                    @foreach($columns as $col)
+                                        <td class="whitespace-nowrap px-4 py-3 text-slate-700">
+                                            {{ \App\Http\Controllers\JobRequirementController::resolveTableColumnValue($col['value'], $app, $idx + 1) }}
+                                        </td>
+                                    @endforeach
+                                </tr>
+                            @endforeach
+                        @endif
+
+                        @if($sharedApplications->isNotEmpty())
+                            <tr class="border-t-2 border-emerald-200 bg-emerald-50/60">
+                                <td colspan="{{ count($columns) + 2 }}" class="px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-emerald-800">
+                                    Already Shared with Client ({{ $sharedApplications->count() }})
+                                </td>
+                            </tr>
+                            @foreach($sharedApplications as $sIdx => $app)
+                                <tr class="bg-slate-50/50 text-slate-500 hover:bg-emerald-50/30">
+                                    <td class="px-4 py-3">
+                                        <input type="checkbox"
+                                               name="application_ids[]"
+                                               value="{{ $app->id }}"
+                                               :checked="selectedIds.includes({{ $app->id }})"
+                                               @change="toggleOne({{ $app->id }}, $event.target.checked)"
+                                               class="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
+                                    </td>
+                                    <td class="whitespace-nowrap px-4 py-3">
+                                        <span class="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                            ✓ Shared{{ $app->clientSubmission?->submitted_at ? ' · '.$app->clientSubmission->submitted_at->format('j M') : '' }}
+                                        </span>
+                                    </td>
+                                    @foreach($columns as $col)
+                                        <td class="whitespace-nowrap px-4 py-3">
+                                            {{ \App\Http\Controllers\JobRequirementController::resolveTableColumnValue($col['value'], $app, $unsharedApplications->count() + $sIdx + 1) }}
+                                        </td>
+                                    @endforeach
+                                </tr>
+                            @endforeach
+                        @endif
+
+                        @if($unsharedApplications->isEmpty() && $sharedApplications->isEmpty())
                             <tr>
-                                <td colspan="{{ count($columns) + 1 }}" class="px-4 py-10 text-center text-slate-400">
+                                <td colspan="{{ count($columns) + 2 }}" class="px-4 py-10 text-center text-slate-400">
                                     No candidates available to share. Add candidates to this job first.
                                 </td>
                             </tr>
-                        @endforelse
+                        @endif
                     </tbody>
                 </table>
             </div>

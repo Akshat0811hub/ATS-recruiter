@@ -220,7 +220,7 @@
                     @foreach([
                         ['alternate_number', 'Alternate phone', 'tel'], ['preferred_location', 'Preferred location', 'text'], ['current_employer', 'Current employer', 'text'], ['current_designation', 'Current role', 'text'], ['qualifications', 'Qualifications', 'text'], ['total_experience', 'Total experience (years)', 'number'], ['relevant_experience', 'Relevant experience (years)', 'number'], ['notice_period_days', 'Notice period (days)', 'number'], ['current_ctc', 'Current annual CTC (INR)', 'number'], ['expected_ctc', 'Expected annual CTC (INR)', 'number'],
                     ] as [$field, $label, $type])
-                    <label class="text-sm font-medium">{{ $label }}<input type="{{ $type }}" name="{{ $field }}" value="{{ old($field) }}" @if($type === 'number') min="0" step="{{ str_contains($field, 'experience') ? '0.1' : '1' }}" @endif class="field mt-1"></label>
+                    <label class="text-sm font-medium">{{ $label }}<input type="{{ $type }}" name="{{ $field }}" value="{{ old($field) }}" @if($type === 'number') min="0" step="{{ str_contains($field, 'experience') || str_contains($field, 'ctc') ? 'any' : '1' }}" @endif class="field mt-1"></label>
                     @endforeach
                     <label class="text-sm font-medium sm:col-span-2">Skills<input type="text" name="skills_csv" value="{{ old('skills_csv') }}" placeholder="e.g. PHP, Laravel, SQL" class="field mt-1"><span class="mt-1 block text-xs font-normal text-slate-500">Separate skills with commas.</span></label>
                 </div></details>

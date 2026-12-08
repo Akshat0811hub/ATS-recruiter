@@ -673,8 +673,8 @@
                         @foreach([
                             ['current_location', 'Current location', 'text', null],
                             ['total_experience', 'Total experience (years)', 'number', '0.1'],
-                            ['current_ctc', 'Current annual CTC (INR)', 'number', '1'],
-                            ['expected_ctc', 'Expected annual CTC (INR)', 'number', '1'],
+                            ['current_ctc', 'Current annual CTC (INR)', 'number', 'any'],
+                            ['expected_ctc', 'Expected annual CTC (INR)', 'number', 'any'],
                             ['notice_period_days', 'Notice period (days)', 'number', '1'],
                             ['skills_csv', 'Skills', 'text', null],
                         ] as [$field, $label, $type, $step])
