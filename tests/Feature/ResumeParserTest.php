@@ -334,6 +334,44 @@ class ResumeParserTest extends TestCase
             ->assertJsonPath('data.current_location', 'Pune');
     }
 
+    public function test_naukri_and_linkedin_resume_formats_parse_accurately(): void
+    {
+        $user = $this->resumeRecruiter();
+        $resume = $this->pdfResume(<<<'PDF'
+        BT
+        /F1 18 Tf
+        45 770 Td
+        (Deepak Malhotra) Tj
+        /F1 11 Tf
+        0 -18 Td
+        (Mob: +91 98112 33445 | deepak.malhotra@example.com) Tj
+        0 -16 Td
+        (Current Location: Delhi / NCR) Tj
+        0 -16 Td
+        (Total Exp: 4 Yr\(s\) 6 Month\(s\)) Tj
+        0 -16 Td
+        (Annual Salary: Rs. 8.50 Lac\(s\)) Tj
+        0 -16 Td
+        (Notice Period: 15 Days or less) Tj
+        0 -16 Td
+        (Top Skills) Tj
+        0 -16 Td
+        (HR Operations, Payroll, Compliance) Tj
+        ET
+        PDF);
+
+        $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', 'Deepak Malhotra')
+            ->assertJsonPath('data.mobile_number', '9811233445')
+            ->assertJsonPath('data.email', 'deepak.malhotra@example.com')
+            ->assertJsonPath('data.current_location', 'Delhi / NCR')
+            ->assertJsonPath('data.total_experience', 4.5)
+            ->assertJsonPath('data.current_ctc', 850000)
+            ->assertJsonPath('data.notice_period_days', 15)
+            ->assertJsonPath('data.skills_csv', 'HR Operations, Payroll, Compliance');
+    }
+
     private function resumeRecruiter(): User
     {
         (new DatabaseSeeder)->seedCoreFoundation();

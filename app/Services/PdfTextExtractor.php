@@ -10,6 +10,17 @@ class PdfTextExtractor
 {
     private const MAX_STREAM_BYTES = 4 * 1024 * 1024;
 
+    private const MAX_PAGES = 6;
+
+    private static bool $pdftotextChecked = false;
+
+    private static ?string $pdftotextBinary = null;
+
+    private static bool $ocrChecked = false;
+
+    /** @var array{pdftoppm: string, tesseract: string}|null */
+    private static ?array $ocrToolsCache = null;
+
     public function extract(string $path): string
     {
         return $this->extractWithDiagnostics($path)['text'];
@@ -24,25 +35,23 @@ class PdfTextExtractor
     {
         $rawPdf = file_exists($path) ? (string) file_get_contents($path) : '';
         $isEncrypted = str_starts_with($rawPdf, '%PDF-') && preg_match('/\/Encrypt\s+\d+\s+\d+\s+R/', $rawPdf) === 1;
-        $hasImages = preg_match('/\/Subtype\s*\/Image\b/', $rawPdf) === 1;
-        $ocrTools = $this->detectLocalOcrTools();
-        $ocrAvailable = $ocrTools !== null;
+        $hasImages = str_contains($rawPdf, '/Image') && preg_match('/\/Subtype\s*\/Image\b/', $rawPdf) === 1;
 
         if ($isEncrypted) {
             return [
                 'text' => '',
                 'has_images' => $hasImages,
                 'is_encrypted' => true,
-                'ocr_available' => $ocrAvailable,
+                'ocr_available' => false,
                 'used_ocr' => false,
             ];
         }
 
         $text = '';
-        $binary = function_exists('proc_open') ? (new ExecutableFinder)->find('pdftotext') : null;
+        $binary = $this->findPdftotextBinary();
         if ($binary !== null) {
             try {
-                $process = new Process([$binary, '-l', '12', '-enc', 'UTF-8', '-nopgbrk', $path, '-'], timeout: 8);
+                $process = new Process([$binary, '-l', (string) self::MAX_PAGES, '-enc', 'UTF-8', '-nopgbrk', $path, '-'], timeout: 6);
                 if ($process->run() === 0) {
                     $text = trim($process->getOutput());
                 }
@@ -58,12 +67,20 @@ class PdfTextExtractor
             }
         }
 
+        $hasLetters = preg_match('/\p{L}/u', mb_scrub($text)) === 1;
+        $ocrAvailable = false;
         $usedOcr = false;
-        if (! preg_match('/\p{L}/u', mb_scrub($text)) && $ocrTools !== null) {
-            $ocrText = $this->extractWithLocalOcr($path, $ocrTools['pdftoppm'], $ocrTools['tesseract']);
-            if ($ocrText !== '') {
-                $text = $ocrText;
-                $usedOcr = true;
+
+        // Only probe local OCR binaries when the PDF actually has no readable text layer.
+        if (! $hasLetters) {
+            $ocrTools = $this->detectLocalOcrTools();
+            $ocrAvailable = $ocrTools !== null;
+            if ($ocrTools !== null) {
+                $ocrText = $this->extractWithLocalOcr($path, $ocrTools['pdftoppm'], $ocrTools['tesseract']);
+                if ($ocrText !== '') {
+                    $text = $ocrText;
+                    $usedOcr = true;
+                }
             }
         }
 
@@ -76,13 +93,28 @@ class PdfTextExtractor
         ];
     }
 
+    private function findPdftotextBinary(): ?string
+    {
+        if (! self::$pdftotextChecked) {
+            self::$pdftotextChecked = true;
+            self::$pdftotextBinary = function_exists('proc_open') ? (new ExecutableFinder)->find('pdftotext') : null;
+        }
+
+        return self::$pdftotextBinary;
+    }
+
     /**
-     * Check whether local OCR binaries (pdftoppm + tesseract) are available.
+     * Check whether local OCR binaries (pdftoppm + tesseract) are available (cached per process).
      *
      * @return array{pdftoppm: string, tesseract: string}|null
      */
     public function detectLocalOcrTools(): ?array
     {
+        if (self::$ocrChecked) {
+            return self::$ocrToolsCache;
+        }
+
+        self::$ocrChecked = true;
         if (! function_exists('proc_open')) {
             return null;
         }
@@ -95,10 +127,12 @@ class PdfTextExtractor
             return null;
         }
 
-        return [
+        self::$ocrToolsCache = [
             'pdftoppm' => $pdftoppm,
             'tesseract' => $tesseract,
         ];
+
+        return self::$ocrToolsCache;
     }
 
     private function extractWithLocalOcr(string $path, string $pdftoppm, string $tesseract): string
@@ -192,11 +226,16 @@ class PdfTextExtractor
         $pageOutputs = [];
         $consumedStreams = [];
 
-        // Prefer page-ordered extraction so per-page font maps (/F1 on p1 vs /F1 on p2) never collide.
+        // Prefer page-ordered extraction (capped at MAX_PAGES for speed on large portfolios) so per-page font maps never collide.
+        $pagesProcessed = 0;
         foreach ($objects as $objKey => $dict) {
             if (! preg_match('/\/Type\s*\/Page\b(?!s)/', $dict)) {
                 continue;
             }
+            if ($pagesProcessed >= self::MAX_PAGES) {
+                break;
+            }
+            $pagesProcessed++;
 
             $pageFonts = $this->extractFontMapsFromResourceOwner($dict, $objects, $streams) + $globalFontMaps;
             $contentRefs = $this->resolveContentStreamKeys($dict, $objects);
@@ -218,7 +257,7 @@ class PdfTextExtractor
                 }
             }
 
-            if ($combined !== '' && preg_match('/\bBT\b/', $combined)) {
+            if ($combined !== '' && str_contains($combined, 'BT') && preg_match('/\bBT\b/', $combined)) {
                 $pageText = $this->readTextOperators($combined, $pageFonts);
                 if ($pageText !== '') {
                     $pageOutputs[] = $pageText;
@@ -227,15 +266,17 @@ class PdfTextExtractor
         }
 
         // Fallback for PDFs without standard /Type /Page dictionaries or standalone streams.
-        foreach ($streams as $key => $stream) {
-            if (isset($consumedStreams[$key])) {
-                continue;
-            }
-            if (preg_match('/\bBT\b/', $stream)) {
-                $streamFonts = $this->extractFontMapsFromResourceOwner($objects[$key] ?? '', $objects, $streams) + $globalFontMaps;
-                $chunk = $this->readTextOperators($stream, $streamFonts);
-                if ($chunk !== '') {
-                    $pageOutputs[] = $chunk;
+        if ($pagesProcessed === 0) {
+            foreach ($streams as $key => $stream) {
+                if (isset($consumedStreams[$key])) {
+                    continue;
+                }
+                if (str_contains($stream, 'BT') && preg_match('/\bBT\b/', $stream)) {
+                    $streamFonts = $this->extractFontMapsFromResourceOwner($objects[$key] ?? '', $objects, $streams) + $globalFontMaps;
+                    $chunk = $this->readTextOperators($stream, $streamFonts);
+                    if ($chunk !== '') {
+                        $pageOutputs[] = $chunk;
+                    }
                 }
             }
         }

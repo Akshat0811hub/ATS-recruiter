@@ -36,6 +36,10 @@ class ResumeParserService
         'Payroll', 'Compliance', 'Supply Chain', 'Procurement', 'Logistics', 'Operations', 'Project Management',
     ];
 
+    private static ?string $compiledCityRegex = null;
+
+    private static ?string $compiledSkillsRegex = null;
+
     public function __construct(private readonly PdfTextExtractor $pdfTextExtractor) {}
 
     /**
@@ -107,7 +111,11 @@ class ResumeParserService
      */
     public function extractFieldsFromText(string $text): array
     {
-        $clean = str_replace(["\r\n", "\r", "\f"], "\n", mb_scrub($text));
+        $clean = str_replace(
+            ["\r\n", "\r", "\f", "\u{FB00}", "\u{FB01}", "\u{FB02}", "\u{FB03}", "\u{FB04}"],
+            ["\n", "\n", "\n", 'ff', 'fi', 'fl', 'ffi', 'ffl'],
+            mb_scrub($text)
+        );
         $clean = preg_replace('/[\x{00AD}\x{200B}-\x{200F}\x{FEFF}]/u', '', $clean);
         $lines = array_values(array_filter(array_map(
             fn (string $line): string => trim(preg_replace('/[\h\x00-\x09\x0B\x0E-\x1F]+/u', ' ', $line)),
@@ -118,7 +126,7 @@ class ResumeParserService
         $email = $this->extractEmail($flat);
         $phone = $this->extractPhone($flat);
         $fullName = $this->extractName($lines, $email);
-        $currentCtc = $this->extractCtc($flat, '\b(?:(?:current|present|last\h+drawn)\h+(?:annual\h+)?(?:ctc|salary|package)|ctc\h+(?:drawn|current)|annual\h+ctc|cctc)\b|(?:^|[|;])\h*ctc\b');
+        $currentCtc = $this->extractCtc($flat, '\b(?:(?:current|present|last\h+drawn)\h+(?:annual\h+)?(?:ctc|salary|package)|ctc\h+(?:drawn|current)|annual\h+(?:ctc|salary)|cctc)\b|(?:^|[|;])\h*ctc\b');
         $expectedCtc = $this->extractCtc($flat, '\b(?:(?:expected|desired)\h+(?:annual\h+)?(?:ctc|salary|package)|salary\h+expectation|ectc)\b');
         $totalExperience = $this->extractExperience($flat);
         $noticeDays = $this->extractNoticePeriod($flat);
@@ -362,7 +370,7 @@ class ResumeParserService
     private function extractCtc(string $text, string $labelPattern): ?int
     {
         $amount = '(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?';
-        $unit = 'lpa\b|lakhs?\b|lacs?\b|l\/a\b|l\b|k\b';
+        $unit = '(?:lpa|lakhs?(?:\(s\))?|lacs?(?:\(s\))?|l\/a|l|k)(?![A-Za-z])';
         $period = '(?:(?:per\h*|\/\h*)month\b|p\.?m\.?\b|monthly\b|(?:per\h*|\/\h*)(?:annum|year)\b|p\.?a\.?\b|annual(?:ly)?\b)';
         $regex = '/(?:'.$labelPattern.')\h*[:=\-]?\h*(?:\n\h*)?(?:rs\.?|inr|₹)?\h*('.$amount.')\h*\/?-?\h*('.$unit.')?\h*('.$period.')?/imu';
         if (! preg_match($regex, $text, $match)) {
@@ -387,7 +395,7 @@ class ResumeParserService
 
     private function extractExperience(string $text): ?float
     {
-        $duration = '(?:(\d{1,2}(?:\.\d+)?)\h*\+?\h*(?:years?|yrs?)\.?\b(?:\h*(?:and\h+|&\h+)?(\d{1,2})\h*(?:months?|mos?)\.?\b)?|(\d{1,3})\h*(?:months?|mos?)\.?\b)';
+        $duration = '(?:(\d{1,2}(?:\.\d+)?)\h*\+?\h*(?:years?(?:\(s\))?|yrs?(?:\(s\))?)\.?(?![A-Za-z])(?:\h*(?:and\h+|&\h+)?(\d{1,2})\h*(?:months?(?:\(s\))?|mos?)\.?(?![A-Za-z]))?|(\d{1,3})\h*(?:months?(?:\(s\))?|mos?)\.?(?![A-Za-z]))';
         $label = 'total\h+(?:work\h+|relevant\h+)?(?:experience|exp\.?)|(?:^|[|;])\h*(?:(?:work|professional|overall)\h+)?(?:experience|exp\.?)';
         if (preg_match('/(?:'.$label.')\h*[:=\-]?\h*\n?\h*'.$duration.'/im', $text, $match)
             || preg_match('/(?<![\d.])'.$duration.'\h*(?:of\h+)?(?:(?:work|professional|total)\h+)?(?:experience|exp)\b/i', $text, $match)) {
@@ -429,22 +437,25 @@ class ResumeParserService
     /** @param  list<string>  $lines */
     private function extractLocation(string $text, array $lines): ?string
     {
-        if (preg_match('/(?:^|[|;])\h*(?:(?:current\h+)?(?:location|city)|based\h+in)\h*[:=\-]\h*\n?\h*([\p{L}][\p{L}\p{M}\h,.\'-]{1,79})(?=$|[|;])/imu', $text, $match)) {
-            $loc = trim($match[1], " \t\n\r\0\x0B,-");
+        if (preg_match('/(?:^|[|;])\h*(?:(?:current\h+)?(?:location|city)|based\h+in)\h*[:=\-]\h*\n?\h*([\p{L}][\p{L}\p{M}\h,.\/\'-]{1,79})(?=$|[|;])/imu', $text, $match)) {
+            $loc = trim($match[1], " \t\n\r\0\x0B,-/");
 
             return $loc !== '' ? $loc : null;
         }
 
-        $cities = $this->allKnownCities();
-        usort($cities, fn (string $left, string $right): int => strlen($right) <=> strlen($left));
+        if (self::$compiledCityRegex === null) {
+            $cities = $this->allKnownCities();
+            usort($cities, fn (string $left, string $right): int => strlen($right) <=> strlen($left));
+            $escaped = array_map(fn (string $c): string => preg_quote($c, '/'), $cities);
+            self::$compiledCityRegex = '/(?:^|[|;,])\h*('.implode('|', $escaped).')\h*(?:[|;,]|$)/i';
+        }
+
         foreach (array_slice($lines, 0, 12) as $line) {
             if (preg_match('/^(?:work|professional|education|experience|projects?|references?\b)/i', $line)) {
                 break;
             }
-            foreach ($cities as $city) {
-                if (preg_match('/(?:^|[|;,])\h*'.preg_quote($city, '/').'\h*(?:[|;,]|$)/i', $line)) {
-                    return $city;
-                }
+            if (preg_match(self::$compiledCityRegex, $line, $cityMatch)) {
+                return $cityMatch[1];
             }
         }
 
@@ -458,7 +469,7 @@ class ResumeParserService
     private function extractSkills(array $lines, string $text): array
     {
         foreach ($lines as $index => $line) {
-            if (! preg_match('/^(?:(?:technical|key|core|professional|computer)\h+)?skills(?:\h+(?:and|&)\h+tools)?\h*(?:[:–—-]\h*(.*)|$)|^core\h+competencies\h*(?:[:–—-]\h*(.*)|$)/iu', $line, $heading)) {
+            if (! preg_match('/^(?:(?:technical|key|core|professional|computer|top)\h+)?skills(?:\h+(?:and|&)\h+tools)?\h*(?:[:–—-]\h*(.*)|$)|^core\h+competencies\h*(?:[:–—-]\h*(.*)|$)/iu', $line, $heading)) {
                 continue;
             }
 
@@ -485,18 +496,29 @@ class ResumeParserService
             }
         }
 
+        if (self::$compiledSkillsRegex === null) {
+            $sortedSkills = self::KNOWN_SKILLS;
+            usort($sortedSkills, fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+            $escaped = array_map(fn (string $s): string => preg_quote($s, '/'), $sortedSkills);
+            self::$compiledSkillsRegex = '/(?<![A-Za-z0-9])('.implode('|', $escaped).')(?![A-Za-z0-9])/i';
+        }
+
         $matched = [];
-        foreach (self::KNOWN_SKILLS as $skill) {
-            $pattern = '/(?<![A-Za-z0-9])'.preg_quote($skill, '/').'(?![A-Za-z0-9])/i';
-            if (preg_match($pattern, $text)) {
-                $matched[] = $skill;
+        if (preg_match_all(self::$compiledSkillsRegex, $text, $allMatches)) {
+            $canonicalMap = [];
+            foreach (self::KNOWN_SKILLS as $skill) {
+                $canonicalMap[strtolower($skill)] = $skill;
             }
-            if (count($matched) >= 12) {
-                break;
+            foreach ($allMatches[1] as $rawSkill) {
+                $key = strtolower($rawSkill);
+                $matched[$key] ??= ($canonicalMap[$key] ?? $rawSkill);
+                if (count($matched) >= 12) {
+                    break;
+                }
             }
         }
 
-        return $matched;
+        return array_values($matched);
     }
 
     /** @return list<string> */
