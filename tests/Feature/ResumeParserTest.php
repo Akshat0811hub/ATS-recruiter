@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\StorageManagementService;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -224,6 +225,41 @@ class ResumeParserTest extends TestCase
             'current_ctc' => 720000,
             'notice_period_days' => 0,
         ]);
+    }
+
+    public function test_parser_ignores_os_noise_like_linux_x_and_matches_reversed_concatenated_email_name(): void
+    {
+        $user = $this->resumeRecruiter();
+        $resume = $this->pdfResume(<<<'PDF'
+        BT
+        /F1 11 Tf
+        45 760 Td
+        (Linux X) Tj
+        0 -18 Td
+        (Akshat Singh) Tj
+        0 -16 Td
+        (9599535114) Tj
+        0 -16 Td
+        (singhakshat875@gmail.com) Tj
+        ET
+        PDF);
+
+        $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', 'Akshat Singh')
+            ->assertJsonPath('data.mobile_number', '9599535114')
+            ->assertJsonPath('data.email', 'singhakshat875@gmail.com');
+    }
+
+    public function test_binary_pdf_containing_random_short_tag_bytes_in_stream_is_not_falsely_blocked(): void
+    {
+        Storage::fake('local');
+        $storage = app(StorageManagementService::class);
+        $pdfWithBinarySeq = "%PDF-1.4\n1 0 obj\n<< /Length 24 >>\nstream\n\x00\xFF<?=randombinary\x01\nendstream\nendobj\n%%EOF\n";
+        $file = UploadedFile::fake()->createWithContent('Sonali_Resume.pdf', $pdfWithBinarySeq);
+
+        $record = $storage->storePrivateFile($file, 'resume');
+        $this->assertSame('pdf', $record->extension);
     }
 
     private function resumeRecruiter(): User

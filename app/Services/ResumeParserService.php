@@ -239,7 +239,7 @@ class ResumeParserService
             }
         }
 
-        $heading = '/\b(?:resume|curriculum|vitae|profile|summary|contact|address|objective|experience|education|skills|work\h+history|employment|professional|developer|engineer|analyst|manager|consultant|designer|executive|specialist|recruiter|sales|accountant|architect|intern|fresher|portfolio|personal\h+details|certifications?|achievements?|projects?|languages|interests?|hobbies|references?|declaration|competencies|about\h+me|key\h+skills|technical\h+skills|customer\h+success|account\h+management|immediate\h+joiner|notice\h+period|india)\b/iu';
+        $heading = '/\b(?:resume|curriculum|vitae|profile|summary|contact|address|objective|experience|education|skills|work\h+history|employment|professional|developer|engineer|analyst|manager|consultant|designer|executive|specialist|recruiter|sales|accountant|architect|intern|fresher|portfolio|personal\h+details|certifications?|achievements?|projects?|languages|interests?|hobbies|references?|declaration|competencies|about\h+me|key\h+skills|technical\h+skills|customer\h+success|account\h+management|immediate\h+joiner|notice\h+period|india|linux|windows|macos|ubuntu|android|ios|microsoft|adobe|canva|chrome|overleaf|latex|github|linkedin|naukri|indeed|office|excel|word|powerpoint|python|java|javascript|typescript|react|angular|laravel|php|docker|kubernetes|sql|mysql|html|css|aws|azure|tally|sap|autocad|figma|photoshop)\b/iu';
         $cities = array_map('strtolower', $this->allKnownCities());
         $emailLocal = $email ? strtolower((string) strstr($email, '@', true)) : '';
         $emailCompact = preg_replace('/[^a-z]/', '', $emailLocal);
@@ -256,6 +256,7 @@ class ResumeParserService
             if (mb_strlen($candidate) > 60
                 || ! preg_match('/^'.$namePattern.'$/u', $candidate)
                 || preg_match($heading, $candidate)
+                || preg_match('/\h+[A-Za-z]$/', $candidate)
                 || in_array(strtolower($candidate), $cities, true)) {
                 continue;
             }
@@ -266,9 +267,17 @@ class ResumeParserService
                 return $this->formatName($candidate);
             }
 
+            // Match multi-word names in any order against concatenated emails (e.g. "Akshat Singh" <-> "singhakshat875@gmail.com").
+            $nameWords = array_values(array_filter(preg_split('/[^a-z]+/', $asciiLower) ?: [], fn (string $w): bool => strlen($w) >= 3));
+            if ($emailCompact !== '' && count($nameWords) >= 2) {
+                $matchedWordCount = count(array_filter($nameWords, fn (string $w): bool => str_contains($emailCompact, $w)));
+                if ($matchedWordCount === count($nameWords)) {
+                    return $this->formatName($candidate);
+                }
+            }
+
             // Partial email token match (e.g., "rohan.dev92@gmail.com" matching "Rohan Sharma")
             if ($tokenMatchName === null && $emailTokens !== []) {
-                $nameWords = array_values(array_filter(preg_split('/[^a-z]+/', $asciiLower) ?: [], fn (string $w): bool => strlen($w) >= 3));
                 foreach ($nameWords as $word) {
                     if (in_array($word, $emailTokens, true) || ($emailCompact !== '' && strlen($word) >= 4 && str_contains($emailCompact, $word))) {
                         $tokenMatchName = $this->formatName($candidate);

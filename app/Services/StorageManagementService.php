@@ -229,12 +229,20 @@ class StorageManagementService
             throw new RuntimeException("File MIME type [{$mime}] is not permitted.");
         }
 
-        // Content safety scan against embedded executable scripts
+        // Content safety scan against disguised executable scripts (without false-positiving on compressed binary streams in PDF/DOCX/images)
         $realPath = $file->getRealPath();
         if ($realPath && file_exists($realPath)) {
-            $scanSlice = strtolower((string) file_get_contents($realPath, false, null, 0, 2097152));
-            if (str_contains($scanSlice, '<?php') || str_contains($scanSlice, '<?=') || (! in_array($extension, ['png', 'jpg', 'jpeg'], true) && str_contains($scanSlice, '<script'))) {
-                throw new RuntimeException('Security violation: Executable script payload detected in upload.');
+            $binaryFormats = ['pdf', 'doc', 'docx', 'xlsx', 'png', 'jpg', 'jpeg'];
+            if (in_array($extension, $binaryFormats, true)) {
+                $head = strtolower(ltrim((string) file_get_contents($realPath, false, null, 0, 2048)));
+                if (str_starts_with($head, '<?php') || str_starts_with($head, '<?=') || str_starts_with($head, '<script')) {
+                    throw new RuntimeException('Security violation: Executable script payload detected in upload.');
+                }
+            } else {
+                $scanSlice = strtolower((string) file_get_contents($realPath, false, null, 0, 2097152));
+                if (str_contains($scanSlice, '<?php') || str_contains($scanSlice, '<?=') || str_contains($scanSlice, '<script')) {
+                    throw new RuntimeException('Security violation: Executable script payload detected in upload.');
+                }
             }
         }
 
