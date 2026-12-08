@@ -2,6 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Models\Candidate;
+use App\Models\CandidateApplication;
+use App\Models\Client;
+use App\Models\JobRequirement;
 use App\Models\User;
 use App\Services\StorageManagementService;
 use Database\Seeders\DatabaseSeeder;
@@ -370,6 +374,102 @@ class ResumeParserTest extends TestCase
             ->assertJsonPath('data.current_ctc', 850000)
             ->assertJsonPath('data.notice_period_days', 15)
             ->assertJsonPath('data.skills_csv', 'HR Operations, Payroll, Compliance');
+    }
+
+    public function test_pdf_with_asciihex_flate_filter_chain_and_inherited_pages_resources_is_readable(): void
+    {
+        $user = $this->resumeRecruiter();
+        $streamRaw = "BT\n/F1 16 Tf\n45 760 Td (Sonal Gupta) Tj\n/F1 11 Tf\n0 -18 Td (Phone: +91 98222 11009) Tj\n0 -16 Td (sonal.gupta@example.com) Tj\nET";
+        $encoded = strtoupper(bin2hex(gzcompress($streamRaw))).'>';
+
+        // Resources are defined on parent /Pages (obj 2), NOT on /Page (obj 3), and stream uses [/ASCIIHexDecode /FlateDecode].
+        $objects = [
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Count 1 /Kids [3 0 R] /Resources << /Font << /F1 4 0 R >> >> >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>',
+            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+            '<< /Length '.strlen($encoded)." /Filter [/ASCIIHexDecode /FlateDecode] >>\nstream\n".$encoded."\nendstream",
+        ];
+        $pdf = "%PDF-1.4\n";
+        $xref = "0000000000 65535 f \n";
+        foreach ($objects as $index => $object) {
+            $xref .= sprintf("%010d 00000 n \n", strlen($pdf));
+            $pdf .= ($index + 1)." 0 obj\n{$object}\nendobj\n";
+        }
+        $xrefOffset = strlen($pdf);
+        $size = count($objects) + 1;
+        $pdf .= "xref\n0 {$size}\n{$xref}trailer\n<< /Size {$size} /Root 1 0 R >>\nstartxref\n{$xrefOffset}\n%%EOF\n";
+
+        $file = UploadedFile::fake()->createWithContent('Sonal.pdf', $pdf);
+
+        $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $file])
+            ->assertOk()
+            ->assertJsonPath('data.text_status', 'readable')
+            ->assertJsonPath('data.full_name', 'Sonal Gupta')
+            ->assertJsonPath('data.mobile_number', '9822211009')
+            ->assertJsonPath('data.email', 'sonal.gupta@example.com');
+    }
+
+    public function test_duplicate_candidate_on_same_opening_reports_stage_and_dropped_candidate_can_be_restored(): void
+    {
+        $admin = $this->resumeRecruiter();
+        $client = Client::create([
+            'company_name' => 'Test Electronics Pvt Ltd',
+            'primary_hr_name' => 'HR Lead',
+            'primary_hr_email' => 'hr@testelec.example.com',
+            'primary_hr_phone' => '9800011223',
+            'status' => 'active',
+            'created_by' => $admin->id,
+        ]);
+        $job = JobRequirement::create([
+            'client_id' => $client->id,
+            'title' => 'HR Manager',
+            'openings_count' => 2,
+            'location' => 'Gurugram',
+            'status' => 'active',
+        ]);
+        $cand = Candidate::create([
+            'full_name' => 'Sonali Srivastava',
+            'mobile_number' => '8942960830',
+            'email' => 'sonali.srivastava@example.com',
+            'assigned_recruiter_id' => $admin->id,
+            'created_by' => $admin->id,
+        ]);
+        $app = CandidateApplication::create([
+            'candidate_id' => $cand->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $client->id,
+            'recruiter_id' => $admin->id,
+            'pipeline_stage' => 'screened',
+        ]);
+
+        // Re-adding the same candidate to the same opening reports exact opening + stage
+        $this->actingAs($admin)->post(route('candidates.store'), [
+            'full_name' => 'Sonali Srivastava',
+            'mobile_number' => '8942960830',
+            'email' => 'sonali.srivastava@example.com',
+            'job_requirement_id' => $job->id,
+            'quick_attach_existing' => '1',
+        ])->assertRedirect()
+            ->assertSessionHas('duplicate_warning', fn (string $msg) => str_contains($msg, 'Already exists in this opening') && str_contains($msg, 'Screened'));
+
+        // Drop the candidate, then restore back to Internal Screening (screened)
+        $this->actingAs($admin)->postJson(route('applications.transition', $app), [
+            'target_stage' => 'dropped_out',
+            'lock_version' => $app->lock_version,
+        ])->assertOk()->assertJsonPath('new_stage', 'dropped_out');
+
+        $this->actingAs($admin)->get(route('jobs.show', $job))
+            ->assertOk()
+            ->assertSee('Dropped / Hold');
+
+        $this->actingAs($admin)->postJson(route('applications.transition', $app), [
+            'target_stage' => 'screened',
+            'lock_version' => $app->fresh()->lock_version,
+            'reason' => 'Restored to active pipeline',
+        ])->assertOk()->assertJsonPath('new_stage', 'screened');
+
+        $this->assertTrue((bool) $app->fresh()->is_active);
     }
 
     private function resumeRecruiter(): User

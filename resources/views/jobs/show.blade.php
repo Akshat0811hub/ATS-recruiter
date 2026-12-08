@@ -107,6 +107,7 @@
     selectedApp: null,
     showAddDrawer: false,
     showJobSpec: false,
+    showDroppedPanel: false,
     onlyActive: true,
     filterRecruiter: '',
     editCandidate: null,
@@ -129,6 +130,14 @@
         return this.apps.filter(a => {
             if (a.column !== colKey) return false;
             if (this.onlyActive && !a.is_active) return false;
+            if (this.filterRecruiter && String(a.recruiter_id) !== String(this.filterRecruiter)) return false;
+            return true;
+        });
+    },
+
+    inactiveCards() {
+        return this.apps.filter(a => {
+            if (a.is_active) return false;
             if (this.filterRecruiter && String(a.recruiter_id) !== String(this.filterRecruiter)) return false;
             return true;
         });
@@ -242,6 +251,15 @@
             <button type="button" @click="showAddDrawer = true" class="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-violet-700">
                 + Candidate
             </button>
+            <button type="button"
+                    x-show="inactiveCards().length > 0"
+                    x-cloak
+                    @click="showDroppedPanel = !showDroppedPanel"
+                    class="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 transition hover:bg-amber-100"
+                    title="View & restore accidentally dropped, rejected, or on-hold candidates">
+                <span>↺ Dropped / Hold</span>
+                <span class="rounded-full bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums" x-text="inactiveCards().length"></span>
+            </button>
             <a href="{{ route('jobs.table', $job) }}" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-violet-50 hover:text-violet-800" title="Switch to Table View">
                 ▦ Table View
             </a>
@@ -254,6 +272,55 @@
             @if($effUser->isSuperAdmin() || $effUser->hasPermission('jobs.update'))
                 <a href="{{ route('jobs.edit', $job) }}" class="btn-secondary text-xs">Edit Job</a>
             @endif
+        </div>
+    </div>
+
+    @if(session('duplicate_warning'))
+        <div role="alert" class="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900 shadow-2xs">
+            ⚠ {{ session('duplicate_warning') }}
+        </div>
+    @endif
+
+    {{-- Restore Accidentally Dropped / Rejected / On Hold Candidates Panel --}}
+    <div x-show="showDroppedPanel && inactiveCards().length > 0" x-cloak class="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs shadow-2xs">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+                <h2 class="text-sm font-bold text-amber-950">Dropped, Rejected & On-Hold Candidates</h2>
+                <p class="text-[11px] text-amber-800">Accidentally dropped a candidate? Choose a stage and click <strong>Restore</strong> to bring them back into the active Kanban pipeline.</p>
+            </div>
+            <button type="button" @click="showDroppedPanel = false" class="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100">Close</button>
+        </div>
+
+        <div class="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+            <template x-for="card in inactiveCards()" :key="'dropped-' + card.app_id">
+                <div class="flex flex-col justify-between gap-2.5 rounded-lg border border-amber-200 bg-white p-3 shadow-2xs">
+                    <div>
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="truncate font-bold text-slate-900" x-text="card.full_name"></span>
+                            <span class="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800" x-text="card.stage_label"></span>
+                        </div>
+                        <div class="mt-1 text-[11px] text-slate-600" x-text="'📞 ' + card.phone + (card.email ? ' · ✉ ' + card.email : '')"></div>
+                        <div class="mt-0.5 text-[10px] text-slate-400" x-text="'Recruiter: ' + card.recruiter_name"></div>
+                    </div>
+
+                    @if($canMoveStage)
+                        <form method="POST" :action="'{{ url('/applications') }}/' + card.app_id + '/transition'" class="flex items-center gap-1.5 border-t border-slate-100 pt-2">
+                            @csrf
+                            <input type="hidden" name="lock_version" :value="card.lock_version">
+                            <input type="hidden" name="reason" value="Restored to active pipeline">
+                            <select name="target_stage" class="flex-1 rounded-md border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800">
+                                <option value="sourced">Candidate Leads</option>
+                                <option value="screened">Internal Screening</option>
+                                <option value="submitted">Screening (Client)</option>
+                                <option value="interview_scheduled">Interview</option>
+                            </select>
+                            <button type="submit" class="shrink-0 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-emerald-700">
+                                ↺ Restore
+                            </button>
+                        </form>
+                    @endif
+                </div>
+            </template>
         </div>
     </div>
 

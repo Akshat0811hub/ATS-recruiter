@@ -8,6 +8,25 @@
     showCreateModal: {{ request()->boolean('create') || session('duplicate_warning') || ($errors->any() && old('_form') !== 'candidate_import') ? 'true' : 'false' }},
     showImportModal: {{ request()->boolean('import') || ($errors->any() && old('_form') === 'candidate_import') ? 'true' : 'false' }}
 }">
+    <!-- Scope & Total Count Strip (Super Admin sees total organisation count; Recruiters see ONLY their own candidates) -->
+    <div class="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+        @if(auth()->user()->isSuperAdmin())
+            <div class="inline-flex items-center gap-2 rounded-lg border border-violet-200 bg-violet-50 px-3 py-1.5 font-semibold text-violet-900">
+                <span>Total Candidates (All Recruiters):</span>
+                <span class="rounded-full bg-violet-600 px-2 py-0.5 text-[11px] font-bold text-white tabular-nums">{{ number_format($totalOrganisationCandidates ?? $candidates->total()) }}</span>
+                @if($candidates->total() !== ($totalOrganisationCandidates ?? $candidates->total()))
+                    <span class="font-normal text-violet-700">· Showing {{ number_format($candidates->total()) }} matching filter</span>
+                @endif
+            </div>
+        @else
+            <div class="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-900">
+                <span>My Talent Pool Candidates:</span>
+                <span class="rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white tabular-nums">{{ number_format($candidates->total()) }}</span>
+                <span class="font-normal text-emerald-700">(Only your own candidates are visible here)</span>
+            </div>
+        @endif
+    </div>
+
     <!-- Filter & Action Toolbar -->
     <div class="mb-5 flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
         <form method="GET" action="{{ route('candidates.index') }}" class="flex flex-wrap items-center gap-2">
@@ -15,12 +34,14 @@
                    class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent w-64">
             <input type="text" name="location" value="{{ request('location') }}" placeholder="Location"
                    class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent w-32">
-            <select name="recruiter_id" class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                <option value="">All Recruiters</option>
-                @foreach($recruiters as $rec)
-                    <option value="{{ $rec->id }}" {{ request('recruiter_id') == $rec->id ? 'selected' : '' }}>{{ $rec->name }}</option>
-                @endforeach
-            </select>
+            @if(! auth()->user()->isRecruiter())
+                <select name="recruiter_id" class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
+                    <option value="">All Recruiters</option>
+                    @foreach($recruiters as $rec)
+                        <option value="{{ $rec->id }}" {{ request('recruiter_id') == $rec->id ? 'selected' : '' }}>{{ $rec->name }}</option>
+                    @endforeach
+                </select>
+            @endif
             <input type="number" name="max_notice_days" value="{{ request('max_notice_days') }}" placeholder="Max Notice (Days)"
                    class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent w-36">
             <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-[#0B1528] text-white font-semibold">Search</button>

@@ -207,15 +207,11 @@ class PdfTextExtractor
 
             $stream = substr($stream, 0, $streamEnd);
             $limit = min(self::MAX_STREAM_BYTES, $remainingBytes);
-            if (preg_match('/\/Filter\s*(?:\/FlateDecode\b|\[\s*\/FlateDecode\s*\])/', $dictionary)) {
-                $stream = $this->inflateStream($stream, $limit);
-            } elseif (str_contains($dictionary, '/Filter')) {
-                continue;
-            }
+            $decoded = $this->decodeStream($stream, $dictionary, $limit);
 
-            if ($stream !== false && strlen($stream) <= $limit) {
-                $streams[$key] = $stream;
-                $remainingBytes -= strlen($stream);
+            if ($decoded !== false && strlen($decoded) <= $limit) {
+                $streams[$key] = $decoded;
+                $remainingBytes -= strlen($decoded);
             }
         }
 
@@ -237,7 +233,7 @@ class PdfTextExtractor
             }
             $pagesProcessed++;
 
-            $pageFonts = $this->extractFontMapsFromResourceOwner($dict, $objects, $streams) + $globalFontMaps;
+            $pageFonts = $this->extractFontMapsWithInheritance($dict, $objects, $streams) + $globalFontMaps;
             $contentRefs = $this->resolveContentStreamKeys($dict, $objects);
 
             $combined = '';
@@ -248,8 +244,9 @@ class PdfTextExtractor
                 }
             }
 
-            // Also include any Form XObjects referenced by this page.
-            $formStreams = $this->resolveFormXObjects($dict, $objects, $streams);
+            // Also include any Form XObjects (recursively up to depth 3) referenced by this page.
+            $visitedForms = [];
+            $formStreams = $this->resolveFormXObjects($dict, $objects, $streams, $pageFonts, $visitedForms, 0);
             foreach ($formStreams as $formKey => $formText) {
                 $consumedStreams[$formKey] = true;
                 if ($formText !== '') {
@@ -265,8 +262,8 @@ class PdfTextExtractor
             }
         }
 
-        // Fallback for PDFs without standard /Type /Page dictionaries or standalone streams.
-        if ($pagesProcessed === 0) {
+        // Fallback whenever page-tree traversal produced no text (e.g., indirect /ObjStm pages or non-standard streams).
+        if ($pageOutputs === []) {
             foreach ($streams as $key => $stream) {
                 if (isset($consumedStreams[$key])) {
                     continue;
@@ -282,6 +279,153 @@ class PdfTextExtractor
         }
 
         return trim(implode("\n", $pageOutputs));
+    }
+
+    private function decodeStream(string $stream, string $dictionary, int $limit): string|false
+    {
+        $filters = [];
+        if (preg_match('/\/Filter\s*\[([^\]]+)\]/s', $dictionary, $arr)) {
+            preg_match_all('/\/([A-Za-z0-9]+)/', $arr[1], $names);
+            $filters = $names[1];
+        } elseif (preg_match('/\/Filter\s*\/([A-Za-z0-9]+)/', $dictionary, $single)) {
+            $filters = [$single[1]];
+        }
+
+        if ($filters === []) {
+            return $stream;
+        }
+
+        $data = $stream;
+        foreach ($filters as $filter) {
+            $data = match ($filter) {
+                'FlateDecode', 'Fl' => $this->inflateStream($data, $limit),
+                'ASCIIHexDecode', 'AHx' => $this->decodeAsciiHex($data),
+                'ASCII85Decode', 'A85' => $this->decodeAscii85($data),
+                default => false,
+            };
+            if ($data === false || strlen($data) > $limit) {
+                return false;
+            }
+        }
+
+        // Apply PNG predictor unfiltering if specified in /DecodeParms (common in Word/Chrome PDF 1.5+ ObjStm).
+        if (preg_match('/\/Predictor\s+(\d+)/', $dictionary, $predMatch)) {
+            $predictor = (int) $predMatch[1];
+            if ($predictor >= 10 && $predictor <= 15) {
+                $columns = preg_match('/\/Columns\s+(\d+)/', $dictionary, $colMatch) ? max(1, (int) $colMatch[1]) : 1;
+                $data = $this->unfilterPngPredictor($data, $columns);
+            }
+        }
+
+        return $data;
+    }
+
+    private function decodeAsciiHex(string $data): string|false
+    {
+        $end = strpos($data, '>');
+        if ($end !== false) {
+            $data = substr($data, 0, $end);
+        }
+        $hex = preg_replace('/[^0-9A-Fa-f]/', '', $data) ?? '';
+        if ($hex === '') {
+            return '';
+        }
+        if (strlen($hex) % 2 === 1) {
+            $hex .= '0';
+        }
+
+        return hex2bin($hex);
+    }
+
+    private function decodeAscii85(string $data): string|false
+    {
+        $end = strpos($data, '~>');
+        if ($end !== false) {
+            $data = substr($data, 0, $end);
+        }
+        $data = preg_replace('/\s+/', '', $data) ?? '';
+        $output = '';
+        $chunk = [];
+        $len = strlen($data);
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $data[$i];
+            if ($ch === 'z' && $chunk === []) {
+                $output .= "\0\0\0\0";
+
+                continue;
+            }
+            $ord = ord($ch);
+            if ($ord < 33 || $ord > 117) {
+                return false;
+            }
+            $chunk[] = $ord - 33;
+            if (count($chunk) === 5) {
+                $val = (((($chunk[0] * 85 + $chunk[1]) * 85 + $chunk[2]) * 85 + $chunk[3]) * 85) + $chunk[4];
+                $output .= pack('N', $val);
+                $chunk = [];
+            }
+        }
+
+        if ($chunk !== []) {
+            $origCount = count($chunk);
+            while (count($chunk) < 5) {
+                $chunk[] = 84;
+            }
+            $val = (((($chunk[0] * 85 + $chunk[1]) * 85 + $chunk[2]) * 85 + $chunk[3]) * 85) + $chunk[4];
+            $output .= substr(pack('N', $val), 0, $origCount - 1);
+        }
+
+        return $output;
+    }
+
+    private function unfilterPngPredictor(string $data, int $columns): string
+    {
+        $rowLen = $columns + 1;
+        $total = strlen($data);
+        if ($rowLen <= 1 || $total < $rowLen) {
+            return $data;
+        }
+
+        $out = '';
+        $prev = array_fill(0, $columns, 0);
+        for ($offset = 0; $offset + $rowLen <= $total; $offset += $rowLen) {
+            $type = ord($data[$offset]);
+            $curr = [];
+            for ($c = 0; $c < $columns; $c++) {
+                $raw = ord($data[$offset + 1 + $c]);
+                $left = $c > 0 ? $curr[$c - 1] : 0;
+                $up = $prev[$c];
+                $upLeft = $c > 0 ? $prev[$c - 1] : 0;
+
+                $val = match ($type) {
+                    1 => ($raw + $left) & 0xFF,
+                    2 => ($raw + $up) & 0xFF,
+                    3 => ($raw + intdiv($left + $up, 2)) & 0xFF,
+                    4 => ($raw + $this->paethPredictor($left, $up, $upLeft)) & 0xFF,
+                    default => $raw,
+                };
+                $curr[$c] = $val;
+                $out .= chr($val);
+            }
+            $prev = $curr;
+        }
+
+        return $out;
+    }
+
+    private function paethPredictor(int $a, int $b, int $c): int
+    {
+        $p = $a + $b - $c;
+        $pa = abs($p - $a);
+        $pb = abs($p - $b);
+        $pc = abs($p - $c);
+
+        if ($pa <= $pb && $pa <= $pc) {
+            return $a;
+        }
+
+        return $pb <= $pc ? $b : $c;
     }
 
     private function inflateStream(string $stream, int $limit): string|false
@@ -373,10 +517,22 @@ class PdfTextExtractor
     /**
      * @param  array<string, string>  $objects
      * @param  array<string, string>  $streams
+     * @param  array<string, array<string, string>>  $inheritedFonts
+     * @param  array<string, bool>  $visited
      * @return array<string, string>
      */
-    private function resolveFormXObjects(string $ownerDict, array $objects, array $streams): array
-    {
+    private function resolveFormXObjects(
+        string $ownerDict,
+        array $objects,
+        array $streams,
+        array $inheritedFonts = [],
+        array &$visited = [],
+        int $depth = 0
+    ): array {
+        if ($depth >= 3) {
+            return [];
+        }
+
         $resources = $this->resolveResourcesDict($ownerDict, $objects);
         if ($resources === '') {
             return [];
@@ -391,17 +547,55 @@ class PdfTextExtractor
         preg_match_all('/\/[^\s\/<>()\[\]]+\s+(\d+)\s+(\d+)\s+R\b/', $xobjBlock, $refs, PREG_SET_ORDER);
         foreach ($refs as [, $num, $gen]) {
             $key = $num.':'.$gen;
+            if (isset($visited[$key])) {
+                continue;
+            }
+            $visited[$key] = true;
+
             $dict = $objects[$key] ?? '';
             if (! preg_match('/\/Subtype\s*\/Form\b/', $dict) || ! isset($streams[$key])) {
                 continue;
             }
-            if (preg_match('/\bBT\b/', $streams[$key])) {
-                $fonts = $this->extractFontMapsFromResourceOwner($dict, $objects, $streams);
+
+            $fonts = $this->extractFontMapsFromResourceOwner($dict, $objects, $streams) + $inheritedFonts;
+            if (str_contains($streams[$key], 'BT') && preg_match('/\bBT\b/', $streams[$key])) {
                 $results[$key] = $this->readTextOperators($streams[$key], $fonts);
+            }
+
+            foreach ($this->resolveFormXObjects($dict, $objects, $streams, $fonts, $visited, $depth + 1) as $nestedKey => $nestedText) {
+                $results[$nestedKey] = $nestedText;
             }
         }
 
         return $results;
+    }
+
+    /**
+     * Resolve font maps from a page and inherit any /Resources defined on parent /Pages nodes.
+     *
+     * @param  array<string, string>  $objects
+     * @param  array<string, string>  $streams
+     * @return array<string, array<string, string>>
+     */
+    private function extractFontMapsWithInheritance(string $pageDict, array $objects, array $streams): array
+    {
+        $maps = $this->extractFontMapsFromResourceOwner($pageDict, $objects, $streams);
+        $current = $pageDict;
+        $seen = [];
+        for ($hop = 0; $hop < 5; $hop++) {
+            if (! preg_match('/\/Parent\s+(\d+)\s+(\d+)\s+R\b/', $current, $parentRef)) {
+                break;
+            }
+            $parentKey = $parentRef[1].':'.$parentRef[2];
+            if (isset($seen[$parentKey]) || ! isset($objects[$parentKey])) {
+                break;
+            }
+            $seen[$parentKey] = true;
+            $current = $objects[$parentKey];
+            $maps += $this->extractFontMapsFromResourceOwner($current, $objects, $streams);
+        }
+
+        return $maps;
     }
 
     /** @return list<string> */
@@ -543,7 +737,7 @@ class PdfTextExtractor
                 : '/<([\da-f]{2,8})>\s*<([\da-f]{2,8})>\s*(?:<([\da-f]{4,8})>|\[([^\]]*)\])/i';
             preg_match_all($pattern, $body, $entries, PREG_SET_ORDER);
             foreach ($entries as $entry) {
-                if (count($map) >= 4096) {
+                if (count($map) >= 16384) {
                     return $map;
                 }
 
@@ -554,7 +748,7 @@ class PdfTextExtractor
                 }
 
                 $start = hexdec($entry[1]);
-                $last = min(hexdec($entry[2]), $start + 255);
+                $last = min(hexdec($entry[2]), $start + 2048);
                 $width = strlen($entry[1]);
                 $destinations = [];
                 if (isset($entry[4])) {
@@ -927,6 +1121,10 @@ class PdfTextExtractor
 
                     continue 2;
                 }
+            }
+            $byteVal = hexdec(substr($hex, $offset, 2));
+            if ($byteVal >= 0x20 && $byteVal <= 0x7E) {
+                $text .= chr($byteVal);
             }
             $offset += 2;
         }

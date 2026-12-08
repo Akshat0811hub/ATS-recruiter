@@ -101,8 +101,9 @@ class CandidateController extends Controller
             ->orderByDesc('id')
             ->get();
         $sources = SystemSetting::getValue('candidate_sources', ['Direct Sourcing', 'Naukri', 'LinkedIn Recruiter', 'Employee Referral']);
+        $totalOrganisationCandidates = Auth::user()->isSuperAdmin() ? Candidate::count() : null;
 
-        return view('candidates.index', compact('candidates', 'recruiters', 'activeJobs', 'sources'));
+        return view('candidates.index', compact('candidates', 'recruiters', 'activeJobs', 'sources', 'totalOrganisationCandidates'));
     }
 
     public function checkDuplicates(Request $request)
@@ -220,34 +221,87 @@ class CandidateController extends Controller
         }
 
         if ($duplicates->isNotEmpty() && ! $request->boolean('confirm_duplicate_override')) {
-            // If quick-adding from a specific Job Applicant Tracker, attach the existing candidate to this job cleanly
+            $existing = $duplicates->first()->load(['applications.jobRequirement', 'applications.recruiter', 'assignedRecruiter']);
+
+            // If quick-adding from a specific Job Applicant Tracker, check whether already on this opening first.
             if ($request->boolean('quick_attach_existing') && ! empty($data['job_requirement_id'])) {
-                $existing = $duplicates->first();
                 $job = JobRequirement::find($data['job_requirement_id']);
                 if ($existing && $job) {
-                    $app = CandidateApplication::withTrashed()->firstOrCreate(
-                        [
+                    $sameJobApp = CandidateApplication::withTrashed()
+                        ->with('recruiter')
+                        ->where('candidate_id', $existing->id)
+                        ->where('job_requirement_id', $job->id)
+                        ->first();
+
+                    if ($sameJobApp && ! $sameJobApp->trashed()) {
+                        $ownerName = $sameJobApp->recruiter?->name ?? $existing->assignedRecruiter?->name ?? 'Unassigned';
+
+                        return back()
+                            ->withInput()
+                            ->with('duplicate_warning', "Already exists in this opening: {$existing->full_name} ({$existing->candidate_code}) is already in [{$job->job_code} — {$job->title}] under stage [{$sameJobApp->stageLabel()}] (Recruiter: {$ownerName}).");
+                    }
+
+                    if ($sameJobApp && $sameJobApp->trashed()) {
+                        $sameJobApp->restore();
+                        $sameJobApp->update([
+                            'recruiter_id' => Auth::id(),
+                            'pipeline_stage' => 'sourced',
+                            'is_active' => true,
+                            'stage_updated_at' => now(),
+                        ]);
+                    } else {
+                        CandidateApplication::create([
                             'candidate_id' => $existing->id,
                             'job_requirement_id' => $job->id,
-                        ],
-                        [
                             'client_id' => $job->client_id,
                             'recruiter_id' => Auth::id(),
                             'pipeline_stage' => 'sourced',
-                            'status' => 'active',
-                        ]
-                    );
-                    if ($app->trashed()) {
-                        $app->restore();
+                            'is_active' => true,
+                            'stage_updated_at' => now(),
+                        ]);
                     }
 
-                    return back()->with('success', "Existing candidate {$existing->full_name} ({$existing->candidate_code}) linked to this job opening.");
+                    $otherApps = $existing->applications
+                        ->where('job_requirement_id', '!=', $job->id)
+                        ->map(fn (CandidateApplication $a) => sprintf(
+                            '%s (%s) — Stage: %s',
+                            $a->jobRequirement?->job_code ?? 'Job',
+                            $a->jobRequirement?->title ?? 'Opening',
+                            $a->stageLabel()
+                        ))
+                        ->values()
+                        ->all();
+
+                    $extraNote = $otherApps !== []
+                        ? ' Also exists in: '.implode('; ', array_slice($otherApps, 0, 3)).'.'
+                        : '';
+
+                    return back()->with('success', "Existing candidate {$existing->full_name} ({$existing->candidate_code}) linked to this job opening.{$extraNote}");
                 }
             }
 
+            $existingSummary = $existing->applications
+                ->map(fn (CandidateApplication $a) => sprintf(
+                    '%s (%s) — Stage: %s (Recruiter: %s)',
+                    $a->jobRequirement?->job_code ?? 'Job',
+                    $a->jobRequirement?->title ?? 'Opening',
+                    $a->stageLabel(),
+                    $a->recruiter?->name ?? 'Unassigned'
+                ))
+                ->values()
+                ->all();
+
+            $whereText = $existingSummary !== []
+                ? implode('; ', array_slice($existingSummary, 0, 3))
+                : sprintf(
+                    'Talent Pool — Stage: %s (Owner: %s)',
+                    ucwords(str_replace('_', ' ', (string) ($existing->current_stage ?: 'sourced'))),
+                    $existing->assignedRecruiter?->name ?? 'Unassigned'
+                );
+
             return back()
                 ->withInput()
-                ->with('duplicate_warning', 'A matching candidate already exists. Review the existing profile or ask your manager before adding another record.');
+                ->with('duplicate_warning', "Candidate already exists: {$existing->full_name} ({$existing->candidate_code}) — currently in {$whereText}.");
         }
 
         return DB::transaction(function () use ($request, $data, $resumeChecksum) {
