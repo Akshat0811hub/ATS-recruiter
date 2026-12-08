@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\JobRequirementController;
 use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\Client;
@@ -563,6 +564,11 @@ class ResumeParserTest extends TestCase
         $shareResponse = $this->actingAs($admin)->get(route('jobs.share', $job))->assertOk();
         $shareResponse->assertSee('selectedIds: []', false);
         $shareResponse->assertSeeInOrder(['Not Shared Yet (1)', 'Aarti Unshared', 'Already Shared with Client (1)', 'Priya Yadav']);
+        $shareResponse->assertSee('{{candidates_table}}', false);
+
+        // Profile column always shows the job's title ("HR Executive"), even if candidate had a different previous designation
+        $cand1->update(['current_designation' => 'Assistant Executive - HR']);
+        $this->assertSame('HR Executive', JobRequirementController::resolveTableColumnValue('{{designation}}', $appShared->fresh(['candidate', 'jobRequirement']), 1));
     }
 
     public function test_pdf_resume_autofetches_work_history_previous_companies_dates_education_and_links(): void

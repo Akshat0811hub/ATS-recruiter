@@ -213,6 +213,7 @@
             <div class="space-y-4 p-5">
                 {{-- Dynamic Placeholder Guide --}}
                 <div class="rounded-lg border border-slate-200 bg-slate-50/80 p-3.5 text-[11px] text-slate-600 space-y-1">
+                    <div>• <code class="font-mono font-semibold text-violet-700">@{{candidates_table}}</code> : Automatically inserts the selected candidates table right here (above Warm Regards)</div>
                     <div>• <code class="font-mono font-semibold text-violet-700">@{{recruiter_name}}</code> : Use this for adding name of user who is sending email</div>
                     <div>• <code class="font-mono font-semibold text-violet-700">@{{recruiter_email}}</code> : Use this for adding email of user who is sending email</div>
                     <div>• <code class="font-mono font-semibold text-violet-700">@{{recruiter_phone}}</code> : Use this for adding phone of user who is sending email</div>

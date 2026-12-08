@@ -1077,7 +1077,8 @@ class JobRequirementController extends Controller
 
         $map = [
             's_no' => (string) $serialNo,
-            'designation' => (string) ($cand?->current_designation ?: $app->jobRequirement?->title ?: '—'),
+            'designation' => (string) ($app->jobRequirement?->title ?: $cand?->current_designation ?: '—'),
+            'candidate_designation' => (string) ($cand?->current_designation ?: '—'),
             'candidate_name' => (string) ($cand?->full_name ?: '—'),
             'candidate_phone' => (string) ($cand?->mobile_number ?: '—'),
             'candidate_alternate_phone' => (string) ($cand?->alternate_number ?: '—'),
@@ -1259,7 +1260,7 @@ class JobRequirementController extends Controller
         $sender = RecruitmentAccess::effectiveUser() ?? Auth::user();
         $defaultTo = '';
         $defaultSubject = "Profiles || {$job->title} @ {$job->client?->company_name} || orbitouch outsourcing private limited";
-        $defaultBody = "Dear Sir/Ma'am,\n\nHope you are doing well!\n\nPlease find the profiles below, and help us with the feedback.\n\nWarm Regards,\n{{recruiter_name}}\n{{recruiter_designation}}\n{{recruiter_email}} | {{recruiter_phone}}\nOrbitouch Outsourcing Private Limited";
+        $defaultBody = "Dear Sir/Ma'am,\n\nHope you are doing well!\n\nPlease find the profiles below, and help us with the feedback.\n\n{{candidates_table}}\n\nWarm Regards,\n{{recruiter_name}}\n{{recruiter_designation}}\n{{recruiter_email}} | {{recruiter_phone}}\nOrbitouch Outsourcing Private Limited";
 
         return view('jobs.share', compact(
             'job',
@@ -1329,9 +1330,23 @@ class JobRequirementController extends Controller
             $rowsHtml .= "<tr>{$tds}</tr>";
         }
 
+        $tableHtml = '<table style="border-collapse:collapse;width:100%;margin:14px 0;"><thead><tr>'.$thHtml.'</tr></thead><tbody>'.$rowsHtml.'</tbody></table>';
+
+        $escapedBody = nl2br(e($resolvedBody));
+        if (str_contains($escapedBody, '{{candidates_table}}')) {
+            $bodyWithTable = str_replace('{{candidates_table}}', $tableHtml, $escapedBody);
+        } elseif (preg_match('/(<br\s*\/?>\s*)*((?:warm|best|kind|thanks\s*(?:&amp;|&)\s*)?regards\b|sincerely\b|thank\s+you\b)/i', $escapedBody, $m, PREG_OFFSET_CAPTURE)) {
+            $pos = $m[0][1];
+            $bodyWithTable = substr($escapedBody, 0, $pos).'<br>'.$tableHtml.'<br>'.substr($escapedBody, $pos);
+        } elseif (preg_match('/^(dear\b[^\n<]*(?:<br\s*\/?>\s*){1,2})/i', $escapedBody, $dm)) {
+            $pos = strlen($dm[0]);
+            $bodyWithTable = substr($escapedBody, 0, $pos).$tableHtml.'<br>'.substr($escapedBody, $pos);
+        } else {
+            $bodyWithTable = $escapedBody.'<br>'.$tableHtml;
+        }
+
         $htmlEmail = '<div style="font-family:Arial,sans-serif;font-size:13px;color:#0f172a;line-height:1.6;">'
-            .'<div>'.nl2br(e($resolvedBody)).'</div>'
-            .'<br><table style="border-collapse:collapse;width:100%;margin-top:12px;"><thead><tr>'.$thHtml.'</tr></thead><tbody>'.$rowsHtml.'</tbody></table>'
+            .'<div>'.$bodyWithTable.'</div>'
             .'</div>';
 
         $attachments = [];
