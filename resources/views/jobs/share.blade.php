@@ -206,8 +206,11 @@
 
         {{-- Share via Email Panel (Exact Screenshot 6) --}}
         <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
-            <div class="border-b border-slate-200 px-5 pt-3">
+            <div class="flex items-center justify-between border-b border-slate-200 px-5 pt-3">
                 <span class="inline-block border-b-2 border-slate-900 pb-2.5 text-sm font-bold text-slate-900">Share via Email</span>
+                @if(!empty($hasSavedTemplate))
+                    <span class="mb-2 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">✓ Last edited email remembered for this job</span>
+                @endif
             </div>
 
             <div class="space-y-4 p-5">
@@ -237,11 +240,11 @@
                     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
                             <label class="mb-1 block font-semibold text-slate-600">Cc</label>
-                            <input type="text" name="cc_emails" value="{{ old('cc_emails') }}" placeholder="CC email(s), optional" class="field text-xs">
+                            <input type="text" name="cc_emails" value="{{ old('cc_emails', $defaultCc ?? '') }}" placeholder="CC email(s), optional" class="field text-xs">
                         </div>
                         <div>
                             <label class="mb-1 block font-semibold text-slate-600">Bcc</label>
-                            <input type="text" name="bcc_emails" value="{{ old('bcc_emails') }}" placeholder="BCC email(s), optional" class="field text-xs">
+                            <input type="text" name="bcc_emails" value="{{ old('bcc_emails', $defaultBcc ?? '') }}" placeholder="BCC email(s), optional" class="field text-xs">
                         </div>
                     </div>
 

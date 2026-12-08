@@ -1258,9 +1258,15 @@ class JobRequirementController extends Controller
             ->pluck('candidate.current_location')->filter()->unique()->sort()->values();
 
         $sender = RecruitmentAccess::effectiveUser() ?? Auth::user();
-        $defaultTo = '';
-        $defaultSubject = "Profiles || {$job->title} @ {$job->client?->company_name} || orbitouch outsourcing private limited";
-        $defaultBody = "Dear Sir/Ma'am,\n\nHope you are doing well!\n\nPlease find the profiles below, and help us with the feedback.\n\n{{candidates_table}}\n\nWarm Regards,\n{{recruiter_name}}\n{{recruiter_designation}}\n{{recruiter_email}} | {{recruiter_phone}}\nOrbitouch Outsourcing Private Limited";
+        $savedTemplate = is_array($job->custom_fields_data['share_email_template'] ?? null)
+            ? $job->custom_fields_data['share_email_template']
+            : [];
+        $hasSavedTemplate = ! empty($savedTemplate);
+        $defaultTo = (string) ($savedTemplate['to_emails'] ?? '');
+        $defaultCc = (string) ($savedTemplate['cc_emails'] ?? '');
+        $defaultBcc = (string) ($savedTemplate['bcc_emails'] ?? '');
+        $defaultSubject = (string) ($savedTemplate['subject'] ?? "Profiles || {$job->title} @ {$job->client?->company_name} || orbitouch outsourcing private limited");
+        $defaultBody = (string) ($savedTemplate['body'] ?? "Dear Sir/Ma'am,\n\nHope you are doing well!\n\nPlease find the profiles below, and help us with the feedback.\n\n{{candidates_table}}\n\nWarm Regards,\n{{recruiter_name}}\n{{recruiter_designation}}\n{{recruiter_email}} | {{recruiter_phone}}\nOrbitouch Outsourcing Private Limited");
 
         return view('jobs.share', compact(
             'job',
@@ -1271,7 +1277,10 @@ class JobRequirementController extends Controller
             'recruiters',
             'locations',
             'sender',
+            'hasSavedTemplate',
             'defaultTo',
+            'defaultCc',
+            'defaultBcc',
             'defaultSubject',
             'defaultBody'
         ));
@@ -1308,6 +1317,19 @@ class JobRequirementController extends Controller
         }
         $ccList = $parseEmails($data['cc_emails'] ?? '');
         $bccList = $parseEmails($data['bcc_emails'] ?? '');
+
+        // Persist the recruiter's edited email template on this job so they don't have to re-edit every time
+        $customFields = is_array($job->custom_fields_data) ? $job->custom_fields_data : [];
+        $customFields['share_email_template'] = [
+            'to_emails' => trim((string) $data['to_emails']),
+            'cc_emails' => trim((string) ($data['cc_emails'] ?? '')),
+            'bcc_emails' => trim((string) ($data['bcc_emails'] ?? '')),
+            'subject' => (string) $data['subject'],
+            'body' => (string) $data['body'],
+            'updated_by' => Auth::id(),
+            'updated_at' => now()->toIso8601String(),
+        ];
+        $job->update(['custom_fields_data' => $customFields]);
 
         $sender = RecruitmentAccess::effectiveUser() ?? Auth::user();
         $columns = $this->getJobTableColumns($job);
