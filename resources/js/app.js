@@ -232,16 +232,24 @@ function createResumeAutofill() {
                 }
                 reviewed.value = '1';
 
+                const nameField = form.elements.namedItem('full_name');
+                const missingName = (!fields.full_name || fields.full_name === '') && (!nameField || nameField.value.trim() === '');
+
                 if (detected?.length) {
                     const ocrSuffix = usedOcr ? ' (via local OCR)' : '';
                     const keptSuffix = keptManualCount > 0 ? ' Existing manual entries were kept.' : '';
                     this.parseMessage = `Found ${detected.join(', ')} in the resume${ocrSuffix}.${keptSuffix} Review and edit before saving.`;
+                    if (missingName) {
+                        this.parseNotice = "Please enter the candidate's name.";
+                    }
                 } else if (parseNotice) {
                     this.parseNotice = parseNotice;
                 } else if (status === 'unreadable' && /\.pdf$/i.test(file.name)) {
                     this.parseNotice = isImageOnly && !ocrAvailable
                         ? 'This PDF appears to be image-only (scanned) and local OCR is not installed. Enter the candidate details manually below.'
                         : 'No readable text found in this PDF. Upload a text-based copy or enter the details manually.';
+                } else if (missingName) {
+                    this.parseNotice = "Please enter the candidate's name.";
                 } else {
                     this.parseNotice = 'Resume attached, but no candidate fields were confidently detected. Enter the details manually below.';
                 }

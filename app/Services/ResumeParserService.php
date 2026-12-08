@@ -233,14 +233,46 @@ class ResumeParserService
     private function extractName(array $lines, ?string $email): ?string
     {
         $namePattern = '[\p{L}][\p{L}\p{M}.\x{2019}\'-]*(?:\h+[\p{L}][\p{L}\p{M}.\x{2019}\'-]*){1,3}';
-        foreach (array_slice($lines, 0, 24) as $line) {
-            if (preg_match('/^(?:candidate\h+|full\h+)?name\h*[:=\-]\h*('.$namePattern.')(?=\h*(?:[|;,]|$))/iu', $line, $match)) {
-                return $this->formatName($match[1]);
+        $cities = array_map('strtolower', $this->allKnownCities());
+
+        // Pass 1: Explicit candidate/applicant/full name labels (same line, table cell, or next line).
+        $explicitLabel = '(?:candidate(?:\'s)?\h+name|applicant(?:\'s)?\h+name|full\h+name|name\h+of\h+(?:the\h+)?(?:candidate|applicant)|employee\h+name|subject\h+name)';
+        $plainNameLabel = '(?<![A-Za-z])name';
+        $disallowedLabelPrefix = '/\b(?:company|client|employer|organi[sz]ation|firm|verifier|verified|reviewer|checked|prepared|approved|reference|referee|manager|supervisor|father|mother|spouse|husband|wife|college|university|school|institute|project|bank|account|file|report|document|case|vendor|agency|branch|department|designation|position|role|job|course|degree|hr)\b/i';
+
+        $scanLimit = min(count($lines), 80);
+        for ($pass = 0; $pass < 2; $pass++) {
+            $labelRegex = $pass === 0 ? $explicitLabel : $plainNameLabel;
+
+            for ($i = 0; $i < $scanLimit; $i++) {
+                $line = $lines[$i];
+                if ($pass === 1 && preg_match($disallowedLabelPrefix, $line)) {
+                    continue;
+                }
+
+                // Same-line label + value (separated by :, =, -, |, or whitespace after explicit BGV label)
+                $sep = $pass === 0 ? '(?:\h*[:=\-|]\h*|\h+)' : '\h*[:=\-|]\h*';
+                if (preg_match('/^(?:'.$labelRegex.')'.$sep.'('.$namePattern.')(?=\h*(?:[|;,]|$))/iu', $line, $match)) {
+                    $candidate = trim($match[1]);
+                    if (! $this->isDisqualifiedName($candidate, $cities)) {
+                        return $this->formatName($candidate);
+                    }
+                }
+
+                // Label on its own line (or ending with :/-) with value on the next line (common in BGV tables)
+                if (preg_match('/^(?:'.$labelRegex.')\h*[:=\-]?\h*$/iu', $line) && isset($lines[$i + 1])) {
+                    $nextCandidate = trim(preg_split('/[|–—]/u', $lines[$i + 1], 2)[0]);
+                    if (preg_match('/^'.$namePattern.'$/u', $nextCandidate) && ! $this->isDisqualifiedName($nextCandidate, $cities)) {
+                        return $this->formatName($nextCandidate);
+                    }
+                }
             }
         }
 
-        $heading = '/\b(?:resume|curriculum|vitae|profile|summary|contact|address|objective|experience|education|skills|work\h+history|employment|professional|developer|engineer|analyst|manager|consultant|designer|executive|specialist|recruiter|sales|accountant|architect|intern|fresher|portfolio|personal\h+details|certifications?|achievements?|projects?|languages|interests?|hobbies|references?|declaration|competencies|about\h+me|key\h+skills|technical\h+skills|customer\h+success|account\h+management|immediate\h+joiner|notice\h+period|india|linux|windows|macos|ubuntu|android|ios|microsoft|adobe|canva|chrome|overleaf|latex|github|linkedin|naukri|indeed|office|excel|word|powerpoint|python|java|javascript|typescript|react|angular|laravel|php|docker|kubernetes|sql|mysql|html|css|aws|azure|tally|sap|autocad|figma|photoshop)\b/iu';
-        $cities = array_map('strtolower', $this->allKnownCities());
+        // Detect BGV / verification reports so we never guess a report title or verifier as candidate name.
+        $topChunk = implode("\n", array_slice($lines, 0, 20));
+        $isBgvReport = preg_match('/\b(?:background\h+verification|bgv\h+report|verification\h+report|employment\h+verification|screening\h+report)\b/i', $topChunk) === 1;
+
         $emailLocal = $email ? strtolower((string) strstr($email, '@', true)) : '';
         $emailCompact = preg_replace('/[^a-z]/', '', $emailLocal);
         $emailTokens = array_values(array_filter(
@@ -248,16 +280,22 @@ class ResumeParserService
             fn (string $t): bool => strlen($t) >= 3
         ));
 
+        $contextExclusion = '/\b(?:verified\h+by|prepared\h+by|checked\h+by|reviewed\h+by|approved\h+by|verifier|referee|reference|reporting\h+manager|supervisor|hr\h+contact|company\h+name|client\h+name|employer\h+name|father(?:\'s)?\h+name|mother(?:\'s)?\h+name)\b/i';
+
         $headerName = null;
         $tokenMatchName = null;
 
         foreach (array_slice($lines, 0, 40) as $index => $line) {
+            if ($index > 0 && preg_match($contextExclusion, $lines[$index - 1])) {
+                continue;
+            }
+            if (preg_match($contextExclusion, $line)) {
+                continue;
+            }
+
             $candidate = trim(preg_split('/[|–—]/u', $line, 2)[0]);
-            if (mb_strlen($candidate) > 60
-                || ! preg_match('/^'.$namePattern.'$/u', $candidate)
-                || preg_match($heading, $candidate)
-                || preg_match('/\h+[A-Za-z]$/', $candidate)
-                || in_array(strtolower($candidate), $cities, true)) {
+            if (! preg_match('/^'.$namePattern.'$/u', $candidate)
+                || $this->isDisqualifiedName($candidate, $cities)) {
                 continue;
             }
 
@@ -276,6 +314,10 @@ class ResumeParserService
                 }
             }
 
+            if ($isBgvReport) {
+                continue;
+            }
+
             // Partial email token match (e.g., "rohan.dev92@gmail.com" matching "Rohan Sharma")
             if ($tokenMatchName === null && $emailTokens !== []) {
                 foreach ($nameWords as $word) {
@@ -292,6 +334,22 @@ class ResumeParserService
         }
 
         return $tokenMatchName ?? $headerName;
+    }
+
+    /** @param  list<string>  $cities */
+    private function isDisqualifiedName(string $candidate, array $cities): bool
+    {
+        if (mb_strlen($candidate) > 60 || preg_match('/\h+[A-Za-z]$/', $candidate)) {
+            return true;
+        }
+
+        if (in_array(strtolower($candidate), $cities, true)) {
+            return true;
+        }
+
+        $disallowed = '/\b(?:resume|curriculum|vitae|profile|summary|contact|address|objective|experience|education|skills|work\h+history|employment|professional|developer|engineer|analyst|manager|consultant|consulting|designer|executive|specialist|recruiter|sales|accountant|architect|intern|fresher|director|officer|coordinator|supervisor|portfolio|personal\h+details|certifications?|certificate|achievements?|projects?|languages|interests?|hobbies|references?|referee|declaration|competencies|about\h+me|key\h+skills|technical\h+skills|customer\h+success|account\h+management|immediate\h+joiner|notice\h+period|background|verification|verified|verifier|reviewer|approver|report|bgv|screening|confidential|document|letter|offer|joining|appraisal|payslip|salary|statement|assessment|evaluation|audit|dossier|status|details|information|record|result|discrepancy|insufficiency|pvt|private|limited|ltd|llp|inc|corp|corporation|company|enterprises|industries|solutions|technologies|services|systems|electronics|outsourcing|group|global|international|infotech|ventures|holdings|orbitouch|orbitverify|india|linux|windows|macos|ubuntu|android|ios|microsoft|adobe|canva|chrome|overleaf|latex|github|linkedin|naukri|indeed|office|excel|word|powerpoint|python|java|javascript|typescript|react|angular|laravel|php|docker|kubernetes|sql|mysql|html|css|aws|azure|tally|sap|autocad|figma|photoshop)\b/iu';
+
+        return preg_match($disallowed, $candidate) === 1;
     }
 
     private function formatName(string $name): string

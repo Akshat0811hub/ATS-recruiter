@@ -262,6 +262,78 @@ class ResumeParserTest extends TestCase
         $this->assertSame('pdf', $record->extension);
     }
 
+    public function test_bgv_report_pdf_never_uses_report_title_or_verifier_and_reads_next_line_candidate_name(): void
+    {
+        $user = $this->resumeRecruiter();
+        $resume = $this->pdfResume(<<<'PDF'
+        BT
+        /F1 18 Tf
+        45 770 Td
+        (Background Verification Report) Tj
+        /F1 11 Tf
+        0 -20 Td
+        (Orbitouch Outsourcing Private Limited) Tj
+        0 -16 Td
+        (Company Name: Envoys Electronics Pvt. Ltd.) Tj
+        0 -16 Td
+        (Verified By) Tj
+        0 -16 Td
+        (Vikram Mehta) Tj
+        0 -16 Td
+        (Reference Name: Suresh Patel) Tj
+        0 -18 Td
+        (Candidate Name) Tj
+        0 -16 Td
+        (Neha Joshi) Tj
+        0 -16 Td
+        (Mobile: +91 98100 54321) Tj
+        0 -16 Td
+        (Email: neha.joshi@example.com) Tj
+        0 -16 Td
+        (Current Location: Noida) Tj
+        ET
+        PDF);
+
+        $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', 'Neha Joshi')
+            ->assertJsonPath('data.mobile_number', '9810054321')
+            ->assertJsonPath('data.email', 'neha.joshi@example.com')
+            ->assertJsonPath('data.current_location', 'Noida');
+    }
+
+    public function test_bgv_report_with_no_reliable_name_leaves_full_name_blank_and_fills_other_details(): void
+    {
+        $user = $this->resumeRecruiter();
+        $resume = $this->pdfResume(<<<'PDF'
+        BT
+        /F1 18 Tf
+        45 770 Td
+        (Background Verification Report) Tj
+        /F1 11 Tf
+        0 -18 Td
+        (Confidential) Tj
+        0 -16 Td
+        (Company Name: Acme Solutions Pvt. Ltd.) Tj
+        0 -16 Td
+        (Verified By: Vikram Mehta) Tj
+        0 -16 Td
+        (Phone: +91 98711 22334) Tj
+        0 -16 Td
+        (Email: candidate88@example.com) Tj
+        0 -16 Td
+        (Current Location: Pune) Tj
+        ET
+        PDF);
+
+        $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', null)
+            ->assertJsonPath('data.mobile_number', '9871122334')
+            ->assertJsonPath('data.email', 'candidate88@example.com')
+            ->assertJsonPath('data.current_location', 'Pune');
+    }
+
     private function resumeRecruiter(): User
     {
         (new DatabaseSeeder)->seedCoreFoundation();
