@@ -768,7 +768,9 @@
                         @endforeach
                     </div>
                 </details>
-                @include('candidates.partials.whatsapp-schedule')
+                @if(class_exists(\App\Services\WhatsAppSchedulingService::class))
+                    @includeIf('candidates.partials.whatsapp-schedule')
+                @endif
                 <button type="submit" :disabled="parsingResume" class="mt-2 w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700">
                     Add Candidate
                 </button>
