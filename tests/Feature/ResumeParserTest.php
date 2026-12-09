@@ -7,6 +7,7 @@ use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\Client;
 use App\Models\ClientSubmission;
+use App\Models\EmailLog;
 use App\Models\JobRequirement;
 use App\Models\ResumeVersion;
 use App\Models\User;
@@ -14,6 +15,7 @@ use App\Services\StorageManagementService;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
@@ -634,6 +636,72 @@ class ResumeParserTest extends TestCase
         $this->assertSame('Assistant Executive - HR', $saved->current_designation);
         $this->assertCount(2, $saved->custom_fields_data['experiences'] ?? []);
         $this->assertSame('2025-03', $saved->custom_fields_data['experiences'][0]['from']);
+    }
+
+    public function test_screening_feedback_schedule_round_modal_schedules_interview_and_sends_formatted_candidate_email(): void
+    {
+        Mail::fake();
+        $admin = $this->resumeRecruiter();
+        $client = Client::create([
+            'company_name' => 'Rainbow Creative',
+            'primary_hr_name' => 'Jinendra',
+            'primary_hr_email' => 'jinendra@rainbow.example.com',
+            'primary_hr_phone' => '9800099111',
+            'status' => 'active',
+            'created_by' => $admin->id,
+        ]);
+        $job = JobRequirement::create([
+            'client_id' => $client->id,
+            'title' => 'HR Executive',
+            'openings_count' => 2,
+            'location' => 'Bhiwadi',
+            'status' => 'active',
+        ]);
+        $cand = Candidate::create([
+            'full_name' => 'Richa Singh',
+            'mobile_number' => '7380933237',
+            'email' => 'singhricha9565@gmail.com',
+            'assigned_recruiter_id' => $admin->id,
+            'created_by' => $admin->id,
+        ]);
+        $app = CandidateApplication::create([
+            'candidate_id' => $cand->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $client->id,
+            'recruiter_id' => $admin->id,
+            'pipeline_stage' => 'submitted',
+        ]);
+
+        // Job Tracker page shows Schedule button & modal
+        $this->actingAs($admin)->get(route('jobs.show', $job))
+            ->assertOk()
+            ->assertSee('Schedule Round')
+            ->assertSee('Notify Candidate');
+
+        // Schedule Round submits date + time slot + custom editable template with placeholders
+        $this->actingAs($admin)->post(route('applications.interviews.schedule', $app), [
+            'comment' => 'Virtual round with HR panel',
+            'interview_date' => '2026-12-12',
+            'interview_time' => '14:30',
+            'mode' => 'video',
+            'meeting_link' => 'https://meet.google.com/abc-defg-hij',
+            'notify_candidate' => '1',
+            'to_email' => 'singhricha9565@gmail.com',
+            'email_subject' => 'Interview Invitation - {{schedule_datetime}}',
+            'email_body' => "Dear {{candidate_name}},\n\nInterview Details:\nDate: {{schedule_datetime}}\n\nBest Regards,\nTeam orbitouch outsourcing private limited",
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->assertSame('interview_scheduled', $app->fresh()->pipeline_stage);
+        $this->assertDatabaseHas('interview_records', [
+            'candidate_application_id' => $app->id,
+            'interview_time' => '14:30',
+            'mode' => 'video',
+        ]);
+        $log = EmailLog::where('recipient_email', 'singhricha9565@gmail.com')->latest('id')->first();
+        $this->assertNotNull($log);
+        $this->assertStringContainsString('12 Dec 2026, 2:30 PM IST', $log->subject);
+        $this->assertStringContainsString('Dear Richa Singh,', $log->body_preview);
+        $this->assertStringContainsString('https://meet.google.com/abc-defg-hij', $log->body_preview);
     }
 
     private function resumeRecruiter(): User

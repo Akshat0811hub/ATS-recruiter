@@ -5,11 +5,13 @@ namespace App\Http\Controllers;
 use App\Models\AtsNotification;
 use App\Models\CandidateApplication;
 use App\Models\Client;
+use App\Models\EmailLog;
 use App\Models\InterviewAttempt;
 use App\Models\InterviewFeedback;
 use App\Models\InterviewRecord;
 use App\Models\InterviewRoundDefinition;
 use App\Models\JobRequirement;
+use App\Models\SystemSetting;
 use App\Services\AuditService;
 use App\Services\EmailService;
 use App\Services\PipelineService;
@@ -17,7 +19,9 @@ use App\Services\RecruitmentAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 
 class InterviewController extends Controller
 {
@@ -64,15 +68,15 @@ class InterviewController extends Controller
     public function scheduleRound(Request $request, CandidateApplication $application)
     {
         $data = $request->validate([
-            'round_number' => ['required', 'integer', 'min:1', 'max:50'],
+            'round_number' => ['nullable', 'integer', 'min:1', 'max:50'],
             'round_name' => ['nullable', 'string', 'max:150'],
-            'interviewer_name' => ['required', 'string', 'max:150'],
+            'interviewer_name' => ['nullable', 'string', 'max:150'],
             'interviewer_email' => ['nullable', 'email', 'max:180'],
             'interview_date' => ['required', 'date'],
             'interview_time' => ['required', 'string', 'regex:/^\d{1,2}:\d{2}(:\d{2})?$/'],
             'timezone' => ['nullable', 'string', 'max:64'],
-            'duration_minutes' => ['required', 'integer', 'min:10', 'max:480'],
-            'mode' => ['required', 'in:telephonic,video,face_to_face,technical_assessment,online_assessment'],
+            'duration_minutes' => ['nullable', 'integer', 'min:10', 'max:480'],
+            'mode' => ['nullable', 'in:telephonic,video,face_to_face,technical_assessment,online_assessment'],
             'meeting_link' => ['nullable', 'string', 'max:500'],
             'physical_location' => ['nullable', 'string', 'max:300'],
             'candidate_availability' => ['nullable', 'string', 'max:255'],
@@ -81,10 +85,23 @@ class InterviewController extends Controller
             'client_confirmed' => ['nullable', 'boolean'],
             'interview_instructions' => ['nullable', 'string'],
             'recruiter_remarks' => ['nullable', 'string'],
+            'comment' => ['nullable', 'string', 'max:2000'],
             'reschedule_reason' => ['nullable', 'string', 'max:255'],
+            'notify_candidate' => ['nullable', 'boolean'],
+            'to_email' => ['nullable', 'string', 'max:300'],
+            'cc_emails' => ['nullable', 'string', 'max:500'],
+            'email_subject' => ['nullable', 'string', 'max:255'],
+            'email_body' => ['nullable', 'string', 'max:10000'],
+        ], [
+            'interview_date.required' => 'Please select a schedule date from the calendar.',
+            'interview_time.required' => 'Please select an interview time slot.',
         ]);
 
-        $roundNumber = (int) $data['round_number'];
+        $roundNumber = (int) ($data['round_number'] ?? max(1, (int) $application->current_interview_round ?: 1));
+        $data['interviewer_name'] = trim((string) ($data['interviewer_name'] ?? '')) ?: (Auth::user()?->name ?? 'Hiring Panel');
+        $data['duration_minutes'] = (int) ($data['duration_minutes'] ?? 45);
+        $data['mode'] = (string) ($data['mode'] ?? 'video');
+        $data['recruiter_remarks'] = trim((string) ($data['recruiter_remarks'] ?? $data['comment'] ?? '')) ?: null;
 
         // Verify candidate has not failed an earlier round without authorised override
         $failedEarlierRound = $application->interviewRecords()
@@ -120,7 +137,7 @@ class InterviewController extends Controller
                 ->where('round_number', $roundNumber)
                 ->first();
 
-            $roundName = $data['round_name'] ?: ($roundDef?->round_name ?? "Round {$roundNumber}: Interview");
+            $roundName = ($data['round_name'] ?? null) ?: ($roundDef?->round_name ?? "Round {$roundNumber}: Interview");
 
             $existingRecord = InterviewRecord::where('candidate_application_id', $application->id)
                 ->where('round_number', $roundNumber)
@@ -193,7 +210,14 @@ class InterviewController extends Controller
                 $application->jobRequirement->update(['status' => 'interview_in_progress']);
             }
 
-            if ($application->candidate?->email) {
+            $mailNote = '';
+            $notifyCandidate = $request->has('email_subject') || $request->has('email_body')
+                ? $request->boolean('notify_candidate', true)
+                : true;
+
+            if ($notifyCandidate && ($request->filled('email_subject') || $request->filled('email_body'))) {
+                $mailNote = $this->sendCustomScheduleEmail($application, $interview, $scheduledAt, $data);
+            } elseif ($notifyCandidate && $application->candidate?->email) {
                 $this->emailService->sendTemplatedEmail(
                     $isReschedule ? 'interview_rescheduling' : 'interview_invitation',
                     $application->candidate->email,
@@ -224,8 +248,138 @@ class InterviewController extends Controller
                 ]
             );
 
-            return back()->with('success', ($isReschedule ? 'Rescheduled ' : 'Scheduled ')."{$roundName} (Attempt #{$attemptCount}) for {$application->candidate?->full_name}.");
+            $slotLabel = $scheduledAt->format('d M Y, g:i A');
+
+            return back()->with('success', ($isReschedule ? 'Rescheduled ' : 'Scheduled ')."{$roundName} for {$application->candidate?->full_name} on {$slotLabel}.{$mailNote}");
         });
+    }
+
+    /** @param  array<string, mixed>  $data */
+    private function sendCustomScheduleEmail(
+        CandidateApplication $application,
+        InterviewRecord $interview,
+        Carbon $scheduledAt,
+        array $data
+    ): string {
+        $parseEmails = fn (?string $raw): array => collect(preg_split('/[\s,;]+/', (string) $raw, -1, PREG_SPLIT_NO_EMPTY))
+            ->filter(fn ($e) => filter_var($e, FILTER_VALIDATE_EMAIL))
+            ->unique()
+            ->values()
+            ->all();
+
+        $toList = $parseEmails($data['to_email'] ?? $application->candidate?->email ?? '');
+        if ($toList === []) {
+            return ' (No candidate email address found — interview saved without email.)';
+        }
+        $ccList = $parseEmails($data['cc_emails'] ?? '');
+
+        $scheduleDatetime = $scheduledAt->format('d M Y, g:i A').' IST';
+        $replacements = [
+            'candidate_name' => (string) ($application->candidate?->full_name ?? 'Candidate'),
+            'schedule_datetime' => $scheduleDatetime,
+            'job_title' => (string) ($application->jobRequirement?->title ?? ''),
+            'client_name' => (string) ($application->client?->company_name ?? ''),
+            'round_name' => (string) ($interview->round_name ?? 'Interview'),
+            'meeting_link' => (string) ($interview->meeting_link ?? ''),
+        ];
+
+        $render = fn (string $tpl): string => (string) preg_replace_callback(
+            '/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/',
+            fn (array $m): string => $replacements[$m[1]] ?? $m[0],
+            $tpl
+        );
+
+        $subject = $render((string) ($data['email_subject'] ?: 'Interview Invitation - {{schedule_datetime}}'));
+        $bodyText = $render((string) ($data['email_body'] ?: "Dear {{candidate_name}},\n\nInterview Details:\nDate: {{schedule_datetime}}\n\nBest Regards,\nTeam orbitouch outsourcing private limited"));
+        if (! empty($interview->meeting_link) && ! str_contains($bodyText, $interview->meeting_link)) {
+            $bodyText .= "\n\nMeeting Link: ".$interview->meeting_link;
+        }
+        $htmlEmail = '<div style="font-family:Arial,sans-serif;font-size:13px;color:#0f172a;line-height:1.6;">'.nl2br(e($bodyText)).'</div>';
+
+        $fixedFromEmail = 'neetu@orbitouch-hr.com';
+        $fromName = (string) (SystemSetting::getValue('smtp_from_name', 'OrbiTouch HR') ?: 'OrbiTouch HR');
+
+        $smtpHost = trim((string) (SystemSetting::getValue('smtp_host') ?: config('mail.mailers.smtp.host') ?: 'smtp.gmail.com'));
+        $smtpPort = (int) (SystemSetting::getValue('smtp_port') ?: config('mail.mailers.smtp.port') ?: 465);
+        $smtpScheme = trim((string) (SystemSetting::getValue('smtp_scheme') ?: config('mail.mailers.smtp.scheme') ?: 'smtps'));
+        $smtpUser = trim((string) (SystemSetting::getValue('smtp_username') ?: config('mail.mailers.smtp.username') ?: $fixedFromEmail));
+        $smtpPass = '';
+
+        $smtpEnc = SystemSetting::getValue('smtp_password_enc');
+        if (! empty($smtpEnc)) {
+            try {
+                $smtpPass = (string) preg_replace('/\s+/', '', Crypt::decryptString((string) $smtpEnc));
+            } catch (\Throwable) {
+                $smtpPass = '';
+            }
+        }
+        if ($smtpPass === '') {
+            $smtpPass = (string) preg_replace('/\s+/', '', (string) (config('mail.mailers.smtp.password') ?? ''));
+        }
+
+        if (
+            (str_ends_with(strtolower($smtpUser), '@orbitouch-hr.com') || str_ends_with(strtolower($smtpUser), '@gmail.com'))
+            && in_array(strtolower($smtpHost), ['', '127.0.0.1', 'localhost', 'smtp.hostinger.com'], true)
+        ) {
+            $smtpHost = 'smtp.gmail.com';
+            $smtpPort = 465;
+            $smtpScheme = 'smtps';
+        }
+
+        $useLiveSmtp = $smtpHost !== ''
+            && ! in_array(strtolower($smtpHost), ['127.0.0.1', 'localhost'], true)
+            && $smtpUser !== ''
+            && $smtpPass !== '';
+
+        $status = 'sent';
+        $errorMsg = null;
+
+        if ($useLiveSmtp) {
+            config([
+                'mail.default' => 'smtp',
+                'mail.mailers.smtp.host' => $smtpHost,
+                'mail.mailers.smtp.port' => $smtpPort,
+                'mail.mailers.smtp.scheme' => $smtpScheme,
+                'mail.mailers.smtp.username' => $smtpUser,
+                'mail.mailers.smtp.password' => $smtpPass,
+                'mail.from.address' => $fixedFromEmail,
+                'mail.from.name' => $fromName,
+            ]);
+            app('mail.manager')->forgetMailers();
+        }
+
+        try {
+            $mailer = $useLiveSmtp ? 'smtp' : config('mail.default');
+            Mail::mailer($mailer)->html($htmlEmail, function ($message) use ($toList, $ccList, $subject, $fixedFromEmail, $fromName) {
+                $message->from($fixedFromEmail, $fromName)
+                    ->to($toList)
+                    ->subject($subject);
+                if (! empty($ccList)) {
+                    $message->cc($ccList);
+                }
+            });
+        } catch (\Throwable $e) {
+            $status = 'failed';
+            $errorMsg = $e->getMessage();
+        }
+
+        EmailLog::create([
+            'template_slug' => 'interview_invitation',
+            'recipient_email' => implode(', ', $toList),
+            'recipient_name' => $application->candidate?->full_name,
+            'subject' => $subject,
+            'body_preview' => substr(strip_tags($bodyText), 0, 500),
+            'delivery_status' => $status,
+            'smtp_response' => $errorMsg,
+            'related_type' => InterviewRecord::class,
+            'related_id' => $interview->id,
+            'triggered_by' => Auth::id(),
+            'sent_at' => now(),
+        ]);
+
+        return $status === 'sent'
+            ? ' Interview invite email sent to '.implode(', ', $toList).'.'
+            : ' (Interview scheduled, but email delivery failed: '.$errorMsg.')';
     }
 
     public function recordRoundResult(Request $request, InterviewRecord $interview)

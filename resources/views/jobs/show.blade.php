@@ -126,7 +126,7 @@
 <div x-data="{
     apps: @js($appCards),
     selectedApp: null,
-    showAddDrawer: false,
+    showAddDrawer: @js((bool) old('quick_attach_existing') && (int) old('job_requirement_id') === $job->id && ($errors->any() || session()->has('duplicate_warning'))),
     showJobSpec: false,
     showDroppedPanel: false,
     onlyActive: true,
@@ -134,6 +134,52 @@
     editCandidate: null,
     resumeModal: null,
     deleteCandidateTarget: null,
+    scheduleModal: null,
+    scheduleTimeSlots: [
+        { val: '10:00', label: '10:00 AM' },
+        { val: '10:30', label: '10:30 AM' },
+        { val: '11:00', label: '11:00 AM' },
+        { val: '11:30', label: '11:30 AM' },
+        { val: '12:00', label: '12:00 PM' },
+        { val: '12:30', label: '12:30 PM' },
+        { val: '14:00', label: '02:00 PM' },
+        { val: '14:30', label: '02:30 PM' },
+        { val: '15:00', label: '03:00 PM' },
+        { val: '15:30', label: '03:30 PM' },
+        { val: '16:00', label: '04:00 PM' },
+        { val: '16:30', label: '04:30 PM' },
+        { val: '17:00', label: '05:00 PM' },
+        { val: '17:30', label: '05:30 PM' },
+        { val: '18:00', label: '06:00 PM' },
+    ],
+
+    openScheduleModal(app) {
+        if (!app) return;
+        this.scheduleModal = {
+            app_id: app.app_id,
+            full_name: app.full_name,
+            email: app.email || '',
+            comment: '',
+            interview_date: '',
+            interview_time: '',
+            mode: 'video',
+            meeting_link: '',
+            notify_candidate: true,
+            cc_emails: '',
+            email_subject: 'Interview Invitation - @{{schedule_datetime}}',
+            email_body: 'Dear @{{candidate_name}},\n\nYour interview for {{ addslashes($job->title) }} at {{ addslashes($job->client?->company_name ?? "our client") }} has been scheduled.\n\nInterview Details:\nDate & Time: @{{schedule_datetime}}\n\nBest Regards,\nTeam orbitouch outsourcing private limited',
+        };
+    },
+
+    formattedSchedulePreview() {
+        if (!this.scheduleModal || !this.scheduleModal.interview_date) return '';
+        const dt = new Date(this.scheduleModal.interview_date + 'T' + (this.scheduleModal.interview_time || '10:00'));
+        if (isNaN(dt.getTime())) return this.scheduleModal.interview_date;
+        const dateStr = dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+        if (!this.scheduleModal.interview_time) return dateStr + ' (Select time slot below)';
+        const timeStr = dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase();
+        return dateStr + ', ' + timeStr + ' IST';
+    },
 
     // Trello-style Drag & Drop state
     canMoveStage: @js($canMoveStage),
@@ -595,6 +641,16 @@
                                         Dropped
                                     </button>
                                 </form>
+
+                                @if($effUser->isSuperAdmin() || $effUser->hasPermission('interviews.schedule'))
+                                    <button type="button"
+                                            @click="openScheduleModal(selectedApp)"
+                                            class="inline-flex items-center gap-1 rounded-md border border-orange-400 bg-orange-50 px-3 py-1.5 text-xs font-bold text-orange-600 transition hover:bg-orange-500 hover:text-white"
+                                            title="Schedule Interview Round & Notify Candidate">
+                                        <span>🕒</span>
+                                        <span>Schedule</span>
+                                    </button>
+                                @endif
                             </div>
                         </div>
                     @endif
@@ -646,6 +702,13 @@
                 <input type="hidden" name="job_requirement_id" value="{{ $job->id }}">
                 <input type="hidden" name="quick_attach_existing" value="1">
                 <input type="hidden" name="resume_autofilled" value="0">
+                @if(old('quick_attach_existing') && $errors->any())
+                    <ul role="alert" class="space-y-1 rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
+                        @foreach($errors->all() as $message)
+                            <li>{{ $message }}</li>
+                        @endforeach
+                    </ul>
+                @endif
 
                 <div>
                     <label class="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700">
@@ -705,11 +768,133 @@
                         @endforeach
                     </div>
                 </details>
+                @include('candidates.partials.whatsapp-schedule')
                 <button type="submit" :disabled="parsingResume" class="mt-2 w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700">
                     Add Candidate
                 </button>
             </form>
         </div>
+    </div>
+
+    {{-- Schedule Round Modal (Calendar Date -> Time Slot -> Editable Candidate Email Notification) --}}
+    <div x-show="scheduleModal !== null" x-cloak role="dialog" aria-modal="true" aria-label="Schedule Round" @keydown.escape.window="scheduleModal = null" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 sm:p-5">
+        <template x-if="scheduleModal">
+            <div @click.away="scheduleModal = null" class="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+                <div class="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+                    <div>
+                        <h3 class="text-base font-bold text-slate-900">Schedule Round</h3>
+                        <p class="text-[11px] text-slate-500" x-text="scheduleModal.full_name + ' · {{ addslashes($job->title) }} @ {{ addslashes($job->client?->company_name ?? '') }}'"></p>
+                    </div>
+                    <button type="button" @click="scheduleModal = null" class="rounded-lg p-1 text-lg font-bold text-rose-600 hover:bg-rose-50" aria-label="Close">✕</button>
+                </div>
+
+                <form method="POST" :action="'{{ url('/applications') }}/' + scheduleModal.app_id + '/interviews'" class="flex flex-1 flex-col overflow-hidden text-xs">
+                    @csrf
+                    <div class="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+                        {{-- Comment --}}
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">Comment</label>
+                            <textarea name="comment" x-model="scheduleModal.comment" rows="2" placeholder="Comment (optional notes for this round)" class="field text-xs"></textarea>
+                        </div>
+
+                        {{-- Step 1: Calendar Date -> Step 2: Time Slot --}}
+                        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <div>
+                                    <label class="mb-1 block font-semibold text-slate-700">1. Schedule Date (Calendar) <span class="text-rose-600">*</span></label>
+                                    <input type="date" name="interview_date" x-model="scheduleModal.interview_date" required class="field text-xs">
+                                </div>
+                                <div>
+                                    <label class="mb-1 block font-semibold text-slate-700">2. Schedule Time <span class="text-rose-600">*</span></label>
+                                    <input type="time" name="interview_time" x-model="scheduleModal.interview_time" required class="field text-xs">
+                                </div>
+                            </div>
+
+                            {{-- Quick Time Slot Picker (auto-highlights once calendar date is picked) --}}
+                            <div x-show="scheduleModal.interview_date !== ''" x-cloak class="space-y-2 border-t border-slate-200 pt-3">
+                                <div class="flex items-center justify-between">
+                                    <span class="text-[11px] font-bold text-slate-700">Select Time Slot:</span>
+                                    <span class="rounded-full bg-orange-100 px-2.5 py-0.5 text-[11px] font-bold text-orange-700" x-text="'📅 ' + formattedSchedulePreview()"></span>
+                                </div>
+                                <div class="flex flex-wrap gap-1.5">
+                                    <template x-for="slot in scheduleTimeSlots" :key="slot.val">
+                                        <button type="button"
+                                                @click="scheduleModal.interview_time = slot.val"
+                                                class="rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition"
+                                                :class="scheduleModal.interview_time === slot.val
+                                                    ? 'border-orange-500 bg-orange-500 text-white shadow-2xs'
+                                                    : 'border-slate-200 bg-white text-slate-700 hover:border-orange-300 hover:bg-orange-50'"
+                                                x-text="slot.label"></button>
+                                    </template>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 sm:grid-cols-2">
+                                <div>
+                                    <label class="mb-1 block font-semibold text-slate-700">Interview Mode</label>
+                                    <select name="mode" x-model="scheduleModal.mode" class="field text-xs">
+                                        <option value="video">Virtual / Video Call</option>
+                                        <option value="face_to_face">Face to Face / In-Person</option>
+                                        <option value="telephonic">Telephonic</option>
+                                        <option value="online_assessment">Online Assessment</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="mb-1 block font-semibold text-slate-700">Meeting Link / Venue (Optional)</label>
+                                    <input type="text" name="meeting_link" x-model="scheduleModal.meeting_link" placeholder="Google Meet / Zoom link or office address" class="field text-xs">
+                                </div>
+                            </div>
+                        </div>
+
+                        {{-- Notify Candidate Toggle + Editable Email Composer --}}
+                        <label class="inline-flex cursor-pointer items-center gap-2 font-bold text-slate-800">
+                            <input type="hidden" name="notify_candidate" value="0">
+                            <input type="checkbox" name="notify_candidate" value="1" x-model="scheduleModal.notify_candidate" class="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500">
+                            <span>Notify Candidate</span>
+                        </label>
+
+                        <div x-show="scheduleModal.notify_candidate" x-cloak class="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+                            <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-600 space-y-1">
+                                <div>• <code class="font-mono font-semibold text-violet-700">@{{ candidate_name }}</code> : Use this for adding candidate name in email</div>
+                                <div>• <code class="font-mono font-semibold text-violet-700">@{{ schedule_datetime }}</code> : Use this for adding interview schedule date time in email</div>
+                            </div>
+
+                            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <div>
+                                    <label class="mb-1 block font-semibold text-slate-600">From</label>
+                                    <input type="text" value="neetu@orbitouch-hr.com" readonly class="field cursor-not-allowed bg-slate-100 font-semibold text-slate-700 text-xs">
+                                </div>
+                                <div>
+                                    <label class="mb-1 block font-semibold text-slate-600">To (Candidate Email)</label>
+                                    <input type="email" name="to_email" x-model="scheduleModal.email" placeholder="candidate@email.com" class="field text-xs">
+                                </div>
+                            </div>
+
+                            <div>
+                                <label class="mb-1 block font-semibold text-slate-600">Cc</label>
+                                <input type="text" name="cc_emails" x-model="scheduleModal.cc_emails" placeholder="Optional CC email(s), separated by comma" class="field text-xs">
+                            </div>
+
+                            <div>
+                                <label class="mb-1 block font-semibold text-slate-600">Subject</label>
+                                <input type="text" name="email_subject" x-model="scheduleModal.email_subject" class="field text-xs font-semibold">
+                            </div>
+
+                            <div>
+                                <label class="mb-1 block font-semibold text-slate-600">Email Message (Editable)</label>
+                                <textarea name="email_body" x-model="scheduleModal.email_body" rows="7" class="field text-xs leading-relaxed"></textarea>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="border-t border-slate-200 bg-white px-6 py-3.5">
+                        <button type="submit" class="w-full rounded-lg border-2 border-orange-500 bg-white px-4 py-2.5 text-sm font-bold text-orange-600 transition hover:bg-orange-500 hover:text-white">
+                            Schedule
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </template>
     </div>
 
     {{-- Reusable IntelloHire Edit Candidate Modal (Screenshots 3 & 4) --}}
