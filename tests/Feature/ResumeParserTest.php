@@ -8,13 +8,16 @@ use App\Models\CandidateApplication;
 use App\Models\Client;
 use App\Models\ClientSubmission;
 use App\Models\EmailLog;
+use App\Models\JobAssignment;
 use App\Models\JobRequirement;
 use App\Models\ResumeVersion;
+use App\Models\Role;
 use App\Models\User;
 use App\Services\StorageManagementService;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -702,6 +705,98 @@ class ResumeParserTest extends TestCase
         $this->assertStringContainsString('12 Dec 2026, 2:30 PM IST', $log->subject);
         $this->assertStringContainsString('Dear Richa Singh,', $log->body_preview);
         $this->assertStringContainsString('https://meet.google.com/abc-defg-hij', $log->body_preview);
+    }
+
+    public function test_recruiter_adding_candidate_from_view_candidates_redirects_back_to_job_without_403(): void
+    {
+        $admin = $this->resumeRecruiter();
+        $recruiterRole = Role::where('slug', 'recruiter')->firstOrFail();
+        $recruiter = User::create([
+            'name' => 'Pooja Singh',
+            'email' => 'pooja.recruiter@orbitouch-hr.com',
+            'password' => Hash::make('Secret@123'),
+            'role_id' => $recruiterRole->id,
+            'is_active' => true,
+        ]);
+
+        $client = Client::create([
+            'company_name' => 'Rainbow Creative',
+            'primary_hr_name' => 'Jinendra',
+            'primary_hr_email' => 'hr@rainbow.example.com',
+            'primary_hr_phone' => '9800099112',
+            'status' => 'active',
+            'created_by' => $admin->id,
+        ]);
+        $job = JobRequirement::create([
+            'client_id' => $client->id,
+            'title' => 'HR Executive',
+            'openings_count' => 2,
+            'location' => 'Bhiwadi',
+            'status' => 'active',
+        ]);
+        JobAssignment::create([
+            'job_requirement_id' => $job->id,
+            'recruiter_id' => $recruiter->id,
+            'assigned_by' => $admin->id,
+            'is_primary' => true,
+            'status' => 'active',
+        ]);
+
+        // Even while Admin uses "View As" for Pooja, adding from View Candidates attributes ownership to Pooja & stays on jobs.show without 403
+        $response = $this->actingAs($admin)
+            ->withSession(['view_as_user_id' => $recruiter->id])
+            ->followingRedirects()
+            ->post(route('candidates.store'), [
+                'full_name' => 'Sandhya Singh',
+                'mobile_number' => '9135088671',
+                'email' => 'sandhya@example.com',
+                'job_requirement_id' => $job->id,
+                'quick_attach_existing' => '1',
+            ]);
+
+        $response->assertOk()
+            ->assertSee('Sandhya Singh')
+            ->assertSee('added to this job opening');
+
+        $cand = Candidate::where('mobile_number', '9135088671')->firstOrFail();
+        $this->assertSame($recruiter->id, (int) $cand->assigned_recruiter_id);
+
+        // And opening candidate profile directly as recruiter works even with View As active
+        $this->actingAs($recruiter)->get(route('candidates.show', $cand))->assertOk();
+    }
+
+    public function test_pdf_with_tf_before_bt_and_unbommed_utf16be_decodes_cleanly(): void
+    {
+        $user = $this->resumeRecruiter();
+        $utf16Hex = fn (string $s): string => strtoupper(bin2hex(mb_convert_encoding($s, 'UTF-16BE', 'UTF-8')));
+        // Tf placed BEFORE BT, and strings encoded in un-BOMmed UTF-16BE hex
+        $streamRaw = "/F1 16 Tf\nBT\n45 770 Td <".$utf16Hex('Ritu Chauhan')."> Tj\n0 -18 Td <".$utf16Hex('Mob: +91 98111 44556')."> Tj\n0 -16 Td <".$utf16Hex('ritu.chauhan@example.com')."> Tj\n0 -16 Td <".$utf16Hex('C.T.C: 5.5 LPA')."> Tj\nET";
+        $encoded = gzcompress($streamRaw);
+        $objects = [
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+            '<< /Type /Font /Subtype /Type0 /BaseFont /Arial >>',
+            '<< /Length '.strlen($encoded)." /Filter /FlateDecode >>\nstream\n".$encoded."\nendstream",
+        ];
+        $pdf = "%PDF-1.4\n";
+        $xref = "0000000000 65535 f \n";
+        foreach ($objects as $index => $object) {
+            $xref .= sprintf("%010d 00000 n \n", strlen($pdf));
+            $pdf .= ($index + 1)." 0 obj\n{$object}\nendobj\n";
+        }
+        $xrefOffset = strlen($pdf);
+        $size = count($objects) + 1;
+        $pdf .= "xref\n0 {$size}\n{$xref}trailer\n<< /Size {$size} /Root 1 0 R >>\nstartxref\n{$xrefOffset}\n%%EOF\n";
+
+        $file = UploadedFile::fake()->createWithContent('Ritu.pdf', $pdf);
+        $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $file])
+            ->assertOk()
+            ->assertJsonPath('data.text_status', 'readable')
+            ->assertJsonPath('data.full_name', 'Ritu Chauhan')
+            ->assertJsonPath('data.mobile_number', '9811144556')
+            ->assertJsonPath('data.email', 'ritu.chauhan@example.com')
+            ->assertJsonPath('data.current_ctc', 550000);
     }
 
     private function resumeRecruiter(): User

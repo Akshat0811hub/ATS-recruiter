@@ -180,20 +180,44 @@
                         <div>
                             <label class="mb-1 block font-semibold text-slate-700">Current Salary (Lacs)</label>
                             <input type="text" inputmode="decimal" name="current_ctc_lakhs" x-model="editCandidate.current_ctc_lakhs"
-                                   @input="editCandidate.current_ctc_lakhs = $event.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1')"
+                                   @input="
+                                       editCandidate.current_ctc_lakhs = $event.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
+                                       const cur = parseFloat(editCandidate.current_ctc_lakhs);
+                                       const hike = parseFloat(editCandidate.hike_percent);
+                                       if (!isNaN(cur) && cur > 0 && String(editCandidate.hike_percent).trim() !== '' && !isNaN(hike)) {
+                                           editCandidate.expected_ctc_lakhs = String(Number((cur * (1 + hike / 100)).toFixed(2)));
+                                       }
+                                   "
                                    placeholder="e.g. 3.50" class="field text-xs">
                             <div class="mt-0.5 text-[10px] text-slate-400" x-show="editCandidate.current_ctc_lakhs !== '' && !isNaN(Number(editCandidate.current_ctc_lakhs))" x-text="'~₹' + Number(editCandidate.current_ctc_lakhs).toFixed(2) + ' L/Year'"></div>
                         </div>
                         <div>
                             <label class="mb-1 block font-semibold text-slate-700">Hike (%)</label>
                             <input type="text" inputmode="decimal" name="hike_percent" x-model="editCandidate.hike_percent"
-                                   @input="editCandidate.hike_percent = $event.target.value.replace(/[^0-9.-]/g, '').replace(/(?!^)-/g, '').replace(/(\..*)\./g, '$1')"
-                                   placeholder="Optional" class="field text-xs">
+                                   @input="
+                                       editCandidate.hike_percent = $event.target.value.replace(/[^0-9.-]/g, '').replace(/(?!^)-/g, '').replace(/(\..*)\./g, '$1');
+                                       const cur = parseFloat(editCandidate.current_ctc_lakhs);
+                                       const hike = parseFloat(editCandidate.hike_percent);
+                                       if (!isNaN(cur) && cur > 0 && String(editCandidate.hike_percent).trim() !== '' && !isNaN(hike)) {
+                                           editCandidate.expected_ctc_lakhs = String(Number((cur * (1 + hike / 100)).toFixed(2)));
+                                       }
+                                   "
+                                   placeholder="e.g. 25" class="field text-xs">
+                            <div class="mt-0.5 text-[10px] font-medium text-emerald-600"
+                                 x-show="editCandidate.current_ctc_lakhs > 0 && String(editCandidate.hike_percent).trim() !== '' && !isNaN(parseFloat(editCandidate.hike_percent))"
+                                 x-text="(() => { const cur = parseFloat(editCandidate.current_ctc_lakhs); const h = parseFloat(editCandidate.hike_percent); const inc = Number((cur * h / 100).toFixed(2)); return (inc >= 0 ? '+' : '') + inc + ' L → ₹' + Number((cur + inc).toFixed(2)) + ' L'; })()"></div>
                         </div>
                         <div>
                             <label class="mb-1 block font-semibold text-slate-700">Expected Salary (Lacs)</label>
                             <input type="text" inputmode="decimal" name="expected_ctc_lakhs" x-model="editCandidate.expected_ctc_lakhs"
-                                   @input="editCandidate.expected_ctc_lakhs = $event.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1')"
+                                   @input="
+                                       editCandidate.expected_ctc_lakhs = $event.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
+                                       const cur = parseFloat(editCandidate.current_ctc_lakhs);
+                                       const exp = parseFloat(editCandidate.expected_ctc_lakhs);
+                                       if (!isNaN(cur) && cur > 0 && String(editCandidate.expected_ctc_lakhs).trim() !== '' && !isNaN(exp)) {
+                                           editCandidate.hike_percent = String(Math.round(((exp - cur) / cur) * 100));
+                                       }
+                                   "
                                    placeholder="e.g. 4.50" class="field text-xs">
                             <div class="mt-0.5 text-[10px] text-slate-400" x-show="editCandidate.expected_ctc_lakhs !== '' && !isNaN(Number(editCandidate.expected_ctc_lakhs))" x-text="'~₹' + Number(editCandidate.expected_ctc_lakhs).toFixed(2) + ' L/Year'"></div>
                         </div>

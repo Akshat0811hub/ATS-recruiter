@@ -48,10 +48,14 @@ class AuthorizeRecruitmentAccess
             $name === 'reports.index', str_starts_with($name, 'management.') => 'reports.view',
             default => null,
         };
+        $actor = RecruitmentAccess::effectiveUser() ?? $request->user();
+
         if ($permission === Permission::PIPELINE_MOVE) {
-            abort_unless($request->user()->canMovePipelineStages(), 403, 'Your role does not allow moving candidates across pipeline stages.');
+            abort_unless($actor->canMovePipelineStages(), 403, 'Your role does not allow moving candidates across pipeline stages.');
+        } elseif (in_array($name, ['candidates.show', 'candidates.preview'], true)) {
+            abort_unless($actor->hasPermission('candidates.view') || $actor->hasPermission('candidates.create'), 403, 'Your role does not allow viewing candidates.');
         } elseif ($permission) {
-            abort_unless($request->user()->hasPermission($permission), 403, 'Your role does not allow this action.');
+            abort_unless($actor->hasPermission($permission), 403, 'Your role does not allow this action.');
         }
         foreach ($request->route()->parameters() as $record) {
             if ($record instanceof Model && in_array($record::class, RecruitmentAccess::MODELS, true)) {

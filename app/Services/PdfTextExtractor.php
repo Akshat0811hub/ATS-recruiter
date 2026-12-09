@@ -34,7 +34,8 @@ class PdfTextExtractor
     public function extractWithDiagnostics(string $path): array
     {
         $rawPdf = file_exists($path) ? (string) file_get_contents($path) : '';
-        $isEncrypted = str_starts_with($rawPdf, '%PDF-') && preg_match('/\/Encrypt\s+\d+\s+\d+\s+R/', $rawPdf) === 1;
+        $isPdfHeader = str_contains(substr($rawPdf, 0, 1024), '%PDF-');
+        $isEncrypted = $isPdfHeader && preg_match('/\/Encrypt\s+\d+\s+\d+\s+R/', $rawPdf) === 1;
         $hasImages = str_contains($rawPdf, '/Image') && preg_match('/\/Subtype\s*\/Image\b/', $rawPdf) === 1;
 
         if ($isEncrypted) {
@@ -172,7 +173,7 @@ class PdfTextExtractor
 
     private function extractWithPhp(string $pdf): string
     {
-        if (! str_starts_with($pdf, '%PDF-') || preg_match('/\/Encrypt\s+\d+\s+\d+\s+R/', $pdf)) {
+        if (! str_contains(substr($pdf, 0, 1024), '%PDF-') || preg_match('/\/Encrypt\s+\d+\s+\d+\s+R/', $pdf)) {
             return '';
         }
 
@@ -682,6 +683,14 @@ class PdfTextExtractor
                 if ($stream !== '') {
                     $maps[$name] = $this->readUnicodeMap($stream);
                 }
+            } elseif (preg_match('/\/DescendantFonts\s*\[\s*(\d+)\s+(\d+)\s+R/', $font, $descRef)) {
+                $descFont = $objects[$descRef[1].':'.$descRef[2]] ?? '';
+                if (preg_match('/\/ToUnicode\s+(\d+)\s+(\d+)\s+R\b/', $descFont, $descUnicode)) {
+                    $stream = $streams[$descUnicode[1].':'.$descUnicode[2]] ?? '';
+                    if ($stream !== '') {
+                        $maps[$name] = $this->readUnicodeMap($stream);
+                    }
+                }
             }
         }
 
@@ -819,14 +828,15 @@ class PdfTextExtractor
                 continue;
             }
 
-            if (! $insideText) {
-                continue;
-            }
-
+            // Allow Tf font selection both before and inside BT...ET blocks (many Word/Chrome PDFs set Tf before BT).
             if ($token['font'][0] !== null) {
                 $font = substr($token['font'][0], 1);
                 $fontSize = abs((float) $token['fsize'][0]) ?: 11.0;
 
+                continue;
+            }
+
+            if (! $insideText) {
                 continue;
             }
 
@@ -1105,6 +1115,12 @@ class PdfTextExtractor
         if ($map === []) {
             if (str_starts_with($bytes, "\xFE\xFF")) {
                 return mb_convert_encoding(substr($bytes, 2), 'UTF-8', 'UTF-16BE');
+            }
+
+            // Detect un-BOMmed UTF-16BE ASCII strings (<0041006B0073...>) emitted by Canva/Chrome/Skia.
+            $len = strlen($bytes);
+            if ($len >= 4 && $len % 2 === 0 && substr_count($bytes, "\x00") >= intdiv($len, 4)) {
+                return mb_convert_encoding($bytes, 'UTF-8', 'UTF-16BE');
             }
 
             return mb_convert_encoding($bytes, 'UTF-8', 'Windows-1252');

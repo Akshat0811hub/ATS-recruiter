@@ -126,8 +126,8 @@ class ResumeParserService
         $email = $this->extractEmail($flat);
         $phone = $this->extractPhone($flat);
         $fullName = $this->extractName($lines, $email);
-        $currentCtc = $this->extractCtc($flat, '\b(?:(?:current|present|last\h+drawn)\h+(?:annual\h+)?(?:ctc|salary|package)|ctc\h+(?:drawn|current)|annual\h+(?:ctc|salary)|cctc)\b|(?:^|[|;])\h*ctc\b');
-        $expectedCtc = $this->extractCtc($flat, '\b(?:(?:expected|desired)\h+(?:annual\h+)?(?:ctc|salary|package)|salary\h+expectation|ectc)\b');
+        $currentCtc = $this->extractCtc($flat, '\b(?:(?:current|present|last\h+drawn|existing)\h+(?:annual\h+)?(?:c\.?t\.?c\.?|salary|package|compensation)|c\.?t\.?c\.?\h+(?:drawn|current)|annual\h+(?:c\.?t\.?c\.?|salary|package)|cctc)\b|(?:^|[|;])\h*c\.?t\.?c\.?\b');
+        $expectedCtc = $this->extractCtc($flat, '\b(?:(?:expected|desired)\h+(?:annual\h+)?(?:c\.?t\.?c\.?|salary|package|compensation)|salary\h+expectation|e\.?c\.?t\.?c\.?)\b');
         $totalExperience = $this->extractExperience($flat);
         $noticeDays = $this->extractNoticePeriod($flat);
         $location = $this->extractLocation($flat, $lines);
@@ -250,8 +250,8 @@ class ResumeParserService
 
     private function extractPhone(string $text): ?string
     {
-        $pattern = '/(?<![\d+])(?:\+91[\h()\-]*|91[\h()\-]+|0)?([6-9](?:[\h()\-]*\d){9})(?![\h()\-]*\d)/';
-        if (preg_match('/\b(?:mobile|mob\.?|phone|ph\.?|tel(?:ephone)?|contact|whatsapp|m)(?:\h+number|\h+no\.?)?\h*[:=\-]?\h*([^\r\n|;]+)/i', $text, $label)
+        $pattern = '/(?<![\d+])(?:\+?91[\h()\-]*|0)?([6-9](?:[\h()\-]*\d){9})(?![\h()\-]*\d)/';
+        if (preg_match('/\b(?:mobile|mob\.?|phone|ph\.?|tel(?:ephone)?|contact|whatsapp|call|m)(?:\h+number|\h+no\.?)?\h*[:=\-]?\h*([^\r\n|;]+)/i', $text, $label)
             && preg_match($pattern, $label[1], $match)) {
             return preg_replace('/\D+/', '', $match[1]);
         }
@@ -463,7 +463,7 @@ class ResumeParserService
     /** @param  list<string>  $lines */
     private function extractLocation(string $text, array $lines): ?string
     {
-        if (preg_match('/(?:^|[|;])\h*(?:(?:current\h+)?(?:location|city)|based\h+in)\h*[:=\-]\h*\n?\h*([\p{L}][\p{L}\p{M}\h,.\/\'-]{1,79})(?=$|[|;])/imu', $text, $match)) {
+        if (preg_match('/(?:^|[|;])\h*(?:(?:current\h+)?(?:location|city|address)|based\h+in|residing\h+in|hometown)\h*[:=\-]\h*\n?\h*([\p{L}][\p{L}\p{M}\h,.\/\'-]{1,79})(?=$|[|;])/imu', $text, $match)) {
             $loc = trim($match[1], " \t\n\r\0\x0B,-/");
 
             return $loc !== '' ? $loc : null;

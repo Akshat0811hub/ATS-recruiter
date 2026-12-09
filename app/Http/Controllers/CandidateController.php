@@ -245,10 +245,11 @@ class CandidateController extends Controller
                             ->with('duplicate_warning', "Already exists in this opening: {$existing->full_name} ({$existing->candidate_code}) is already in [{$job->job_code} — {$job->title}] under stage [{$sameJobApp->stageLabel()}] (Recruiter: {$ownerName}).");
                     }
 
+                    $actorId = RecruitmentAccess::effectiveUser()?->id ?? Auth::id();
                     if ($sameJobApp && $sameJobApp->trashed()) {
                         $sameJobApp->restore();
                         $sameJobApp->update([
-                            'recruiter_id' => Auth::id(),
+                            'recruiter_id' => $actorId,
                             'pipeline_stage' => 'sourced',
                             'is_active' => true,
                             'stage_updated_at' => now(),
@@ -258,7 +259,7 @@ class CandidateController extends Controller
                             'candidate_id' => $existing->id,
                             'job_requirement_id' => $job->id,
                             'client_id' => $job->client_id,
-                            'recruiter_id' => Auth::id(),
+                            'recruiter_id' => $actorId,
                             'pipeline_stage' => 'sourced',
                             'is_active' => true,
                             'stage_updated_at' => now(),
@@ -309,6 +310,8 @@ class CandidateController extends Controller
         }
 
         return DB::transaction(function () use ($request, $data, $resumeChecksum, $parsedResume) {
+            $actor = RecruitmentAccess::effectiveUser() ?? Auth::user();
+            $actorId = $actor?->id ?? Auth::id();
             $tags = ! empty($data['tags_csv'])
                 ? array_values(array_filter(array_map('trim', explode(',', $data['tags_csv']))))
                 : [];
@@ -357,8 +360,8 @@ class CandidateController extends Controller
                 'employment_preference' => $data['employment_preference'] ?? 'full_time',
                 'work_mode_preference' => $data['work_mode_preference'] ?? 'any',
                 'source' => $data['source'] ?? 'Direct Sourcing',
-                'assigned_recruiter_id' => Auth::id(),
-                'created_by' => Auth::id(),
+                'assigned_recruiter_id' => $actorId,
+                'created_by' => $actorId,
                 'tags' => $tags,
                 'primary_resume_checksum' => $resumeChecksum,
                 'consent_status' => $consentStatus,
@@ -396,7 +399,7 @@ class CandidateController extends Controller
                     'file_size_bytes' => $storageRecord->size_bytes,
                     'sha256_checksum' => $storageRecord->sha256_checksum,
                     'is_primary' => true,
-                    'uploaded_by' => Auth::id(),
+                    'uploaded_by' => $actorId,
                     'notes' => 'Initial resume upload',
                 ]);
 
@@ -412,7 +415,7 @@ class CandidateController extends Controller
                     ],
                     [
                         'client_id' => $job->client_id,
-                        'recruiter_id' => Auth::id(),
+                        'recruiter_id' => $actorId,
                         'pipeline_stage' => 'sourced',
                         'applied_ctc' => $candidate->current_ctc,
                         'expected_ctc' => $candidate->expected_ctc,
@@ -430,8 +433,14 @@ class CandidateController extends Controller
             AuditService::recordActivity(
                 $candidate,
                 'candidate_created',
-                "Master candidate profile {$candidate->candidate_code} created by ".(Auth::user()?->name ?? 'System')
+                "Master candidate profile {$candidate->candidate_code} created by ".($actor?->name ?? 'System')
             );
+
+            // When added from Job Applicant Tracker (+ Candidate drawer), return right to the job board (avoids detour / 403)
+            if ($request->boolean('quick_attach_existing') && ! empty($data['job_requirement_id'])) {
+                return redirect()->route('jobs.show', $data['job_requirement_id'])
+                    ->with('success', "Candidate [{$candidate->full_name}] ({$candidate->candidate_code}) added to this job opening.");
+            }
 
             return redirect()->route('candidates.show', $candidate)
                 ->with('success', "Candidate [{$candidate->full_name}] ({$candidate->candidate_code}) added to master database.");
