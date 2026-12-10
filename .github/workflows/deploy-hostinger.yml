@@ -59,8 +59,7 @@ jobs:
           cd "${FTP_REMOTE_DIR}"
 
           mirror -R --parallel=4 --verbose app app
-          put -O bootstrap bootstrap/app.php
-          put -O bootstrap bootstrap/providers.php
+          mirror -R --exclude ^cache/ --parallel=4 --verbose bootstrap bootstrap
           mirror -R --parallel=4 --verbose config config
           mirror -R --parallel=4 --verbose database/migrations database/migrations
           mirror -R --parallel=4 --verbose database/seeders database/seeders
