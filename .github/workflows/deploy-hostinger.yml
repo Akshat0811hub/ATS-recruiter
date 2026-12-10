@@ -42,6 +42,24 @@ jobs:
         run: |
           set -euo pipefail
 
+          HOSTINGER_HOST="$(printf '%s' "$HOSTINGER_HOST" | tr -d '[:space:]')"
+          HOSTINGER_PORT="$(printf '%s' "$HOSTINGER_PORT" | tr -d '[:space:]')"
+          HOSTINGER_USER="$(printf '%s' "$HOSTINGER_USER" | tr -d '[:space:]')"
+          HOSTINGER_APP_PATH="$(printf '%s' "$HOSTINGER_APP_PATH" | tr -d '\r\n' | xargs)"
+
+          if ! [[ "$HOSTINGER_HOST" =~ ^[A-Za-z0-9.-]+$ ]]; then
+            echo "::error::HOSTINGER_HOST must be only the IP or domain (e.g. 65.202.161.97) with no spaces or extra words."
+            exit 1
+          fi
+          if ! [[ "$HOSTINGER_USER" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::HOSTINGER_USER must be only the SSH username (e.g. u686118109) with no spaces or extra words."
+            exit 1
+          fi
+          if ! [[ "$HOSTINGER_PORT" =~ ^[0-9]+$ ]]; then
+            echo "::error::HOSTINGER_PORT must be a numeric port (e.g. 65002)."
+            exit 1
+          fi
+
           SSH_OPTS="-o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -p ${HOSTINGER_PORT}"
 
           if [ -n "$HOSTINGER_SSH_KEY" ]; then
