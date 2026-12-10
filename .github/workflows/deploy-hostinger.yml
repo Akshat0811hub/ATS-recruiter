@@ -11,94 +11,64 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy to crm.orbitverify.in (Hostinger)
+    name: Deploy to crm.orbitverify.in (Hostinger FTPS)
     runs-on: ubuntu-latest
 
     steps:
-      - name: Validate Hostinger deployment secrets
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Hostinger FTP secrets
         env:
-          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
-          HOSTINGER_USER: ${{ secrets.HOSTINGER_USER }}
-          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
-          HOSTINGER_SSH_PASSWORD: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
         run: |
-          if [ -z "$HOSTINGER_HOST" ] || [ -z "$HOSTINGER_USER" ]; then
-            echo "::error::Missing HOSTINGER_HOST or HOSTINGER_USER secret in GitHub repository Settings -> Secrets and variables -> Actions."
-            exit 1
-          fi
-          if [ -z "$HOSTINGER_SSH_KEY" ] && [ -z "$HOSTINGER_SSH_PASSWORD" ]; then
-            echo "::error::Add either HOSTINGER_SSH_KEY or HOSTINGER_SSH_PASSWORD in GitHub repository Settings -> Secrets and variables -> Actions."
+          if [ -z "$FTP_SERVER" ] || [ -z "$FTP_USERNAME" ] || [ -z "$FTP_PASSWORD" ]; then
+            echo "::error::Add FTP_SERVER, FTP_USERNAME, and FTP_PASSWORD in GitHub Settings -> Secrets and variables -> Actions (from Hostinger -> Files -> FTP Accounts)."
             exit 1
           fi
 
-      - name: Deploy via Hostinger SSH
+      - name: Deploy application files via Hostinger FTPS (port 21)
         env:
-          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
-          HOSTINGER_PORT: ${{ secrets.HOSTINGER_PORT || '65002' }}
-          HOSTINGER_USER: ${{ secrets.HOSTINGER_USER }}
-          HOSTINGER_APP_PATH: ${{ secrets.HOSTINGER_APP_PATH }}
-          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
-          HOSTINGER_SSH_PASSWORD: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_PORT: ${{ secrets.FTP_PORT || '21' }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_REMOTE_DIR: ${{ secrets.FTP_REMOTE_DIR || '/' }}
         run: |
           set -euo pipefail
 
-          HOSTINGER_HOST="$(printf '%s' "$HOSTINGER_HOST" | tr -d '[:space:]')"
-          HOSTINGER_PORT="$(printf '%s' "$HOSTINGER_PORT" | tr -d '[:space:]')"
-          HOSTINGER_USER="$(printf '%s' "$HOSTINGER_USER" | tr -d '[:space:]')"
-          HOSTINGER_APP_PATH="$(printf '%s' "$HOSTINGER_APP_PATH" | tr -d '\r\n' | xargs)"
+          FTP_SERVER="$(printf '%s' "$FTP_SERVER" | tr -d '[:space:]')"
+          FTP_PORT="$(printf '%s' "$FTP_PORT" | tr -d '[:space:]')"
+          FTP_USERNAME="$(printf '%s' "$FTP_USERNAME" | tr -d '[:space:]')"
+          FTP_REMOTE_DIR="$(printf '%s' "$FTP_REMOTE_DIR" | tr -d '\r\n' | xargs)"
+          FTP_REMOTE_DIR="${FTP_REMOTE_DIR:-/}"
 
-          if ! [[ "$HOSTINGER_HOST" =~ ^[A-Za-z0-9.-]+$ ]]; then
-            echo "::error::HOSTINGER_HOST must be only the IP or domain (e.g. 65.202.161.97) with no spaces or extra words."
-            exit 1
-          fi
-          if ! [[ "$HOSTINGER_USER" =~ ^[A-Za-z0-9._-]+$ ]]; then
-            echo "::error::HOSTINGER_USER must be only the SSH username (e.g. u686118109) with no spaces or extra words."
-            exit 1
-          fi
-          if ! [[ "$HOSTINGER_PORT" =~ ^[0-9]+$ ]]; then
-            echo "::error::HOSTINGER_PORT must be a numeric port (e.g. 65002)."
-            exit 1
-          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lftp
 
-          SSH_OPTS="-o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -p ${HOSTINGER_PORT}"
+          lftp -u "${FTP_USERNAME},${FTP_PASSWORD}" -p "${FTP_PORT}" "${FTP_SERVER}" <<EOF
+          set ftp:ssl-allow true
+          set ftp:ssl-force false
+          set ssl:verify-certificate no
+          set net:timeout 20
+          set net:max-retries 2
+          set cmd:fail-exit true
 
-          if [ -n "$HOSTINGER_SSH_KEY" ]; then
-            install -m 700 -d "$HOME/.ssh"
-            printf '%s\n' "$HOSTINGER_SSH_KEY" > "$HOME/.ssh/hostinger_deploy_key"
-            chmod 600 "$HOME/.ssh/hostinger_deploy_key"
-            SSH_CMD="ssh ${SSH_OPTS} -i $HOME/.ssh/hostinger_deploy_key"
-          else
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq sshpass
-            export SSHPASS="$HOSTINGER_SSH_PASSWORD"
-            SSH_CMD="sshpass -e ssh ${SSH_OPTS}"
-          fi
+          cd "${FTP_REMOTE_DIR}"
 
-          ${SSH_CMD} "${HOSTINGER_USER}@${HOSTINGER_HOST}" bash -s -- "${HOSTINGER_APP_PATH}" <<'REMOTE_EOF'
-          set -euo pipefail
-
-          APP_DIR="${1:-}"
-          if [ -z "$APP_DIR" ]; then
-            ARTISAN_FILE="$(find "$HOME/domains/orbitverify.in" "$HOME/domains" -maxdepth 4 -name "artisan" 2>/dev/null | head -n 1 || true)"
-            if [ -z "$ARTISAN_FILE" ]; then
-              echo "ERROR: Could not locate Laravel 'artisan' under ~/domains. Set HOSTINGER_APP_PATH secret." >&2
-              exit 1
-            fi
-            APP_DIR="$(dirname "$ARTISAN_FILE")"
-          fi
-
-          echo "Using Hostinger app directory: ${APP_DIR}"
-          cd "$APP_DIR"
-
-          if [ ! -d ".git" ]; then
-            echo "ERROR: ${APP_DIR} is not a Git repository yet. Connect Git in Hostinger first or set HOSTINGER_APP_PATH." >&2
-            exit 1
-          fi
-
-          if [ -f "scripts/deploy-hostinger.sh" ]; then
-            bash scripts/deploy-hostinger.sh
-          else
-            git pull origin main
-            bash scripts/deploy-hostinger.sh
-          fi
-          REMOTE_EOF
+          mirror -R --parallel=4 --verbose app app
+          put -O bootstrap bootstrap/app.php
+          put -O bootstrap bootstrap/providers.php
+          mirror -R --parallel=4 --verbose config config
+          mirror -R --parallel=4 --verbose database/migrations database/migrations
+          mirror -R --parallel=4 --verbose database/seeders database/seeders
+          mirror -R --delete --parallel=4 --verbose public/build public/build
+          mirror -R --parallel=4 --verbose resources resources
+          mirror -R --parallel=4 --verbose routes routes
+          mirror -R --parallel=4 --verbose scripts scripts
+          put composer.json
+          put composer.lock
+          bye
+          EOF
