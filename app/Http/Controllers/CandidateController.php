@@ -17,10 +17,12 @@ use App\Services\ExportImportService;
 use App\Services\RecruitmentAccess;
 use App\Services\ResumeParserService;
 use App\Services\StorageManagementService;
+use App\Services\WhatsAppSchedulingService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class CandidateController extends Controller
 {
@@ -28,7 +30,8 @@ class CandidateController extends Controller
         private readonly CandidateDuplicateService $duplicateService,
         private readonly StorageManagementService $storageService,
         private readonly ExportImportService $exportImportService,
-        private readonly ResumeParserService $resumeParserService
+        private readonly ResumeParserService $resumeParserService,
+        private readonly WhatsAppSchedulingService $whatsAppSchedulingService
     ) {}
 
     public function parseResume(Request $request)
@@ -189,6 +192,12 @@ class CandidateController extends Controller
             'resume_file' => ['nullable', 'file', 'mimes:pdf,doc,docx,rtf,txt', 'max:10240'],
             'job_requirement_id' => ['nullable', 'exists:job_requirements,id'],
             'confirm_duplicate_override' => ['nullable', 'boolean'],
+            'whatsapp_opt_in' => ['nullable', 'boolean'],
+            'whatsapp_interview_at' => ['nullable', 'date_format:Y-m-d\TH:i'],
+            'whatsapp_interview_details' => ['nullable', 'string', 'max:500'],
+            'whatsapp_messages' => ['nullable', 'array', 'max:10'],
+            'whatsapp_messages.*.template' => ['required_with:whatsapp_messages', 'string', 'in:'.implode(',', array_keys(WhatsAppSchedulingService::TEMPLATES))],
+            'whatsapp_messages.*.send_at' => ['required_with:whatsapp_messages', 'date_format:Y-m-d\TH:i'],
         ], [
             'full_name.required' => 'Enter the candidate\'s full name.',
             'mobile_number.required' => 'Enter a mobile number so recruiters can reach the candidate.',
@@ -252,26 +261,34 @@ class CandidateController extends Controller
                             ->with('duplicate_warning', "Already exists in this opening: {$existing->full_name} ({$existing->candidate_code}) is already in [{$job->job_code} — {$job->title}] under stage [{$sameJobApp->stageLabel()}] (Recruiter: {$ownerName}).");
                     }
 
-                    $actorId = RecruitmentAccess::effectiveUser()?->id ?? Auth::id();
-                    if ($sameJobApp && $sameJobApp->trashed()) {
-                        $sameJobApp->restore();
-                        $sameJobApp->update([
-                            'recruiter_id' => $actorId,
-                            'pipeline_stage' => 'sourced',
-                            'is_active' => true,
-                            'stage_updated_at' => now(),
-                        ]);
-                    } else {
-                        CandidateApplication::create([
-                            'candidate_id' => $existing->id,
-                            'job_requirement_id' => $job->id,
-                            'client_id' => $job->client_id,
-                            'recruiter_id' => $actorId,
-                            'pipeline_stage' => 'sourced',
-                            'is_active' => true,
-                            'stage_updated_at' => now(),
-                        ]);
-                    }
+                    $actor = RecruitmentAccess::effectiveUser() ?? Auth::user();
+                    $actorId = $actor?->id ?? Auth::id();
+                    DB::transaction(function () use ($request, $sameJobApp, $existing, $job, $actor, $actorId): void {
+                        if ($sameJobApp && $sameJobApp->trashed()) {
+                            $sameJobApp->restore();
+                            $sameJobApp->update([
+                                'recruiter_id' => $actorId,
+                                'pipeline_stage' => 'sourced',
+                                'is_active' => true,
+                                'stage_updated_at' => now(),
+                            ]);
+                            $attachedApp = $sameJobApp;
+                        } else {
+                            $attachedApp = CandidateApplication::create([
+                                'candidate_id' => $existing->id,
+                                'job_requirement_id' => $job->id,
+                                'client_id' => $job->client_id,
+                                'recruiter_id' => $actorId,
+                                'pipeline_stage' => 'sourced',
+                                'is_active' => true,
+                                'stage_updated_at' => now(),
+                            ]);
+                        }
+
+                        if ($actor) {
+                            $this->scheduleWhatsAppMessagesIfRequested($request, $attachedApp, $existing, $actor);
+                        }
+                    });
 
                     $otherApps = $existing->applications
                         ->where('job_requirement_id', '!=', $job->id)
@@ -417,9 +434,10 @@ class CandidateController extends Controller
                 $candidate->update(['primary_resume_checksum' => $storageRecord->sha256_checksum]);
             }
 
+            $application = null;
             if (! empty($data['job_requirement_id'])) {
                 $job = RecruitmentAccess::query(JobRequirement::class)->findOrFail($data['job_requirement_id']);
-                CandidateApplication::firstOrCreate(
+                $application = CandidateApplication::firstOrCreate(
                     [
                         'candidate_id' => $candidate->id,
                         'job_requirement_id' => $job->id,
@@ -434,6 +452,10 @@ class CandidateController extends Controller
                         'notice_period_days' => $candidate->notice_period_days,
                     ]
                 );
+            }
+
+            if ($actor) {
+                $this->scheduleWhatsAppMessagesIfRequested($request, $application, $candidate, $actor);
             }
 
             AuditService::log('candidate.created', $candidate, $candidate->id, null, [
@@ -456,6 +478,43 @@ class CandidateController extends Controller
             return redirect()->route('candidates.show', $candidate)
                 ->with('success', "Candidate [{$candidate->full_name}] ({$candidate->candidate_code}) added to master database.");
         });
+    }
+
+    private function scheduleWhatsAppMessagesIfRequested(
+        Request $request,
+        ?CandidateApplication $application,
+        Candidate $candidate,
+        User $actor
+    ): void {
+        $rows = array_values(array_filter(
+            (array) $request->input('whatsapp_messages', []),
+            fn ($row): bool => is_array($row) && filled($row['template'] ?? null) && filled($row['send_at'] ?? null)
+        ));
+
+        if ($rows === []) {
+            return;
+        }
+
+        if (! $application) {
+            throw ValidationException::withMessages([
+                'job_requirement_id' => 'Select a job requirement before scheduling WhatsApp messages.',
+            ]);
+        }
+
+        $confirmedNumber = WhatsAppSchedulingService::phoneNumber(
+            (string) $candidate->mobile_number,
+            (string) ($candidate->country ?: 'India')
+        ) ?? '';
+
+        $this->whatsAppSchedulingService->schedule(
+            $application,
+            $actor,
+            $rows,
+            $request->input('whatsapp_interview_at'),
+            $request->input('whatsapp_interview_details'),
+            $confirmedNumber,
+            $request->boolean('whatsapp_opt_in')
+        );
     }
 
     public function show(Candidate $candidate)
