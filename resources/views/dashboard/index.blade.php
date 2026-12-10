@@ -6,6 +6,8 @@
 @php
     $authUser = auth()->user();
     $user = $effectiveUser ?? $authUser;
+    $canViewCandidates = $user->hasPermission('candidates.view');
+    $canViewPipeline = $canViewCandidates && $user->hasPermission(\App\Models\Permission::PIPELINE_VIEW);
     $periodLabels = [
         'this_month' => 'This month',
         'today' => 'Today',
@@ -80,35 +82,43 @@
             </a>
         @endif
 
+        @if($user->hasPermission('jobs.view'))
         <a href="{{ route('jobs.index') }}" class="action-tile group">
             <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 transition group-hover:bg-indigo-600 group-hover:text-white">
                 <x-icon name="briefcase" class="size-4" />
             </span>
             <span class="truncate">{{ $user->isRecruiter() ? 'My Assigned Jobs' : 'Manage Job Openings' }}</span>
         </a>
+        @endif
 
+        @if($canViewCandidates)
         <a href="{{ route('candidates.index') }}" class="action-tile group">
             <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700 transition group-hover:bg-emerald-600 group-hover:text-white">
                 <x-icon name="document" class="size-4" />
             </span>
             <span class="truncate">Talent Pool</span>
         </a>
+        @endif
 
+        @if($canViewCandidates)
         <a href="{{ route('applications.index') }}" class="action-tile group">
             <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700 transition group-hover:bg-amber-500 group-hover:text-white">
                 <x-icon name="pipeline" class="size-4" />
             </span>
             <span class="truncate">Application Tracker</span>
         </a>
+        @endif
 
+        @if($canViewCandidates && $user->hasPermission('candidates.import'))
         <a href="{{ route('candidates.index', ['import' => 1]) }}" class="action-tile group">
             <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sky-100 text-sky-700 transition group-hover:bg-sky-600 group-hover:text-white">
                 <x-icon name="upload" class="size-4" />
             </span>
             <span class="truncate">Import Candidates</span>
         </a>
+        @endif
 
-        @if($user->hasRole(['super_admin', 'manager', 'team_leader']))
+        @if($user->hasRole(['super_admin', 'manager', 'team_leader']) && $user->hasPermission('reports.view'))
             <a href="{{ route('management.recruiter-performance') }}" class="action-tile group">
                 <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-fuchsia-100 text-fuchsia-700 transition group-hover:bg-fuchsia-600 group-hover:text-white">
                     <x-icon name="chart" class="size-4" />
@@ -204,12 +214,15 @@
                 </div>
             </form>
 
-            <div class="flex items-center gap-2 text-xs text-slate-500">
-                <a href="{{ route('pipeline.index') }}" class="font-semibold text-violet-700 hover:underline">Open Kanban Pipeline →</a>
-            </div>
+            @if($canViewPipeline)
+                <div class="flex items-center gap-2 text-xs text-slate-500">
+                    <a href="{{ route('pipeline.index') }}" class="font-semibold text-violet-700 hover:underline">Open Kanban Pipeline →</a>
+                </div>
+            @endif
         </div>
 
         <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            @if($user->hasPermission('submissions.create'))
             <!-- Left: # CVs Sent Timeline Bar Chart -->
             <div class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-4 lg:col-span-5">
                 <div class="flex items-center justify-between">
@@ -248,9 +261,11 @@
                     <p class="mt-1 text-center text-[10px] font-semibold text-slate-400">Sent Time</p>
                 @endif
             </div>
+            @endif
 
             <!-- Right: 6 IntelloHire KPI Cards (2x3 Grid) -->
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:col-span-7">
+                @if($canViewCandidates)
                 <a href="{{ route('applications.index', ['stage' => 'sourced']) }}" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 transition hover:-translate-y-0.5 hover:border-violet-300 hover:shadow-md">
                     <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
                         <span># Open Leads</span>
@@ -259,7 +274,9 @@
                     <div class="my-5 text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ number_format($homeKpis['open_leads']) }}</div>
                     <div class="text-center text-[11px] text-slate-400">Fresh sourced leads</div>
                 </a>
+                @endif
 
+                @if($canViewPipeline)
                 <a href="{{ route('pipeline.index') }}" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 transition hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md">
                     <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
                         <span>In Pipeline</span>
@@ -268,7 +285,9 @@
                     <div class="my-5 text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ number_format($homeKpis['in_pipeline']) }}</div>
                     <div class="text-center text-[11px] text-slate-400">Active screening & rounds</div>
                 </a>
+                @endif
 
+                @if($canViewCandidates)
                 <a href="{{ route('applications.index', ['stage' => 'screened']) }}" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 transition hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md">
                     <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
                         <span>Internal Screening</span>
@@ -277,7 +296,9 @@
                     <div class="my-5 text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ $homeKpis['internal_screening_pct'] }}%</div>
                     <div class="text-center text-[11px] text-slate-400">Screened progression rate</div>
                 </a>
+                @endif
 
+                @if($user->hasPermission('submissions.create'))
                 <a href="{{ route('submissions.index') }}" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 transition hover:-translate-y-0.5 hover:border-amber-300 hover:shadow-md">
                     <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
                         <span>Client Acceptance %</span>
@@ -286,7 +307,9 @@
                     <div class="my-5 text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ $homeKpis['client_acceptance_pct'] }}%</div>
                     <div class="text-center text-[11px] text-slate-400">Shortlisted vs submitted</div>
                 </a>
+                @endif
 
+                @if($user->hasPermission('offers.manage'))
                 <a href="{{ route('offers.index') }}" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 transition hover:-translate-y-0.5 hover:border-sky-300 hover:shadow-md">
                     <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
                         <span># Offered Candidates</span>
@@ -295,7 +318,9 @@
                     <div class="my-5 text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ number_format($homeKpis['offered_candidates']) }}</div>
                     <div class="text-center text-[11px] text-slate-400">Offers released & accepted</div>
                 </a>
+                @endif
 
+                @if($user->hasPermission('joinings.manage'))
                 <a href="{{ route('joinings.index') }}" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 transition hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-md">
                     <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
                         <span># Joinings</span>
@@ -304,10 +329,12 @@
                     <div class="my-5 text-center text-4xl font-bold tracking-tight text-emerald-700 tabular-nums">{{ number_format($homeKpis['joinings']) }}</div>
                     <div class="text-center text-[11px] text-slate-400">Confirmed onboardings</div>
                 </a>
+                @endif
             </div>
         </div>
     </section>
 
+    @if($user->hasPermission('interviews.schedule'))
     <!-- Scheduled Calls / Interviews Section (Screenshot 2) -->
     <section class="panel overflow-hidden">
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-3 sm:px-5">
@@ -440,7 +467,9 @@
             </table>
         </div>
     </section>
+    @endif
 
+    @if($user->hasPermission('jobs.view'))
     <!-- Active Jobs Pipeline Table (Screenshot 3) -->
     <section class="panel overflow-hidden">
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3.5 sm:px-5">
@@ -503,6 +532,7 @@
 
                             <td class="border-l border-slate-100 px-5 py-3.5">
                                 <div class="grid grid-cols-4 gap-2 text-center">
+                                    @if($canViewCandidates)
                                     <a href="{{ route('applications.index', ['job_id' => $aj->id, 'stage' => 'sourced']) }}" class="rounded-lg py-1.5 transition hover:bg-slate-100">
                                         <div class="text-base font-bold text-slate-900">{{ $aj->leads_count }}</div>
                                         <div class="text-[10px] font-bold tracking-wide text-slate-500 uppercase">LEADS</div>
@@ -511,14 +541,19 @@
                                         <div class="text-base font-bold text-indigo-700">{{ $aj->inprocess_count }}</div>
                                         <div class="text-[10px] font-bold tracking-wide text-slate-500 uppercase">INPROCESS</div>
                                     </a>
+                                    @endif
+                                    @if($user->hasPermission('offers.manage'))
                                     <a href="{{ route('offers.index', ['job_id' => $aj->id]) }}" class="rounded-lg py-1.5 transition hover:bg-slate-100">
                                         <div class="text-base font-bold text-sky-700">{{ $aj->offered_count }}</div>
                                         <div class="text-[10px] font-bold tracking-wide text-slate-500 uppercase">OFFERED</div>
                                     </a>
+                                    @endif
+                                    @if($user->hasPermission('joinings.manage'))
                                     <a href="{{ route('joinings.index', ['job_id' => $aj->id]) }}" class="rounded-lg py-1.5 transition hover:bg-slate-100">
-                                        <div class="text-base font-bold text-emerald-700">{{ $aj->joined_count }}</div>
+                                        <div class="text-base font-bold text-emerald-700">{{ $user->isRecruiter() ? $aj->visible_joined_count : $aj->joined_count }}</div>
                                         <div class="text-[10px] font-bold tracking-wide text-slate-500 uppercase">JOINED</div>
                                     </a>
+                                    @endif
                                 </div>
                             </td>
                         </tr>
@@ -539,7 +574,9 @@
             </div>
         @endif
     </section>
+    @endif
 
+    @if($user->hasPermission('offers.manage'))
     <!-- Recently Offered Candidates Strip (Screenshot 3 Bottom) -->
     <section class="panel p-4 sm:p-5">
         <div class="mb-3.5 flex items-center justify-between">
@@ -553,7 +590,7 @@
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 @foreach($recentlyOffered->take(5) as $off)
                     @php
-                        $joiningRec = $off->candidateApplication?->joiningRecord;
+                        $joiningRec = $user->hasPermission('joinings.manage') ? $off->candidateApplication?->joiningRecord : null;
                         $isJoined = $joiningRec && in_array($joiningRec->status, ['joined', 'placement_completed'], true);
                         $statusBadge = $isJoined ? 'Joined' : ucwords(str_replace('_', ' ', $off->status));
                         $joinDateFormatted = ($joiningRec?->actual_joining_date ?? $off->expected_joining_date)?->format('jS M, Y') ?? 'TBD';
@@ -575,6 +612,7 @@
             </div>
         @endif
     </section>
+    @endif
 
     <!-- Quick Set Commercial Modal -->
     <div x-show="commercialJob !== null" x-cloak role="dialog" aria-modal="true" @keydown.escape.window="commercialJob = null" class="dialog-backdrop">

@@ -7,6 +7,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
 class Permission extends Model
 {
+    public const PIPELINE_VIEW = 'pipeline.view';
+
     public const PIPELINE_MOVE = 'pipeline.move';
 
     protected $guarded = ['id'];

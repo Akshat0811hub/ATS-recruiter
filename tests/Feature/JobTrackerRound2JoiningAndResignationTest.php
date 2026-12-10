@@ -1,0 +1,275 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Candidate;
+use App\Models\CandidateApplication;
+use App\Models\Client;
+use App\Models\InterviewRoundDefinition;
+use App\Models\JobAssignment;
+use App\Models\JobRequirement;
+use App\Models\JoiningRecord;
+use App\Models\Permission;
+use App\Models\Placement;
+use App\Models\Role;
+use App\Models\StatusHistory;
+use App\Models\User;
+use Database\Seeders\DatabaseSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
+use Tests\TestCase;
+
+class JobTrackerRound2JoiningAndResignationTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected User $superAdmin;
+
+    protected User $recruiter;
+
+    protected User $otherRecruiter;
+
+    protected Client $client;
+
+    protected JobRequirement $job;
+
+    protected CandidateApplication $application;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Storage::fake('local');
+        (new DatabaseSeeder)->seedCoreFoundation();
+
+        $this->superAdmin = User::where('email', 'admin@orbitouch-hr.com')->firstOrFail();
+        $recruiterRole = Role::where('slug', 'recruiter')->firstOrFail();
+
+        $this->recruiter = User::create([
+            'employee_code' => 'ORB-REC-301',
+            'role_id' => $recruiterRole->id,
+            'name' => 'Test Recruiter',
+            'email' => 'recruiter301@orbitouch-hr.com',
+            'password' => Hash::make('OrbiTouch@2026!'),
+            'is_active' => true,
+        ]);
+
+        $this->otherRecruiter = User::create([
+            'employee_code' => 'ORB-REC-302',
+            'role_id' => $recruiterRole->id,
+            'name' => 'Unassigned Recruiter',
+            'email' => 'recruiter302@orbitouch-hr.com',
+            'password' => Hash::make('OrbiTouch@2026!'),
+            'is_active' => true,
+        ]);
+
+        $this->client = Client::create([
+            'company_name' => 'RMES India Private Limited',
+            'industry' => 'Finance',
+            'city' => 'Mumbai',
+            'primary_hr_name' => 'HR Lead',
+            'primary_hr_email' => 'hr@rmes.example.com',
+            'primary_hr_phone' => '9876543210',
+            'account_manager_id' => $this->superAdmin->id,
+            'replacement_period_days' => 90,
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        $this->job = JobRequirement::create([
+            'client_id' => $this->client->id,
+            'title' => 'Finance Controller',
+            'openings_count' => 1,
+            'min_experience' => 4,
+            'max_experience' => 8,
+            'location' => 'Mumbai',
+            'status' => 'sourcing_in_progress',
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        InterviewRoundDefinition::create([
+            'job_requirement_id' => $this->job->id,
+            'round_number' => 1,
+            'round_name' => 'Round - 1 (Virtual)',
+            'interview_mode' => 'video',
+            'default_duration_minutes' => 45,
+        ]);
+
+        InterviewRoundDefinition::create([
+            'job_requirement_id' => $this->job->id,
+            'round_number' => 2,
+            'round_name' => 'Round - 2 (Final)',
+            'interview_mode' => 'face_to_face',
+            'default_duration_minutes' => 45,
+        ]);
+
+        JobAssignment::create([
+            'job_requirement_id' => $this->job->id,
+            'recruiter_id' => $this->recruiter->id,
+            'status' => 'active',
+        ]);
+
+        $candidate = Candidate::create([
+            'full_name' => 'Govind Bhimireddy',
+            'mobile_number' => '9876501234',
+            'email' => 'govind@example.com',
+            'assigned_recruiter_id' => $this->recruiter->id,
+        ]);
+
+        $this->application = CandidateApplication::create([
+            'candidate_id' => $candidate->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'recruiter_id' => $this->recruiter->id,
+            'pipeline_stage' => 'interview_in_progress',
+        ]);
+    }
+
+    public function test_tracker_displays_round_1_and_round_2_without_offered_column_and_renders_joining_and_resign_controls(): void
+    {
+        $response = $this->actingAs($this->recruiter)->get(route('jobs.show', $this->job));
+
+        $response->assertOk();
+        $response->assertSee('Round - 1 (Virtual)');
+        $response->assertSee('Round - 2 (Final)');
+        $response->assertSee('Joined');
+        $response->assertDontSee('<div class="truncate text-xs font-bold text-slate-800">Offered</div>', false);
+        $response->assertSee('name="final_salary"', false);
+        $response->assertSee('name="joining_datetime"', false);
+        $response->assertSee('name="resigned_at"', false);
+        $response->assertSee('Select reason');
+        $response->assertSee('Mark Resigned');
+        $response->assertSee('Previous Feedbacks');
+    }
+
+    public function test_round_2_shortlist_confirms_joining_with_manual_salary_and_datetime_and_updates_vacancies(): void
+    {
+        $response = $this->actingAs($this->recruiter)->post(route('applications.join.store', $this->application), [
+            'final_salary' => '1450000',
+            'joining_datetime' => '2026-12-15T10:30',
+            'remarks' => 'Offer closed smoothly after Round 2',
+        ]);
+
+        $response->assertRedirect();
+        $response->assertSessionHasNoErrors();
+        $response->assertSessionHas('selected_app_id', $this->application->id);
+
+        $this->application->refresh();
+        $this->assertSame('joined', $this->application->pipeline_stage);
+        $this->assertTrue($this->application->is_active);
+
+        $joining = JoiningRecord::where('candidate_application_id', $this->application->id)->firstOrFail();
+        $this->assertSame('joined', $joining->status);
+        $this->assertEquals(1450000.0, (float) $joining->final_salary);
+        $this->assertSame('2026-12-15', $joining->actual_joining_date->toDateString());
+        $this->assertSame('2026-12-15 10:30:00', $joining->actual_joining_at->format('Y-m-d H:i:s'));
+
+        $this->assertDatabaseHas('placements', [
+            'candidate_application_id' => $this->application->id,
+            'joining_record_id' => $joining->id,
+            'status' => 'active_warranty',
+        ]);
+
+        $this->job->refresh();
+        $this->assertSame(1, $this->job->joined_count);
+        $this->assertSame(0, $this->job->remaining_count);
+        $this->assertSame('successfully_closed', $this->job->status);
+
+        $history = StatusHistory::where('trackable_type', CandidateApplication::class)
+            ->where('trackable_id', $this->application->id)
+            ->where('to_status', 'joined')
+            ->latest('id')
+            ->firstOrFail();
+        $this->assertStringContainsString('1,450,000', (string) $history->reason);
+        $this->assertStringContainsString('15 Dec 2026', (string) $history->reason);
+    }
+
+    public function test_joined_candidate_can_be_marked_resigned_with_date_reason_feedback_and_reopens_vacancy(): void
+    {
+        $this->actingAs($this->recruiter)->post(route('applications.join.store', $this->application), [
+            'final_salary' => '1200000',
+            'joining_datetime' => '2026-12-01T09:30',
+            'remarks' => 'Joined on time',
+        ])->assertSessionHasNoErrors();
+
+        $resignResponse = $this->actingAs($this->recruiter)->post(route('applications.resign', $this->application), [
+            'resigned_at' => '2026-12-10',
+            'reason' => 'Better Opportunity / Higher Offer',
+            'feedback' => 'Candidate received a counter offer from previous employer.',
+        ]);
+
+        $resignResponse->assertRedirect();
+        $resignResponse->assertSessionHasNoErrors();
+        $resignResponse->assertSessionHas('selected_app_id', $this->application->id);
+
+        $this->application->refresh();
+        $this->assertSame('resigned', $this->application->pipeline_stage);
+        $this->assertFalse($this->application->is_active);
+
+        $joining = JoiningRecord::where('candidate_application_id', $this->application->id)->firstOrFail();
+        $this->assertSame('left_after_joining', $joining->status);
+        $this->assertSame('2026-12-10', $joining->resigned_at->toDateString());
+        $this->assertSame('Better Opportunity / Higher Offer', $joining->resignation_reason);
+        $this->assertSame('Candidate received a counter offer from previous employer.', $joining->resignation_feedback);
+        $this->assertFalse($joining->vacancy_counted);
+
+        $placement = Placement::where('joining_record_id', $joining->id)->firstOrFail();
+        $this->assertSame('replacement_triggered', $placement->status);
+        $this->assertDatabaseHas('replacement_records', [
+            'joining_record_id' => $joining->id,
+            'exit_reason' => 'Better Opportunity / Higher Offer',
+            'status' => 'open',
+        ]);
+
+        $this->job->refresh();
+        $this->assertSame(0, $this->job->joined_count);
+        $this->assertSame(1, $this->job->remaining_count);
+        $this->assertNotSame('successfully_closed', $this->job->status);
+
+        $history = StatusHistory::where('trackable_type', CandidateApplication::class)
+            ->where('trackable_id', $this->application->id)
+            ->where('to_status', 'resigned')
+            ->latest('id')
+            ->firstOrFail();
+        $this->assertStringContainsString('Better Opportunity / Higher Offer', (string) $history->reason);
+        $this->assertStringContainsString('Candidate received a counter offer', (string) $history->reason);
+    }
+
+    public function test_joining_and_resignation_validation_and_authorization_boundaries(): void
+    {
+        // Validation errors when required fields are omitted
+        $this->actingAs($this->recruiter)
+            ->post(route('applications.join.store', $this->application), [])
+            ->assertSessionHasErrors(['final_salary', 'joining_datetime']);
+
+        $this->actingAs($this->recruiter)
+            ->post(route('applications.resign', $this->application), [])
+            ->assertSessionHasErrors(['resigned_at', 'reason']);
+
+        // Unassigned recruiter cannot access another recruiter's application
+        $this->actingAs($this->otherRecruiter)
+            ->post(route('applications.join.store', $this->application), [
+                'final_salary' => '1000000',
+                'joining_datetime' => '2026-12-15T10:00',
+            ])
+            ->assertForbidden();
+
+        // Revoking pipeline.move blocks joining and resignation mutations
+        $movePerm = Permission::where('slug', Permission::PIPELINE_MOVE)->firstOrFail();
+        $this->recruiter->role->permissions()->detach($movePerm->id);
+        $this->recruiter->load('role.permissions');
+
+        $this->actingAs($this->recruiter)
+            ->post(route('applications.join.store', $this->application), [
+                'final_salary' => '1000000',
+                'joining_datetime' => '2026-12-15T10:00',
+            ])
+            ->assertForbidden();
+
+        $this->actingAs($this->recruiter)
+            ->post(route('applications.resign', $this->application), [
+                'resigned_at' => '2026-12-16',
+                'reason' => 'Personal / Family Reasons',
+            ])
+            ->assertForbidden();
+    }
+}

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\CandidateApplication;
 use App\Models\JoiningRecord;
 use App\Models\Placement;
 use App\Models\ReplacementRecord;
@@ -41,6 +42,7 @@ class VacancyClosureService
 
             $lockedJoining->update([
                 'actual_joining_date' => $joinedDate->toDateString(),
+                'actual_joining_at' => $joinedDate,
                 'candidate_confirmed' => $candidateConfirmed,
                 'client_confirmed' => $clientConfirmed,
                 'status' => 'joined',
@@ -50,6 +52,9 @@ class VacancyClosureService
                 'replacement_expiry_date' => $expiryDate->toDateString(),
                 'next_checkin_date' => $joinedDate->copy()->addDays(30)->toDateString(),
                 'vacancy_counted' => true,
+                'resigned_at' => null,
+                'resignation_reason' => null,
+                'resignation_feedback' => null,
                 'remarks' => $remarks ?? $lockedJoining->remarks,
             ]);
 
@@ -230,6 +235,118 @@ class VacancyClosureService
             );
 
             return $replacement;
+        });
+    }
+
+    /**
+     * Record resignation or termination for a joined candidate from the Applicant Tracker,
+     * updating joining/placement status, reopening vacancy counts, and logging feedback history.
+     */
+    public function markResigned(
+        CandidateApplication $application,
+        string $resignedAt,
+        string $reason,
+        ?string $feedback = null
+    ): JoiningRecord {
+        return DB::transaction(function () use ($application, $resignedAt, $reason, $feedback) {
+            $lockedApp = CandidateApplication::lockForUpdate()->findOrFail($application->id);
+            $job = $lockedApp->jobRequirement()->lockForUpdate()->firstOrFail();
+
+            $lockedJoining = JoiningRecord::lockForUpdate()
+                ->where('candidate_application_id', $lockedApp->id)
+                ->first();
+
+            if (! $lockedJoining) {
+                $lockedJoining = JoiningRecord::create([
+                    'candidate_application_id' => $lockedApp->id,
+                    'offer_id' => $lockedApp->offer?->id,
+                    'job_requirement_id' => $lockedApp->job_requirement_id,
+                    'client_id' => $lockedApp->client_id,
+                    'candidate_id' => $lockedApp->candidate_id,
+                    'recruiter_id' => $lockedApp->recruiter_id ?? Auth::id(),
+                    'expected_joining_date' => now()->toDateString(),
+                    'actual_joining_date' => now()->toDateString(),
+                    'status' => 'joined',
+                    'final_salary' => $lockedApp->offer?->negotiated_salary ?? $lockedApp->offer?->offered_salary ?? 0,
+                    'currency' => $lockedApp->currency ?? 'INR',
+                    'replacement_period_days' => $lockedApp->client?->replacement_period_days ?? 90,
+                ]);
+            }
+
+            $exitDate = Carbon::parse($resignedAt);
+            $withinPeriod = $lockedJoining->replacement_expiry_date
+                ? $exitDate->lte($lockedJoining->replacement_expiry_date)
+                : true;
+
+            $cleanFeedback = $feedback !== null ? trim($feedback) : null;
+            $cleanFeedback = $cleanFeedback === '' ? null : $cleanFeedback;
+
+            $noteLine = "Resigned/Terminated ({$exitDate->format('d M Y')}): {$reason}"
+                .($cleanFeedback ? " — {$cleanFeedback}" : '');
+
+            $lockedJoining->update([
+                'status' => 'left_after_joining',
+                'resigned_at' => $exitDate->toDateString(),
+                'resignation_reason' => $reason,
+                'resignation_feedback' => $cleanFeedback,
+                'vacancy_counted' => false,
+                'remarks' => trim(($lockedJoining->remarks ? $lockedJoining->remarks."\n" : '').$noteLine),
+            ]);
+
+            $placement = $lockedJoining->placement;
+            if ($placement) {
+                $placement->update(['status' => 'replacement_triggered']);
+
+                $hasOpenReplacement = ReplacementRecord::where('joining_record_id', $lockedJoining->id)
+                    ->whereIn('status', ['open', 'in_progress'])
+                    ->exists();
+
+                if (! $hasOpenReplacement) {
+                    ReplacementRecord::create([
+                        'placement_id' => $placement->id,
+                        'joining_record_id' => $lockedJoining->id,
+                        'job_requirement_id' => $job->id,
+                        'client_id' => $lockedJoining->client_id,
+                        'original_candidate_id' => $lockedJoining->candidate_id,
+                        'exit_date' => $exitDate->toDateString(),
+                        'exit_reason' => $reason,
+                        'within_replacement_period' => $withinPeriod,
+                        'vacancy_reopened' => true,
+                        'status' => 'open',
+                        'authorised_by' => Auth::id(),
+                        'remarks' => $cleanFeedback ?? $reason,
+                    ]);
+                }
+            }
+
+            $historyReason = "Resigned/Terminated on {$exitDate->format('d M Y')} · Reason: {$reason}"
+                .($cleanFeedback ? " · Feedback: {$cleanFeedback}" : '');
+
+            $this->pipelineService->transitionStage(
+                $lockedApp,
+                'resigned',
+                $historyReason,
+                null,
+                true
+            );
+
+            $job->recalculateVacancies();
+
+            AuditService::log(
+                'joining.resigned',
+                $lockedJoining,
+                $lockedJoining->id,
+                null,
+                [
+                    'resigned_at' => $exitDate->toDateString(),
+                    'resignation_reason' => $reason,
+                    'resignation_feedback' => $cleanFeedback,
+                    'job_remaining_count' => $job->fresh()->remaining_count,
+                ],
+                $cleanFeedback ?? $reason
+            );
+
+            return $lockedJoining->fresh(['jobRequirement']);
         });
     }
 }

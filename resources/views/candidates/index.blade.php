@@ -51,6 +51,9 @@
         </form>
 
         <div class="flex items-center gap-2">
+            @if(auth()->user()->aisensy_key_fingerprint)
+                <a href="{{ route('whatsapp.scheduled.index') }}" class="btn-secondary">Scheduled WhatsApp</a>
+            @endif
             @if(auth()->user()->hasRole(['super_admin', 'manager', 'team_leader']))
                 <button type="button" @click="showImportModal = true" class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold hover:bg-slate-100">
                     Import CSV
@@ -225,6 +228,7 @@
                     <label class="text-sm font-medium sm:col-span-2">Skills<input type="text" name="skills_csv" value="{{ old('skills_csv') }}" placeholder="e.g. PHP, Laravel, SQL" class="field mt-1"><span class="mt-1 block text-xs font-normal text-slate-500">Separate skills with commas.</span></label>
                 </div></details>
                 @if(session('duplicate_warning') && auth()->user()->hasPermission('candidates.merge'))<label class="flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900"><input type="checkbox" name="confirm_duplicate_override" value="1" class="mt-1">I reviewed the duplicate warning and this is a different person.</label>@endif
+                @include('candidates.partials.whatsapp-schedule')
                 <div class="flex justify-end gap-2 border-t border-slate-200 pt-5"><button type="button" @click="showCreateModal = false" class="btn-secondary">Cancel</button><button type="submit" :disabled="parsingResume" class="btn-primary">Save candidate</button></div>
             </form>
         </section>

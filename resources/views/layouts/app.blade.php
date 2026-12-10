@@ -45,11 +45,11 @@
         ],
     ] : [
         'Core Modules' => [
-            ['dashboard', 'Home Dashboard', 'home', null, 'dashboard'],
+            ['dashboard', 'Home Dashboard', 'home', 'dashboard.recruiter', 'dashboard'],
             ['jobs.index', $activeUser?->isRecruiter() ? 'My Assigned Jobs' : 'Manage Job Openings', 'briefcase', 'jobs.view', 'jobs.*'],
             ['candidates.index', 'Talent Pool', 'users', 'candidates.view', 'candidates.*'],
             ['applications.index', 'Application Tracker', 'document', 'candidates.view', 'applications.*'],
-            ['pipeline.index', 'Visual Pipeline', 'pipeline', 'candidates.view', 'pipeline.*'],
+            ['pipeline.index', 'Visual Pipeline', 'pipeline', \App\Models\Permission::PIPELINE_VIEW, 'pipeline.*'],
             ['submissions.index', 'Client Submissions', 'send', 'submissions.create', 'submissions.*'],
             ['interviews.index', 'Scheduled Calls & Interviews', 'calendar', 'interviews.schedule', 'interviews.*'],
             ['offers.index', 'Offers', 'document', 'offers.manage', 'offers.*'],
@@ -57,9 +57,9 @@
             ['clients.index', 'Clients & POCs', 'building', 'clients.view', 'clients.*'],
         ],
         'Reports & Productivity' => array_values(array_filter([
-            ['my-work', 'My Daily Work', 'briefcase', null, 'my-work'],
+            ['my-work', 'My Daily Work', 'briefcase', 'dashboard.recruiter', 'my-work'],
             ['tasks.index', 'Tasks & Follow-ups', 'check', 'tasks.manage', 'tasks.*'],
-            ['calendar', 'Interview Calendar', 'calendar', null, 'calendar'],
+            ['calendar', 'Interview Calendar', 'calendar', 'interviews.schedule', 'calendar'],
             $activeUser?->isRecruiter() ? null : ['management.recruiter-performance', 'Recruiter Report', 'chart', 'reports.view', 'management.recruiter-performance'],
             $activeUser?->isRecruiter() ? null : ['management.client-performance', 'Client Analytics', 'chart', 'reports.view', 'management.client-performance'],
             $activeUser?->isRecruiter() ? null : ['reports.index', 'All 18 Operational Reports', 'chart', 'reports.view', 'reports.*'],
@@ -256,7 +256,10 @@
         <nav class="min-h-0 flex-1 overflow-y-auto px-3 pb-5" aria-label="All workspace modules">
             @foreach($navigation as $group => $items)
                 @php
-                    $visibleItems = array_values(array_filter($items, fn ($item) => !$item[3] || $currentUser?->hasPermission($item[3])));
+                    $visibleItems = array_values(array_filter($items, fn ($item) =>
+                        (!$item[3] || $activeUser?->hasPermission($item[3]))
+                        && ($item[0] !== 'pipeline.index' || $activeUser?->hasPermission('candidates.view'))
+                    ));
                 @endphp
                 @if(count($visibleItems))
                     <div class="nav-heading">{{ $group }}</div>

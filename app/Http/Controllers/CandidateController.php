@@ -225,7 +225,10 @@ class CandidateController extends Controller
         }
 
         if ($duplicates->isNotEmpty() && ! $request->boolean('confirm_duplicate_override')) {
-            $existing = $duplicates->first()->load(['applications.jobRequirement', 'applications.recruiter', 'assignedRecruiter']);
+            $existing = $duplicates->first()->load([
+                'applications' => fn ($q) => RecruitmentAccess::scope($q)->with(['jobRequirement', 'recruiter']),
+                'assignedRecruiter',
+            ]);
 
             // If quick-adding from a specific Job Applicant Tracker, check whether already on this opening first.
             if ($request->boolean('quick_attach_existing') && ! empty($data['job_requirement_id'])) {
@@ -238,6 +241,10 @@ class CandidateController extends Controller
                         ->first();
 
                     if ($sameJobApp && ! $sameJobApp->trashed()) {
+                        if (! RecruitmentAccess::query(CandidateApplication::class)->whereKey($sameJobApp->id)->exists()) {
+                            return back()->withInput()->with('duplicate_warning', 'A matching candidate already exists in this opening. Ask your manager to review it.');
+                        }
+
                         $ownerName = $sameJobApp->recruiter?->name ?? $existing->assignedRecruiter?->name ?? 'Unassigned';
 
                         return back()
@@ -283,6 +290,10 @@ class CandidateController extends Controller
 
                     return back()->with('success', "Existing candidate {$existing->full_name} ({$existing->candidate_code}) linked to this job opening.{$extraNote}");
                 }
+            }
+
+            if (! RecruitmentAccess::query(Candidate::class)->whereKey($existing->id)->exists()) {
+                return back()->withInput()->with('duplicate_warning', 'A matching candidate already exists. Ask your manager to review it.');
             }
 
             $existingSummary = $existing->applications

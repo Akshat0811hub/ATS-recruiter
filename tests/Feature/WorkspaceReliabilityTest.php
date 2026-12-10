@@ -3,10 +3,12 @@
 namespace Tests\Feature;
 
 use App\Models\AtsNotification;
+use App\Models\CallLog;
 use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\Client;
 use App\Models\ClientSubmission;
+use App\Models\InterviewRecord;
 use App\Models\JobAssignment;
 use App\Models\JobRequirement;
 use App\Models\JoiningRecord;
@@ -1415,7 +1417,8 @@ class WorkspaceReliabilityTest extends TestCase
             'client_id' => $this->clientA->id,
             'title' => 'Shared Sales Role',
             'openings_count' => 5,
-            'remaining_count' => 5,
+            'joined_count' => 2,
+            'remaining_count' => 3,
             'min_experience' => 1,
             'location' => 'Delhi',
             'status' => 'assigned',
@@ -1426,12 +1429,14 @@ class WorkspaceReliabilityTest extends TestCase
             'job_requirement_id' => $sharedJob->id,
             'recruiter_id' => $this->recruiter1->id,
             'assigned_by' => $this->superAdmin->id,
+            'submission_target' => 3,
             'status' => 'active',
         ]);
         JobAssignment::create([
             'job_requirement_id' => $sharedJob->id,
             'recruiter_id' => $this->recruiter2->id,
             'assigned_by' => $this->superAdmin->id,
+            'submission_target' => 20,
             'status' => 'active',
         ]);
 
@@ -1442,7 +1447,7 @@ class WorkspaceReliabilityTest extends TestCase
             'assigned_recruiter_id' => $this->recruiter1->id,
             'created_by' => $this->recruiter1->id,
         ]);
-        CandidateApplication::create([
+        $appA = CandidateApplication::create([
             'candidate_id' => $candA->id,
             'job_requirement_id' => $sharedJob->id,
             'client_id' => $this->clientA->id,
@@ -1454,9 +1459,10 @@ class WorkspaceReliabilityTest extends TestCase
             'full_name' => 'Beta Candidate B',
             'mobile_number' => '9811100002',
             'assigned_recruiter_id' => $this->recruiter2->id,
-            'created_by' => $this->recruiter2->id,
+            'created_by' => $this->recruiter1->id,
+            'current_location' => 'Private Candidate City',
         ]);
-        CandidateApplication::create([
+        $appB = CandidateApplication::create([
             'candidate_id' => $candB->id,
             'job_requirement_id' => $sharedJob->id,
             'client_id' => $this->clientA->id,
@@ -1464,8 +1470,62 @@ class WorkspaceReliabilityTest extends TestCase
             'pipeline_stage' => 'sourced',
         ]);
 
-        // Employee A sees ONLY Alpha on Job Tracker, Table View, Share View & Talent Pool — NEVER Beta
-        foreach (["/jobs/{$sharedJob->id}", "/jobs/{$sharedJob->id}/table", "/jobs/{$sharedJob->id}/share", '/candidates'] as $url) {
+        foreach ([$appA, $appB] as $app) {
+            $references = $app->only(['job_requirement_id', 'client_id', 'candidate_id']) + [
+                'candidate_application_id' => $app->id,
+            ];
+            InterviewRecord::create($references + [
+                'round_name' => 'Management interview',
+                'scheduled_by' => $this->manager->id,
+                'interview_date' => today(),
+                'status' => 'scheduled',
+            ]);
+            JoiningRecord::create($references + [
+                'recruiter_id' => $this->manager->id,
+                'expected_joining_date' => today(),
+                'actual_joining_date' => today(),
+                'status' => 'joined',
+            ]);
+        }
+
+        CallLog::create([
+            'candidate_id' => $candB->id,
+            'candidate_application_id' => $appB->id,
+            'recruiter_id' => $this->recruiter1->id,
+            'outcome' => 'interested',
+            'discussion_summary' => 'Other recruiter candidate discussion',
+        ]);
+
+        Task::create([
+            'title' => 'Other Recruiter Candidate Follow-up',
+            'assigned_to' => $this->recruiter1->id,
+            'candidate_id' => $candB->id,
+            'candidate_application_id' => $appB->id,
+            'due_date' => today(),
+        ]);
+
+        $this->actingAs($this->recruiter1)
+            ->get('/dashboard?period=all&recruiter_id='.$this->recruiter2->id)
+            ->assertOk()
+            ->assertSee('ALPHA CANDIDATE A')
+            ->assertDontSee('BETA CANDIDATE B')
+            ->assertViewHas('homeKpis', fn ($kpis) => $kpis['open_leads'] === 1 && $kpis['joinings'] === 1)
+            ->assertViewHas('activeJobs', function ($jobs) use ($sharedJob) {
+                $row = $jobs->getCollection()->firstWhere('id', $sharedJob->id);
+
+                return $row
+                    && (int) $row->visible_joined_count === 1
+                    && (int) $row->leads_count === 1
+                    && (int) $row->target_submissions_sum === 3;
+            });
+
+        $this->get('/tasks')->assertOk()->assertDontSee('Other Recruiter Candidate Follow-up');
+        $this->get('/my-work')->assertOk()->assertViewHas('callsToday', 0);
+        $this->get("/candidates/{$candB->id}")->assertForbidden();
+        $this->get("/jobs/{$sharedJob->id}/table")->assertOk()->assertDontSee('Private Candidate City');
+
+        // Employee A sees only their own candidate across shared job views.
+        foreach (["/jobs/{$sharedJob->id}", "/jobs/{$sharedJob->id}/table", "/jobs/{$sharedJob->id}/share", '/candidates', '/pipeline', '/my-work', '/calendar'] as $url) {
             $resA = $this->actingAs($this->recruiter1)->get($url);
             $resA->assertOk();
             $resA->assertSee('Alpha Candidate A');
@@ -1480,11 +1540,48 @@ class WorkspaceReliabilityTest extends TestCase
             $resB->assertDontSee('Alpha Candidate A');
         }
 
+        $this->actingAs($this->superAdmin)
+            ->withSession(['view_as_user_id' => $this->recruiter1->id])
+            ->get('/dashboard?period=all&recruiter_id='.$this->recruiter2->id)
+            ->assertOk()
+            ->assertSee('ALPHA CANDIDATE A')
+            ->assertDontSee('BETA CANDIDATE B');
+        $this->post('/view-as/exit')->assertRedirect('/dashboard');
+
         // Super Admin sees BOTH Alpha & Beta
         $resAdmin = $this->actingAs($this->superAdmin)->get("/jobs/{$sharedJob->id}");
         $resAdmin->assertOk();
         $resAdmin->assertSee('Alpha Candidate A');
         $resAdmin->assertSee('Beta Candidate B');
+    }
+
+    public function test_admin_can_manage_recruiter_dashboard_and_visual_pipeline_access(): void
+    {
+        $this->actingAs($this->superAdmin)->get('/admin/roles')
+            ->assertOk()
+            ->assertSee('View Visual Pipeline');
+        $this->get('/admin/settings?tab=access_control')
+            ->assertOk()
+            ->assertSee('Home Dashboard & My Daily Work')
+            ->assertSee('View Candidates & Applications')
+            ->assertSee('View Visual Pipeline');
+
+        $roleId = $this->recruiter1->role_id;
+        $this->put('/admin/access-control', ['matrix' => [$roleId => [
+            Permission::PIPELINE_VIEW => '0',
+        ]]])->assertRedirect();
+
+        $this->actingAs($this->recruiter1->fresh())->get('/pipeline')->assertForbidden();
+        $this->get('/dashboard')->assertOk()->assertDontSee('Visual Pipeline');
+
+        $this->actingAs($this->superAdmin)->put('/admin/access-control', ['matrix' => [$roleId => [
+            Permission::PIPELINE_VIEW => '1',
+            'dashboard.recruiter' => '0',
+        ]]])->assertRedirect();
+
+        $this->actingAs($this->recruiter1->fresh())->get('/pipeline')->assertOk();
+        $this->get('/dashboard')->assertRedirect('/jobs');
+        $this->get('/my-work')->assertForbidden();
     }
 
     public function test_roles_and_permissions_see_every_client_vs_individual_client_toggle(): void

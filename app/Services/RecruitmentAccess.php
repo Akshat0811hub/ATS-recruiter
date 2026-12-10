@@ -124,8 +124,8 @@ class RecruitmentAccess
             if ($user->isRecruiter()) {
                 $builder->where(function (Builder $candidates) use ($staffIds): void {
                     $candidates->whereIn('assigned_recruiter_id', $staffIds)
-                        ->orWhereIn('created_by', $staffIds)
-                        ->orWhereHas('applications', fn (Builder $applications) => $applications->whereIn('recruiter_id', $staffIds));
+                        ->orWhere(fn (Builder $unassigned) => $unassigned->whereNull('assigned_recruiter_id')->whereIn('created_by', $staffIds))
+                        ->orWhereHas('applications', fn (Builder $applications) => self::scope($applications));
                 });
 
                 return $query;
@@ -149,10 +149,24 @@ class RecruitmentAccess
         }
         if ($model instanceof Task) {
             $builder->whereIn($table.'.assigned_to', $staffIds);
+            if ($user->isRecruiter()) {
+                $builder->where(fn (Builder $tasks) => $tasks->whereNull('candidate_application_id')
+                    ->orWhereHas('candidateApplication', fn (Builder $applications) => self::scope($applications)))
+                    ->where(fn (Builder $tasks) => $tasks->whereNull('candidate_id')
+                        ->orWhereHas('candidate', fn (Builder $candidates) => self::scope($candidates)));
+            }
 
             return $query;
         }
         if ($model instanceof CallLog) {
+            if ($user->isRecruiter()) {
+                $builder->whereHas('candidate', fn (Builder $candidates) => self::scope($candidates))
+                    ->where(fn (Builder $calls) => $calls->whereNull('candidate_application_id')
+                        ->orWhereHas('candidateApplication', fn (Builder $applications) => self::scope($applications)));
+
+                return $query;
+            }
+
             $builder->where(function (Builder $calls) use ($table, $staffIds): void {
                 $calls->whereIn($table.'.recruiter_id', $staffIds)
                     ->orWhereHas('candidate', fn (Builder $candidates) => self::scope($candidates));
@@ -161,7 +175,13 @@ class RecruitmentAccess
             return $query;
         }
         if ($model instanceof ReplacementRecord) {
-            $builder->whereHas('jobRequirement', fn (Builder $jobs) => self::scope($jobs));
+            if ($user->isRecruiter()) {
+                $builder->whereHas('joiningRecord', fn (Builder $joinings) => self::scope($joinings))
+                    ->where(fn (Builder $replacements) => $replacements->whereNull('replacement_candidate_id')
+                        ->orWhereHas('replacementCandidate', fn (Builder $candidates) => self::scope($candidates)));
+            } else {
+                $builder->whereHas('jobRequirement', fn (Builder $jobs) => self::scope($jobs));
+            }
 
             return $query;
         }

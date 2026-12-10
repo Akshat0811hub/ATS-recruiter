@@ -9,6 +9,7 @@ use App\Services\BackupService;
 use App\Services\CredentialVaultService;
 use App\Services\StorageManagementService;
 use App\Services\TeamProvisioningService;
+use App\Services\WhatsAppSchedulingService;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
@@ -132,6 +133,12 @@ Artisan::command('ats:send-reminders', function () {
 
     $this->info('Dispatched overdue task and interview reminders.');
 })->purpose('Send daily overdue follow-up and interview reminders');
+
+Artisan::command('ats:send-scheduled-whatsapp', function (WhatsAppSchedulingService $whatsapp): void {
+    $whatsapp->dispatchDue();
+})->purpose('Send scheduled candidate WhatsApp messages that are due');
+
+Schedule::command('ats:send-scheduled-whatsapp')->everyMinute()->withoutOverlapping(2);
 
 // Hostinger Shared Hosting Cron Schedule (runs in-process without proc_open via `* * * * * php artisan schedule:run`)
 Schedule::call(function (): void {

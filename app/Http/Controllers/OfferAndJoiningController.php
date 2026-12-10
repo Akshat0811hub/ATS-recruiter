@@ -16,6 +16,7 @@ use App\Services\RecruitmentAccess;
 use App\Services\StorageManagementService;
 use App\Services\VacancyClosureService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
@@ -323,5 +324,102 @@ class OfferAndJoiningController extends Controller
         }
 
         return back()->with('success', "Replacement record opened. Job [{$joining->jobRequirement?->job_code}] remaining vacancies updated to {$joining->jobRequirement?->fresh()->remaining_count}.");
+    }
+
+    /**
+     * Confirm or update candidate joining (manual salary + joining date & time) from the Job Applicant Tracker.
+     */
+    public function confirmApplicationJoining(Request $request, CandidateApplication $application)
+    {
+        $user = RecruitmentAccess::effectiveUser() ?? Auth::user();
+        if (! $user || ! $user->canMovePipelineStages()) {
+            abort(403, 'You do not have permission to move pipeline stages.');
+        }
+
+        $scopedApp = RecruitmentAccess::query(CandidateApplication::class)
+            ->with(['candidate', 'jobRequirement', 'client', 'offer'])
+            ->findOrFail($application->id);
+
+        $data = $request->validate([
+            'final_salary' => ['required', 'numeric', 'min:0'],
+            'joining_datetime' => ['required', 'date'],
+            'remarks' => ['nullable', 'string', 'max:2000'],
+        ], [
+            'final_salary.required' => 'Please enter the candidate salary.',
+            'joining_datetime.required' => 'Please select the joining date and time.',
+        ]);
+
+        $joinedAt = Carbon::parse($data['joining_datetime']);
+        $currency = $scopedApp->currency ?: ($scopedApp->offer?->currency ?: 'INR');
+        $customRemarks = trim((string) ($data['remarks'] ?? ''));
+        $historyRemarks = ($customRemarks !== '' ? $customRemarks.' · ' : '')
+            ."Salary: {$currency} ".number_format((float) $data['final_salary'], 0)
+            ." · Joining: {$joinedAt->format('d M Y, h:i A')}";
+
+        $updatedJoining = DB::transaction(function () use ($scopedApp, $data, $joinedAt, $currency, $historyRemarks) {
+            $joining = JoiningRecord::firstOrCreate(
+                ['candidate_application_id' => $scopedApp->id],
+                [
+                    'offer_id' => $scopedApp->offer?->id,
+                    'job_requirement_id' => $scopedApp->job_requirement_id,
+                    'client_id' => $scopedApp->client_id,
+                    'candidate_id' => $scopedApp->candidate_id,
+                    'recruiter_id' => $scopedApp->recruiter_id ?? Auth::id(),
+                    'expected_joining_date' => $scopedApp->offer?->expected_joining_date ?? $joinedAt->toDateString(),
+                    'status' => 'joining_pending',
+                    'final_salary' => (float) $data['final_salary'],
+                    'currency' => $currency,
+                    'replacement_period_days' => $scopedApp->client?->replacement_period_days ?? 90,
+                ]
+            );
+
+            return $this->vacancyClosureService->confirmJoining(
+                $joining,
+                $joinedAt->toDateTimeString(),
+                (float) $data['final_salary'],
+                true,
+                true,
+                $historyRemarks
+            );
+        });
+
+        return back()
+            ->with('success', "Joined details saved for {$scopedApp->candidate?->full_name} ({$currency} ".number_format((float) $data['final_salary'])." on {$joinedAt->format('d M Y, h:i A')}).")
+            ->with('selected_app_id', $scopedApp->id);
+    }
+
+    /**
+     * Mark a joined candidate as resigned/terminated with date, reason, and feedback.
+     */
+    public function markApplicationResigned(Request $request, CandidateApplication $application)
+    {
+        $user = RecruitmentAccess::effectiveUser() ?? Auth::user();
+        if (! $user || ! $user->canMovePipelineStages()) {
+            abort(403, 'You do not have permission to update candidate resignation status.');
+        }
+
+        $scopedApp = RecruitmentAccess::query(CandidateApplication::class)
+            ->with(['candidate', 'jobRequirement'])
+            ->findOrFail($application->id);
+
+        $data = $request->validate([
+            'resigned_at' => ['required', 'date'],
+            'reason' => ['required', 'string', 'max:255'],
+            'feedback' => ['nullable', 'string', 'max:3000'],
+        ], [
+            'resigned_at.required' => 'Please select the resigned/terminated date.',
+            'reason.required' => 'Please select a reason.',
+        ]);
+
+        $this->vacancyClosureService->markResigned(
+            $scopedApp,
+            $data['resigned_at'],
+            $data['reason'],
+            $data['feedback'] ?? null
+        );
+
+        return back()
+            ->with('success', "Marked {$scopedApp->candidate?->full_name} as Resigned/Terminated ({$data['reason']}).")
+            ->with('selected_app_id', $scopedApp->id);
     }
 }

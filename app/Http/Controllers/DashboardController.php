@@ -12,7 +12,6 @@ use App\Models\JobAssignment;
 use App\Models\JobRequirement;
 use App\Models\JoiningRecord;
 use App\Models\Offer;
-use App\Models\Organisation;
 use App\Models\Placement;
 use App\Models\ReplacementRecord;
 use App\Models\ScreeningRecord;
@@ -49,23 +48,13 @@ class DashboardController extends Controller
             'call_type' => ['nullable', 'string', 'max:40'],
             'job_sort' => ['nullable', 'in:recent,leads,inprocess'],
         ]);
-        if ($user->isRecruiter()) {
-            $filters['recruiter_id'] = $user->id;
-        } else {
-            $effective = RecruitmentAccess::effectiveUser();
-            if ($effective && $effective->id !== $user->id && empty($filters['recruiter_id'])) {
-                $filters['recruiter_id'] = $effective->id;
-            }
+        $effective = RecruitmentAccess::effectiveUser() ?? $user;
+        if ($effective->isRecruiter() || ($effective->id !== $user->id && empty($filters['recruiter_id']))) {
+            $filters['recruiter_id'] = $effective->id;
         }
         $effectivePeriod = $filters['period'] ?? 'this_month';
-        $filtersForAnalytics = array_merge($filters, ['period' => $filters['period'] ?? 'all']);
-
-        $analytics = $this->analyticsService->getExecutiveAnalytics($filtersForAnalytics);
-        $organisation = Organisation::first();
         $clients = RecruitmentAccess::query(Client::class)->orderBy('company_name')->get(['id', 'company_name', 'client_code']);
-        $teams = RecruitmentAccess::query(Team::class)->orderBy('name')->get(['id', 'name', 'code']);
         $recruiters = RecruitmentAccess::query(User::class)->whereHas('role', fn ($q) => $q->whereIn('slug', ['recruiter', 'team_leader']))->orderBy('name')->get(['id', 'name']);
-        $jobs = RecruitmentAccess::query(JobRequirement::class)->orderByDesc('id')->limit(50)->get(['id', 'job_code', 'title']);
 
         [$periodStart, $periodEnd] = $this->analyticsService->resolveDateRange(
             $effectivePeriod,
@@ -73,11 +62,12 @@ class DashboardController extends Controller
             $filters['to_date'] ?? null
         );
         $scopedRecruiterId = ! empty($filters['recruiter_id']) ? (int) $filters['recruiter_id'] : null;
-        $viewingAsUser = $scopedRecruiterId ? User::find($scopedRecruiterId) : null;
+        $viewingAsUser = $scopedRecruiterId ? RecruitmentAccess::query(User::class)->find($scopedRecruiterId) : null;
+        $activityRecruiterId = $effective->isRecruiter() ? null : $scopedRecruiterId;
 
         // # CVs Sent Timeline (grouped by date)
         $timelineQuery = RecruitmentAccess::query(ClientSubmission::class)
-            ->when($scopedRecruiterId, fn ($q) => $q->where('recruiter_id', $scopedRecruiterId))
+            ->when($activityRecruiterId, fn ($q) => $q->where('recruiter_id', $activityRecruiterId))
             ->when($periodStart && $periodEnd, fn ($q) => $q->whereBetween('submitted_at', [$periodStart, $periodEnd]));
 
         $cvsSentTimeline = (clone $timelineQuery)
@@ -113,13 +103,13 @@ class DashboardController extends Controller
         $clientAcceptancePct = $scopedSubCount > 0 ? round(($scopedAcceptedCount / $scopedSubCount) * 100, 1) : 0;
 
         $scopedOffersCount = RecruitmentAccess::query(Offer::class)
-            ->when($scopedRecruiterId, fn ($q) => $q->where('recruiter_id', $scopedRecruiterId))
+            ->when($activityRecruiterId, fn ($q) => $q->where('recruiter_id', $activityRecruiterId))
             ->when($periodStart && $periodEnd, fn ($q) => $q->whereBetween('created_at', [$periodStart, $periodEnd]))
             ->count();
 
         $scopedJoiningsCount = RecruitmentAccess::query(JoiningRecord::class)
             ->whereIn('status', ['joined', 'placement_completed'])
-            ->when($scopedRecruiterId, fn ($q) => $q->where('recruiter_id', $scopedRecruiterId))
+            ->when($activityRecruiterId, fn ($q) => $q->where('recruiter_id', $activityRecruiterId))
             ->when($periodStart && $periodEnd, fn ($q) => $q->whereBetween('actual_joining_date', [$periodStart->toDateString(), $periodEnd->toDateString()]))
             ->count();
 
@@ -155,19 +145,22 @@ class DashboardController extends Controller
 
         // Active Jobs Pipeline Table (paginated)
         $jobSort = $filters['job_sort'] ?? 'recent';
+        $activeAssignments = fn ($q) => $q->where('status', 'active')
+            ->when($scopedRecruiterId, fn ($assignments) => $assignments->where('recruiter_id', $scopedRecruiterId));
         $activeJobsQuery = RecruitmentAccess::query(JobRequirement::class)
             ->with(['client'])
             ->whereNotIn('status', JobRequirementController::ARCHIVED_STATUSES)
-            ->when($scopedRecruiterId, fn ($q) => $q->whereHas('assignments', fn ($aq) => $aq->where('recruiter_id', $scopedRecruiterId)->where('status', 'active')))
+            ->when($activityRecruiterId, fn ($q) => $q->whereHas('assignments', $activeAssignments))
             ->withCount([
-                'assignments as active_assignments_count' => fn ($q) => $q->where('status', 'active'),
+                'assignments as active_assignments_count' => $activeAssignments,
+                'joinings as visible_joined_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('status', ['joined', 'placement_completed']),
                 'applications as leads_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['sourced', 'called']),
                 'applications as inprocess_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', [
                     'screened', 'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress', 'selected',
                 ]),
                 'applications as offered_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['offer_released', 'offer_accepted']),
             ])
-            ->withSum(['assignments as target_submissions_sum' => fn ($q) => $q->where('status', 'active')], 'submission_target');
+            ->withSum(['assignments as target_submissions_sum' => $activeAssignments], 'submission_target');
 
         match ($jobSort) {
             'leads' => $activeJobsQuery->orderByDesc('leads_count')->orderByDesc('id'),
@@ -180,13 +173,13 @@ class DashboardController extends Controller
         // Recently Offered / Joined Candidates Strip
         $recentlyOffered = RecruitmentAccess::query(Offer::class)
             ->with(['candidate', 'jobRequirement', 'client', 'candidateApplication.joiningRecord'])
-            ->when($scopedRecruiterId, fn ($q) => $q->where('recruiter_id', $scopedRecruiterId))
+            ->when($activityRecruiterId, fn ($q) => $q->where('recruiter_id', $activityRecruiterId))
             ->latest('id')
             ->limit(6)
             ->get();
 
         // Actionable Alerts: Active jobs missing commercial fee or salary range
-        $missingCommercialJobs = $user->hasRole(['super_admin', 'manager'])
+        $missingCommercialJobs = $effective->hasRole(['super_admin', 'manager'])
             ? RecruitmentAccess::query(JobRequirement::class)
                 ->with('client')
                 ->whereNotIn('status', JobRequirementController::ARCHIVED_STATUSES)
@@ -198,19 +191,6 @@ class DashboardController extends Controller
                 ->limit(2)
                 ->get()
             : collect();
-
-        $todaysInterviews = RecruitmentAccess::query(InterviewRecord::class)->with(['candidate', 'jobRequirement', 'client'])
-            ->whereDate('interview_date', Carbon::today()->toDateString())
-            ->orderBy('interview_time')
-            ->limit(10)
-            ->get();
-
-        $pendingTasks = RecruitmentAccess::query(Task::class)->with(['candidate', 'jobRequirement', 'assignee'])
-            ->whereIn('status', ['pending', 'in_progress'])
-            ->when($user->isRecruiter(), fn ($q) => $q->where('assigned_to', $user->id))
-            ->orderBy('due_date')
-            ->limit(10)
-            ->get();
 
         $authUser = Auth::user();
         $viewAsCandidates = collect();
@@ -231,8 +211,6 @@ class DashboardController extends Controller
         }
 
         return view('dashboard.index', compact(
-            'analytics',
-            'organisation',
             'filters',
             'effectivePeriod',
             'viewingAsUser',
@@ -244,21 +222,19 @@ class DashboardController extends Controller
             'recentlyOffered',
             'missingCommercialJobs',
             'clients',
-            'teams',
-            'recruiters',
-            'jobs',
-            'todaysInterviews',
-            'pendingTasks'
+            'recruiters'
         ));
     }
 
     public function myWork()
     {
-        $user = Auth::user();
+        $user = RecruitmentAccess::effectiveUser() ?? Auth::user();
+        $isRecruiter = $user->isRecruiter();
         $todayStart = Carbon::today()->startOfDay();
         $todayEnd = Carbon::today()->endOfDay();
 
         $assignedJobs = JobAssignment::with(['jobRequirement.client'])
+            ->when(! $user->hasPermission('jobs.view'), fn ($q) => $q->whereRaw('1 = 0'))
             ->where('recruiter_id', $user->id)
             ->where('status', 'active')
             ->orderByDesc('is_primary')
@@ -277,42 +253,48 @@ class DashboardController extends Controller
             ->count();
 
         $pendingClientFeedback = RecruitmentAccess::query(ClientSubmission::class)->with(['candidate', 'jobRequirement', 'client'])
-            ->where('recruiter_id', $user->id)
+            ->when(! $isRecruiter, fn ($q) => $q->where('recruiter_id', $user->id))
             ->where('client_decision', 'pending_review')
             ->latest('submitted_at')
             ->limit(10)
             ->get();
 
         $todaysInterviews = RecruitmentAccess::query(InterviewRecord::class)->with(['candidate', 'jobRequirement', 'client'])
+            ->when(! $user->hasPermission('interviews.schedule'), fn ($q) => $q->whereRaw('1 = 0'))
             ->whereDate('interview_date', Carbon::today()->toDateString())
             ->whereHas('candidateApplication', fn ($q) => $q->where('recruiter_id', $user->id))
             ->orderBy('interview_time')
             ->get();
 
         $todaysFollowUps = RecruitmentAccess::query(Task::class)->with(['candidate', 'jobRequirement'])
+            ->when(! $user->hasPermission('tasks.manage'), fn ($q) => $q->whereRaw('1 = 0'))
             ->where('assigned_to', $user->id)
             ->whereIn('status', ['pending', 'in_progress'])
             ->whereDate('due_date', Carbon::today()->toDateString())
             ->get();
 
         $overdueTasks = RecruitmentAccess::query(Task::class)->with(['candidate', 'jobRequirement'])
+            ->when(! $user->hasPermission('tasks.manage'), fn ($q) => $q->whereRaw('1 = 0'))
             ->where('assigned_to', $user->id)
             ->whereIn('status', ['pending', 'in_progress'])
             ->whereDate('due_date', '<', Carbon::today()->toDateString())
             ->get();
 
         $offerFollowUps = RecruitmentAccess::query(Offer::class)->with(['candidate', 'jobRequirement', 'client'])
-            ->where('recruiter_id', $user->id)
+            ->when(! $user->hasPermission('offers.manage'), fn ($q) => $q->whereRaw('1 = 0'))
+            ->when(! $isRecruiter, fn ($q) => $q->where('recruiter_id', $user->id))
             ->whereIn('status', ['offer_released', 'under_negotiation'])
             ->get();
 
         $upcomingJoinings = RecruitmentAccess::query(JoiningRecord::class)->with(['candidate', 'jobRequirement', 'client'])
-            ->where('recruiter_id', $user->id)
+            ->when(! $user->hasPermission('joinings.manage'), fn ($q) => $q->whereRaw('1 = 0'))
+            ->when(! $isRecruiter, fn ($q) => $q->where('recruiter_id', $user->id))
             ->where('status', 'joining_pending')
             ->orderBy('expected_joining_date')
             ->get();
 
-        $recentCandidates = RecruitmentAccess::query(Candidate::class)->where('assigned_recruiter_id', $user->id)
+        $recentCandidates = RecruitmentAccess::query(Candidate::class)
+            ->when(! $isRecruiter, fn ($q) => $q->where('assigned_recruiter_id', $user->id))
             ->latest()
             ->limit(15)
             ->get();
@@ -576,9 +558,14 @@ class DashboardController extends Controller
     {
         $request->validate(['date' => ['nullable', 'date_format:Y-m-d']]);
         $date = $request->query('date', today()->toDateString());
+        $user = RecruitmentAccess::effectiveUser() ?? Auth::user();
         $interviews = RecruitmentAccess::query(InterviewRecord::class)->with(['candidate', 'jobRequirement', 'client'])->whereDate('interview_date', $date)->orderBy('interview_time')->get();
-        $tasks = RecruitmentAccess::query(Task::class)->with(['candidate', 'jobRequirement', 'assignee'])->whereDate('due_date', $date)->whereIn('status', ['pending', 'in_progress'])->orderBy('due_time')->get();
-        $joinings = RecruitmentAccess::query(JoiningRecord::class)->with(['candidate', 'jobRequirement', 'client'])->whereDate('expected_joining_date', $date)->where('status', 'joining_pending')->get();
+        $tasks = $user->hasPermission('tasks.manage')
+            ? RecruitmentAccess::query(Task::class)->with(['candidate', 'jobRequirement', 'assignee'])->whereDate('due_date', $date)->whereIn('status', ['pending', 'in_progress'])->orderBy('due_time')->get()
+            : collect();
+        $joinings = $user->hasPermission('joinings.manage')
+            ? RecruitmentAccess::query(JoiningRecord::class)->with(['candidate', 'jobRequirement', 'client'])->whereDate('expected_joining_date', $date)->where('status', 'joining_pending')->get()
+            : collect();
 
         return view('dashboard.calendar', compact('date', 'interviews', 'tasks', 'joinings'));
     }
@@ -632,8 +619,10 @@ class DashboardController extends Controller
 
         $results = collect();
 
+        $effective = RecruitmentAccess::effectiveUser() ?? $user;
         $normPhone = Candidate::normalizePhone($q);
         $candidates = RecruitmentAccess::query(Candidate::class)
+            ->when(! $effective->hasPermission('candidates.view'), fn ($query) => $query->whereRaw('1 = 0'))
             ->where(function ($sub) use ($q, $normPhone) {
                 $sub->where('full_name', 'like', "%{$q}%")
                     ->orWhere('candidate_code', 'like', "%{$q}%")
@@ -688,6 +677,7 @@ class DashboardController extends Controller
         }
 
         $interviews = RecruitmentAccess::query(InterviewRecord::class)->with(['candidate', 'jobRequirement'])
+            ->when(! $effective->hasPermission('interviews.schedule'), fn ($query) => $query->whereRaw('1 = 0'))
             ->where(fn ($search) => $search->where('interview_code', 'like', "%{$q}%")->orWhere('interviewer_name', 'like', "%{$q}%"))
             ->limit(3)
             ->get();

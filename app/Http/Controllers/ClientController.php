@@ -31,15 +31,17 @@ class ClientController extends Controller
 
     public function index(Request $request)
     {
+        $recruiter = RecruitmentAccess::effectiveUser()?->isRecruiter();
+        $visible = fn ($q) => $recruiter ? RecruitmentAccess::scope($q) : $q;
         $query = RecruitmentAccess::query(Client::class)->with(['accountManager', 'assignedTeam'])
             ->withCount([
-                'jobRequirements',
-                'jobRequirements as active_requirements_count' => fn ($q) => $q->whereNotIn('status', ['successfully_closed', 'cancelled']),
-                'clientSubmissions',
-                'clientSubmissions as shortlisted_count' => fn ($q) => $q->whereIn('client_decision', ['shortlisted', 'interview_requested']),
-                'interviewRecords',
-                'offers',
-                'joiningRecords as joined_count' => fn ($q) => $q->whereIn('status', ['joined', 'placement_completed']),
+                'jobRequirements' => $visible,
+                'jobRequirements as active_requirements_count' => fn ($q) => $visible($q)->whereNotIn('status', ['successfully_closed', 'cancelled']),
+                'clientSubmissions' => $visible,
+                'clientSubmissions as shortlisted_count' => fn ($q) => $visible($q)->whereIn('client_decision', ['shortlisted', 'interview_requested']),
+                'interviewRecords' => $visible,
+                'offers' => $visible,
+                'joiningRecords as joined_count' => fn ($q) => $visible($q)->whereIn('status', ['joined', 'placement_completed']),
             ]);
 
         if ($search = $request->query('search')) {

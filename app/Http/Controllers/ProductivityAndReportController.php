@@ -330,9 +330,11 @@ class ProductivityAndReportController extends Controller
         $jobId = ! empty($filters['job_id']) ? (int) $filters['job_id'] : null;
         $status = ! empty($filters['status']) ? trim((string) $filters['status']) : null;
 
-        if (Auth::user()?->isRecruiter()) {
-            $recruiterId = (int) Auth::id();
+        $recruiter = RecruitmentAccess::effectiveUser()?->isRecruiter() ?? false;
+        if ($recruiter) {
+            $recruiterId = null;
         }
+        $visible = fn ($q) => $recruiter ? RecruitmentAccess::scope($q) : $q;
 
         $applyDate = static function ($query, string $column, bool $dateOnly = false) use ($fromDate, $toDate) {
             if ($fromDate && $toDate) {
@@ -368,16 +370,18 @@ class ProductivityAndReportController extends Controller
                             ->orWhereHas('candidateApplications', fn ($ca) => $ca->where('client_id', $clientId));
                     }))
                     ->withCount([
-                        'sourcedCandidates' => function ($q) use ($applyDate, $clientId, $jobId) {
+                        'sourcedCandidates' => function ($q) use ($applyDate, $clientId, $jobId, $visible) {
+                            $q = $visible($q);
                             $applyDate($q, 'candidates.created_at');
                             if ($clientId || $jobId) {
-                                $q->whereHas('applications', function ($aq) use ($clientId, $jobId) {
-                                    $aq->when($clientId, fn ($sq) => $sq->where('client_id', $clientId))
+                                $q->whereHas('applications', function ($aq) use ($clientId, $jobId, $visible) {
+                                    $visible($aq)->when($clientId, fn ($sq) => $sq->where('client_id', $clientId))
                                         ->when($jobId, fn ($sq) => $sq->where('job_requirement_id', $jobId));
                                 });
                             }
                         },
-                        'callLogs' => function ($q) use ($applyDate, $clientId, $jobId) {
+                        'callLogs' => function ($q) use ($applyDate, $clientId, $jobId, $visible) {
+                            $q = $visible($q);
                             $applyDate($q, 'call_logs.called_at');
                             $q->when($jobId, fn ($sq) => $sq->where('job_requirement_id', $jobId))
                                 ->when($clientId, fn ($sq) => $sq->whereHas('jobRequirement', fn ($jr) => $jr->where('client_id', $clientId)));
@@ -470,27 +474,32 @@ class ProductivityAndReportController extends Controller
                     ->when($jobId, fn ($q) => $q->whereHas('jobRequirements', fn ($jq) => $jq->where('job_requirements.id', $jobId)))
                     ->when($recruiterId, fn ($q) => $q->whereHas('jobRequirements.assignments', fn ($aq) => $aq->where('recruiter_id', $recruiterId)))
                     ->withCount([
-                        'jobRequirements' => function ($q) use ($applyDate, $jobId, $recruiterId) {
+                        'jobRequirements' => function ($q) use ($applyDate, $jobId, $recruiterId, $visible) {
+                            $q = $visible($q);
                             $q->when($jobId, fn ($sq) => $sq->where('id', $jobId))
                                 ->when($recruiterId, fn ($sq) => $sq->whereHas('assignments', fn ($aq) => $aq->where('recruiter_id', $recruiterId)));
                             $applyDate($q, 'job_requirements.created_at');
                         },
-                        'clientSubmissions' => function ($q) use ($applyDate, $jobId, $recruiterId) {
+                        'clientSubmissions' => function ($q) use ($applyDate, $jobId, $recruiterId, $visible) {
+                            $q = $visible($q);
                             $q->when($jobId, fn ($sq) => $sq->where('job_requirement_id', $jobId))
                                 ->when($recruiterId, fn ($sq) => $sq->where('recruiter_id', $recruiterId));
                             $applyDate($q, 'client_submissions.submitted_at');
                         },
-                        'interviewRecords' => function ($q) use ($applyDate, $jobId, $recruiterId) {
+                        'interviewRecords' => function ($q) use ($applyDate, $jobId, $recruiterId, $visible) {
+                            $q = $visible($q);
                             $q->when($jobId, fn ($sq) => $sq->where('job_requirement_id', $jobId))
                                 ->when($recruiterId, fn ($sq) => $sq->whereHas('candidateApplication', fn ($aq) => $aq->where('recruiter_id', $recruiterId)));
                             $applyDate($q, 'interview_records.interview_date', true);
                         },
-                        'offers' => function ($q) use ($applyDate, $jobId, $recruiterId) {
+                        'offers' => function ($q) use ($applyDate, $jobId, $recruiterId, $visible) {
+                            $q = $visible($q);
                             $q->when($jobId, fn ($sq) => $sq->where('job_requirement_id', $jobId))
                                 ->when($recruiterId, fn ($sq) => $sq->where('recruiter_id', $recruiterId));
                             $applyDate($q, 'offers.selection_date', true);
                         },
-                        'joiningRecords as joined_count' => function ($q) use ($applyDate, $jobId, $recruiterId) {
+                        'joiningRecords as joined_count' => function ($q) use ($applyDate, $jobId, $recruiterId, $visible) {
+                            $q = $visible($q);
                             $q->whereIn('status', ['joined', 'placement_completed'])
                                 ->when($jobId, fn ($sq) => $sq->where('job_requirement_id', $jobId))
                                 ->when($recruiterId, fn ($sq) => $sq->where('recruiter_id', $recruiterId));
@@ -513,6 +522,9 @@ class ProductivityAndReportController extends Controller
                 ['Job Code', 'Job Title', 'Client', 'Priority', 'Total Openings', 'Joined', 'Remaining', 'Status', 'Expected Closure'],
                 RecruitmentAccess::query(JobRequirement::class)
                     ->with('client')
+                    ->when($recruiter, fn ($q) => $q->withCount([
+                        'joinings as visible_joined_count' => fn ($joinings) => $visible($joinings)->whereIn('status', ['joined', 'placement_completed']),
+                    ]))
                     ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
                     ->when($jobId, fn ($q) => $q->where('job_requirements.id', $jobId))
                     ->when($status, fn ($q) => $q->where('status', $status))
@@ -528,7 +540,7 @@ class ProductivityAndReportController extends Controller
                         $j->client?->company_name,
                         strtoupper($j->priority),
                         $j->openings_count,
-                        $j->joined_count,
+                        $recruiter ? $j->visible_joined_count : $j->joined_count,
                         $j->remaining_count,
                         $j->status,
                         $j->expected_closure_date?->toDateString(),

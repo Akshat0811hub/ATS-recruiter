@@ -21,6 +21,8 @@ class User extends Authenticatable
         'remember_token',
         'two_factor_secret',
         'two_factor_recovery_codes',
+        'aisensy_api_key',
+        'aisensy_key_fingerprint',
     ];
 
     protected function casts(): array
@@ -36,6 +38,8 @@ class User extends Authenticatable
             'last_seen_at' => 'datetime',
             'locked_until' => 'datetime',
             'notification_preferences' => 'array',
+            'aisensy_api_key' => 'encrypted',
+            'aisensy_campaigns' => 'array',
         ];
     }
 

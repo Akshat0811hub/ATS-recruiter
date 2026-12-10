@@ -21,6 +21,9 @@ class AuthorizeRecruitmentAccess
     {
         $name = $request->route()->getName();
         $permission = match (true) {
+            in_array($name, ['dashboard', 'my-work'], true) => 'dashboard.recruiter',
+            $name === 'calendar' => 'interviews.schedule',
+            $name === 'pipeline.index' => Permission::PIPELINE_VIEW,
             str_starts_with($name, 'clients.') => in_array($name, ['clients.index', 'clients.show'], true) ? 'clients.view' : 'clients.manage',
             $name === 'jobs.store', $name === 'jobs.duplicate' => 'jobs.create',
             $name === 'jobs.assign', $name === 'jobs.assign-team' => 'jobs.assign',
@@ -43,14 +46,28 @@ class AuthorizeRecruitmentAccess
             $name === 'applications.offer.store', $name === 'offers.index' => 'offers.manage',
             $name === 'joinings.replacement' => 'replacements.reopen',
             str_starts_with($name, 'joinings.') => 'joinings.manage',
-            str_starts_with($name, 'applications.'), $name === 'pipeline.index' => 'candidates.view',
+            str_starts_with($name, 'applications.') => 'candidates.view',
             $name === 'reports.export' => 'reports.export',
             $name === 'reports.index', str_starts_with($name, 'management.') => 'reports.view',
             default => null,
         };
         $actor = RecruitmentAccess::effectiveUser() ?? $request->user();
 
-        if ($permission === Permission::PIPELINE_MOVE) {
+        if (str_starts_with($name, 'management.')) {
+            abort_unless($actor->hasRole(['super_admin', 'manager', 'team_leader']), 403);
+        }
+
+        if ($name === 'dashboard' && ! $actor->hasPermission('dashboard.recruiter')) {
+            if ($actor->hasPermission('jobs.view')) {
+                return redirect()->route('jobs.index');
+            }
+            if ($actor->hasPermission('candidates.view')) {
+                return redirect()->route('candidates.index');
+            }
+        }
+        if ($name === 'pipeline.index') {
+            abort_unless($actor->hasPermission(Permission::PIPELINE_VIEW) && $actor->hasPermission('candidates.view'), 403, 'Your role does not allow viewing the Visual Pipeline.');
+        } elseif ($permission === Permission::PIPELINE_MOVE) {
             abort_unless($actor->canMovePipelineStages(), 403, 'Your role does not allow moving candidates across pipeline stages.');
         } elseif (in_array($name, ['candidates.show', 'candidates.preview'], true)) {
             abort_unless($actor->hasPermission('candidates.view') || $actor->hasPermission('candidates.create'), 403, 'Your role does not allow viewing candidates.');

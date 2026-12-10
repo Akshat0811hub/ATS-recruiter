@@ -492,6 +492,15 @@ class AdministrationController extends Controller
      * @var array<int, array{label: string, slug: string, module: string, inverted?: bool}>
      */
     public const ACCESS_CONTROL_MATRIX = [
+        ['label' => 'Home Dashboard & My Daily Work', 'slug' => 'dashboard.recruiter', 'module' => 'dashboard', 'explicit' => true],
+        ['label' => 'View Assigned Jobs', 'slug' => 'jobs.view', 'module' => 'jobs', 'explicit' => true],
+        ['label' => 'View Candidates & Applications', 'slug' => 'candidates.view', 'module' => 'candidates', 'explicit' => true],
+        ['label' => 'View Visual Pipeline', 'slug' => Permission::PIPELINE_VIEW, 'module' => 'operations', 'explicit' => true],
+        ['label' => 'View & Schedule Calls and Interviews', 'slug' => 'interviews.schedule', 'module' => 'interviews', 'explicit' => true],
+        ['label' => 'View & Manage Offers', 'slug' => 'offers.manage', 'module' => 'offers', 'explicit' => true],
+        ['label' => 'View & Manage Joinings', 'slug' => 'joinings.manage', 'module' => 'joinings', 'explicit' => true],
+        ['label' => 'View & Manage Tasks and Follow-ups', 'slug' => 'tasks.manage', 'module' => 'productivity', 'explicit' => true],
+        ['label' => 'View Recruitment Reports', 'slug' => 'reports.view', 'module' => 'reports', 'explicit' => true],
         ['label' => 'Edit Job', 'slug' => 'jobs.update', 'module' => 'jobs'],
         ['label' => 'Add Job', 'slug' => 'jobs.create', 'module' => 'jobs'],
         ['label' => 'Add Client', 'slug' => 'clients.create', 'module' => 'clients'],
@@ -500,7 +509,7 @@ class AdministrationController extends Controller
         ['label' => 'Restrict Talent Pool', 'slug' => 'candidates.open_talent_pool', 'module' => 'candidates', 'inverted' => true],
         ['label' => 'Internal ATS Movement', 'slug' => 'screening.perform', 'module' => 'operations'],
         ['label' => 'Move Candidates Across Pipeline Stages (Drag & Drop)', 'slug' => 'pipeline.move', 'module' => 'operations'],
-        ['label' => 'ATS Client Pipeline Movement', 'slug' => 'submissions.create', 'module' => 'operations'],
+        ['label' => 'Client Submissions & Client Pipeline Movement', 'slug' => 'submissions.create', 'module' => 'operations'],
         ['label' => 'Configure Table View', 'slug' => 'workspace.configure_tables', 'module' => 'workspace'],
         ['label' => 'Share Candidates Via Email', 'slug' => 'candidates.share_email', 'module' => 'operations'],
         ['label' => 'Add Finance Details', 'slug' => 'jobs.commercial', 'module' => 'finance'],
@@ -564,6 +573,9 @@ class AdministrationController extends Controller
 
             foreach (self::ACCESS_CONTROL_MATRIX as $row) {
                 $slug = $row['slug'];
+                if (($row['explicit'] ?? false) && ! array_key_exists($slug, $roleSelections)) {
+                    continue;
+                }
                 $permId = $permBySlug[$slug]->id;
                 $isChecked = ! empty($roleSelections[$slug]);
                 $inverted = (bool) ($row['inverted'] ?? false);
@@ -617,6 +629,11 @@ class AdministrationController extends Controller
         $emailTemplates = EmailTemplate::orderBy('id')->get();
         $customFields = CustomField::orderBy('entity_type')->orderBy('sort_order')->get();
         $storageMetrics = $this->storageService->getStorageMetrics();
+        $whatsappRecruiters = $activeTab === 'whatsapp'
+            ? User::with('role.permissions')->where('is_active', true)
+                ->whereHas('role', fn ($query) => $query->whereIn('slug', ['recruiter', 'team_leader', 'manager', 'super_admin']))
+                ->orderBy('name')->get()->filter(fn (User $user): bool => $user->hasPermission('candidates.create'))
+            : collect();
         $moduleSettings = [
             'whatsapp_enabled' => SystemSetting::getValue('whatsapp_enabled', '1'),
             'whatsapp_greeting' => SystemSetting::getValue('whatsapp_greeting', 'Hello {{candidate_name}}, this is from OrbiTouch HR regarding the {{job_title}} opening.'),
@@ -645,6 +662,7 @@ class AdministrationController extends Controller
             'emailTemplates',
             'customFields',
             'storageMetrics',
+            'whatsappRecruiters',
             'moduleSettings'
         ));
     }

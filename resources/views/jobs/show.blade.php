@@ -6,13 +6,15 @@
 @php
     $effUser = $effectiveUser ?? auth()->user();
     $canMoveStage = $effUser->canMovePipelineStages();
+    $round1Def = $job->interviewRoundDefinitions->firstWhere('round_number', 1) ?? $job->interviewRoundDefinitions->get(0);
+    $round2Def = $job->interviewRoundDefinitions->firstWhere('round_number', 2) ?? $job->interviewRoundDefinitions->get(1);
     $stageColumns = [
         ['key' => 'leads', 'label' => 'Candidate Leads', 'stages' => ['sourced', 'contacted', 'interested'], 'drop_stage' => 'sourced', 'next' => 'screened'],
         ['key' => 'internal', 'label' => 'Internal Screening', 'stages' => ['screened'], 'drop_stage' => 'screened', 'next' => 'submitted'],
         ['key' => 'screening', 'label' => 'Screening (Client)', 'stages' => ['submitted', 'client_shortlisted'], 'drop_stage' => 'submitted', 'next' => 'interview_scheduled'],
-        ['key' => 'interview', 'label' => $job->interviewRoundDefinitions->first()?->round_name ?: 'Round - 1 (Interview)', 'stages' => ['interview_scheduled', 'interview_in_progress', 'selected'], 'drop_stage' => 'interview_scheduled', 'next' => 'offer_released'],
-        ['key' => 'offered', 'label' => 'Offered', 'stages' => ['offer_released', 'offer_accepted', 'joining_pending'], 'drop_stage' => 'offer_released', 'next' => 'joined'],
-        ['key' => 'joined', 'label' => 'Joined', 'stages' => ['joined'], 'drop_stage' => 'joined', 'next' => 'joined'],
+        ['key' => 'round_1', 'label' => $round1Def?->round_name ?: 'Round - 1 (Interview)', 'stages' => ['interview_scheduled'], 'drop_stage' => 'interview_scheduled', 'next' => 'interview_in_progress'],
+        ['key' => 'round_2', 'label' => $round2Def?->round_name ?: 'Round - 2 (Interview)', 'stages' => ['interview_in_progress', 'selected', 'offer_released', 'offer_accepted', 'joining_pending'], 'drop_stage' => 'interview_in_progress', 'next' => 'joined'],
+        ['key' => 'joined', 'label' => 'Joined', 'stages' => ['joined', 'resigned'], 'drop_stage' => 'joined', 'next' => 'joined'],
     ];
 
     $buildCandidateEditPayload = function ($cand) {
@@ -85,9 +87,36 @@
         ];
     };
 
-    $appCards = $job->applications->map(function ($app) use ($buildCandidateEditPayload, $stageColumns) {
+    $appCards = $job->applications->map(function ($app) use ($buildCandidateEditPayload, $stageColumns, $job) {
         $cand = $app->candidate;
         $col = collect($stageColumns)->first(fn ($c) => in_array($app->pipeline_stage, $c['stages'], true));
+        $joining = $app->joiningRecord;
+        $isResigned = $app->pipeline_stage === 'resigned'
+            || in_array($joining?->status, ['left_after_joining', 'replacement_required'], true);
+        $joiningCompleted = $app->pipeline_stage === 'joined'
+            && $joining !== null
+            && $joining->actual_joining_date !== null
+            && $joining->final_salary !== null
+            && in_array($joining->status, ['joined', 'placement_completed'], true);
+
+        $feedbackHistory = $app->statusHistory->map(function ($sh) use ($app) {
+            $label = \App\Models\CandidateApplication::allStages()[$sh->to_status]
+                ?? ucfirst(str_replace('_', ' ', (string) $sh->to_status));
+
+            return [
+                'title' => $label,
+                'timestamp' => $sh->created_at?->timezone('Asia/Kolkata')->format('j M Y, g:i A') ?? '',
+                'by' => $sh->changer?->name ?? ($app->recruiter?->name ?? 'System'),
+                'note' => $sh->reason ?? '',
+            ];
+        })->values()->all();
+
+        $feedbackHistory[] = [
+            'title' => 'Added to this job',
+            'timestamp' => $app->created_at?->timezone('Asia/Kolkata')->format('j M Y, g:i A') ?? '',
+            'by' => $app->recruiter?->name ?? $cand?->assignedRecruiter?->name ?? 'System',
+            'note' => 'Candidate added to ' . $job->title,
+        ];
 
         return [
             'app_id' => $app->id,
@@ -97,6 +126,25 @@
             'next_stage' => $col['next'] ?? 'screened',
             'column' => $col['key'] ?? 'other',
             'is_active' => ! in_array($app->pipeline_stage, array_keys(\App\Models\CandidateApplication::ALTERNATIVE_STATES), true),
+            'joining_completed' => $joiningCompleted,
+            'is_resigned' => $isResigned,
+            'joining' => [
+                'final_salary' => $joining?->final_salary !== null ? (float) $joining->final_salary : '',
+                'final_salary_formatted' => $joining?->final_salary !== null ? '₹' . number_format((float) $joining->final_salary, 0) : '',
+                'currency' => $joining?->currency ?? $app->currency ?? 'INR',
+                'joining_datetime' => $joining?->actual_joining_at?->format('Y-m-d\TH:i')
+                    ?? ($joining?->actual_joining_date ? $joining->actual_joining_date->format('Y-m-d') . 'T10:00' : ''),
+                'joining_display' => $joining?->actual_joining_at?->format('j M Y, g:i A')
+                    ?? ($joining?->actual_joining_date?->format('j M Y') ?? ''),
+                'joining_short' => $joining?->actual_joining_at?->format('jS M, g:i A')
+                    ?? ($joining?->actual_joining_date?->format('jS M') ?? ''),
+                'resigned_at' => $joining?->resigned_at?->format('Y-m-d') ?? '',
+                'resigned_display' => $joining?->resigned_at?->format('j M Y') ?? '',
+                'resignation_reason' => $joining?->resignation_reason ?? '',
+                'resignation_feedback' => $joining?->resignation_feedback ?? '',
+                'remarks' => $joining?->remarks ?? '',
+            ],
+            'feedback_history' => $feedbackHistory,
             'recruiter_id' => (int) ($app->recruiter_id ?? 0),
             'recruiter_name' => $app->recruiter?->name ?? $cand?->assignedRecruiter?->name ?? 'Unassigned',
             'created_label' => $app->created_at?->format('jS M') ?? '',
@@ -135,6 +183,18 @@
     resumeModal: null,
     deleteCandidateTarget: null,
     scheduleModal: null,
+    joiningFormAppId: null,
+    editingJoining: false,
+    joiningForm: {
+        final_salary: '',
+        joining_datetime: '',
+        remarks: '',
+    },
+    resignForm: {
+        feedback: '',
+        resigned_at: '',
+        reason: '',
+    },
     scheduleTimeSlots: [
         { val: '10:00', label: '10:00 AM' },
         { val: '10:30', label: '10:30 AM' },
@@ -189,8 +249,56 @@
     toastType: 'success',
 
     init() {
+        const preselectedId = @js(session('selected_app_id'));
+        if (preselectedId) {
+            const match = this.apps.find(a => Number(a.app_id) === Number(preselectedId));
+            if (match) {
+                if (!match.is_active) {
+                    this.onlyActive = false;
+                }
+                this.selectCard(match);
+                return;
+            }
+        }
         const firstActive = this.apps.find(a => a.is_active) || this.apps[0] || null;
-        this.selectedApp = firstActive;
+        if (firstActive) {
+            this.selectCard(firstActive);
+        }
+    },
+
+    selectCard(card) {
+        this.selectedApp = card;
+        this.editingJoining = false;
+        this.joiningFormAppId = null;
+
+        if (!card) return;
+
+        if (card.stage === 'joined' && !card.joining_completed && !card.is_resigned) {
+            this.openJoiningForm(card);
+        } else {
+            this.resignForm = {
+                feedback: card.is_resigned ? (card.joining?.resignation_feedback || '') : '',
+                resigned_at: card.is_resigned ? (card.joining?.resigned_at || '') : '',
+                reason: card.is_resigned ? (card.joining?.resignation_reason || '') : '',
+            };
+        }
+    },
+
+    openJoiningForm(card) {
+        if (!card) return;
+        this.selectedApp = card;
+        this.joiningFormAppId = card.app_id;
+        this.editingJoining = true;
+        this.joiningForm = {
+            final_salary: card.joining?.final_salary !== undefined && card.joining?.final_salary !== '' ? card.joining.final_salary : '',
+            joining_datetime: card.joining?.joining_datetime || '',
+            remarks: '',
+        };
+    },
+
+    closeJoiningForm() {
+        this.joiningFormAppId = null;
+        this.editingJoining = false;
     },
 
     filteredByCol(colKey) {
@@ -240,6 +348,12 @@
 
         const card = this.apps.find(a => a.app_id === appId);
         if (!card || card.column === colKey) return;
+
+        if (colKey === 'joined' && !card.joining_completed) {
+            this.openJoiningForm(card);
+            this.showToast('Enter salary and joining date & time to move ' + card.full_name + ' to Joined.', 'success');
+            return;
+        }
 
         const prev = {
             column: card.column,
@@ -300,9 +414,9 @@
                 </h1>
             </div>
             <div class="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
-                <button type="button" @click="onlyActive = !onlyActive" class="font-semibold text-sky-600 hover:underline" x-text="onlyActive ? '• Only active candidates' : '• Showing all candidates (incl. rejected/hold)'"></button>
+                <button type="button" @click="onlyActive = !onlyActive" class="font-semibold text-sky-600 hover:underline" x-text="onlyActive ? '• Only active candidates' : '• Showing all candidates (incl. rejected/hold/resigned)'"></button>
                 <span>• {{ $job->location }} ({{ strtoupper($job->work_mode) }})</span>
-                <span>• Openings: <strong class="text-slate-800">{{ $job->openings_count }}</strong> · Joined: <strong class="text-emerald-700">{{ $job->joined_count }}</strong> · Open: <strong class="text-violet-700">{{ $job->remaining_count }}</strong></span>
+                <span>• Openings: <strong class="text-slate-800">{{ $job->openings_count }}</strong> · Joined: <strong class="text-emerald-700">{{ $effUser->isRecruiter() ? $job->joinings->whereIn('status', ['joined', 'placement_completed'])->count() : $job->joined_count }}</strong> · Open: <strong class="text-violet-700">{{ $job->remaining_count }}</strong></span>
                 <select x-model="filterRecruiter" class="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
                     <option value="">All Recruiters</option>
                     @foreach($job->assignments as $asgn)
@@ -379,7 +493,8 @@
                                 <option value="sourced">Candidate Leads</option>
                                 <option value="screened">Internal Screening</option>
                                 <option value="submitted">Screening (Client)</option>
-                                <option value="interview_scheduled">Interview</option>
+                                <option value="interview_scheduled">Round - 1</option>
+                                <option value="interview_in_progress">Round - 2</option>
                             </select>
                             <button type="submit" class="shrink-0 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-emerald-700">
                                 ↺ Restore
@@ -518,12 +633,13 @@
                                 <div draggable="{{ $canMoveStage ? 'true' : 'false' }}"
                                      @dragstart="startDrag(card, $event)"
                                      @dragend="endDrag()"
-                                     @click="selectedApp = card"
+                                     @click="selectCard(card)"
                                      class="w-full {{ $canMoveStage ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer' }} rounded-lg border-t-2 bg-white p-3.5 text-left text-xs shadow-xs transition hover:shadow-md"
                                      :class="[
+                                        card.is_resigned ? 'border-t-rose-500' : 'border-t-emerald-500',
                                         selectedApp && selectedApp.app_id === card.app_id
-                                            ? 'border-t-emerald-500 border-x border-b border-violet-400 bg-violet-50/40 ring-1 ring-violet-300'
-                                            : 'border-t-emerald-500 border-x border-b border-slate-200',
+                                            ? 'border-x border-b border-violet-400 bg-violet-50/40 ring-1 ring-violet-300'
+                                            : 'border-x border-b border-slate-200',
                                         draggingAppId === card.app_id ? 'opacity-50 ring-2 ring-violet-400' : ''
                                      ]">
                                     <div class="flex items-center justify-between gap-2">
@@ -534,6 +650,15 @@
                                     </div>
                                     <div class="mt-1 truncate text-[11px] text-slate-600" x-text="'📞 ' + card.phone"></div>
                                     <div class="mt-0.5 truncate text-[11px] text-slate-500" x-show="card.email" x-text="'✉ ' + card.email"></div>
+                                    <div x-show="card.is_resigned" x-cloak class="mt-1.5 inline-flex items-center gap-1 rounded bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                                        <span x-text="'Resigned' + (card.joining?.resigned_display ? ' · ' + card.joining.resigned_display : '')"></span>
+                                    </div>
+                                    <div x-show="!card.is_resigned && card.joining_completed" x-cloak class="mt-1.5 inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                        <span x-text="(card.joining?.final_salary_formatted || '') + (card.joining?.joining_short ? ' · ' + card.joining.joining_short : '')"></span>
+                                    </div>
+                                    <div x-show="!card.is_resigned && card.stage === 'joined' && !card.joining_completed" x-cloak class="mt-1.5 inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700">
+                                        <span>+ Add Salary &amp; Joining Date</span>
+                                    </div>
                                     <div class="mt-2 flex items-center justify-between text-[10px] text-slate-400">
                                         <span x-text="'📅 ' + card.created_label"></span>
                                         <span class="truncate max-w-24 font-medium text-violet-700" x-text="card.recruiter_name.split(' ')[0]"></span>
@@ -610,19 +735,28 @@
                         </div>
                     </div>
 
-                    {{-- Screening Feedback 1-Click Buttons --}}
+                    {{-- Screening Feedback 1-Click Buttons (Leads / Internal / Client Screening / Round 1 / Round 2) --}}
                     @if($canMoveStage)
-                        <div class="space-y-2">
+                        <div x-show="selectedApp.column !== 'joined' && !selectedApp.is_resigned" class="space-y-2">
                             <div class="text-xs font-bold text-slate-800">Screening Feedback</div>
                             <div class="flex flex-wrap items-center gap-2">
-                                <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
-                                    @csrf
-                                    <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
-                                    <input type="hidden" name="target_stage" :value="selectedApp.next_stage">
-                                    <button type="submit" class="rounded-md border border-emerald-400 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
+                                <template x-if="selectedApp.column === 'round_2'">
+                                    <button type="button"
+                                            @click="openJoiningForm(selectedApp)"
+                                            class="rounded-md border border-emerald-400 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
                                         Shortlisted
                                     </button>
-                                </form>
+                                </template>
+                                <template x-if="selectedApp.column !== 'round_2'">
+                                    <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                        @csrf
+                                        <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                        <input type="hidden" name="target_stage" :value="selectedApp.next_stage">
+                                        <button type="submit" class="rounded-md border border-emerald-400 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
+                                            Shortlisted
+                                        </button>
+                                    </form>
+                                </template>
 
                                 <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
                                     @csrf
@@ -653,7 +787,182 @@
                                 @endif
                             </div>
                         </div>
+
+                        {{-- Compact Joining Details Form (Round 2 Shortlist -> Joined, OR Joined Card missing Salary/Joining Date, OR Edit Joining) --}}
+                        <div x-show="joiningFormAppId === selectedApp.app_id" x-cloak class="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 space-y-3">
+                            <div class="flex items-center justify-between gap-2">
+                                <div>
+                                    <h3 class="text-xs font-bold text-emerald-900" x-text="selectedApp.joining_completed ? 'Edit Joining Details' : 'Joining Details (Confirm Joining)'"></h3>
+                                    <p class="text-[10px] text-emerald-700">Enter final salary and joining date &amp; time.</p>
+                                </div>
+                                <button type="button"
+                                        x-show="selectedApp.column !== 'joined' || selectedApp.joining_completed"
+                                        @click="closeJoiningForm()"
+                                        class="rounded px-2 py-0.5 text-[11px] font-semibold text-slate-500 hover:bg-white hover:text-slate-800">
+                                    Cancel
+                                </button>
+                            </div>
+
+                            <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/join'" class="space-y-2.5">
+                                @csrf
+                                <div>
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-700">
+                                        Final Salary (<span x-text="selectedApp.joining?.currency || 'INR'"></span>) <span class="text-rose-600">*</span>
+                                    </label>
+                                    <div class="flex items-center rounded-lg border border-slate-300 bg-white focus-within:border-emerald-500 focus-within:ring-1 focus-within:ring-emerald-300">
+                                        <span class="flex h-9 items-center border-r border-slate-200 bg-slate-50 px-2.5 text-xs font-bold text-slate-600">₹</span>
+                                        <input type="number"
+                                               name="final_salary"
+                                               x-model="joiningForm.final_salary"
+                                               min="0"
+                                               step="0.01"
+                                               required
+                                               placeholder="Enter manual salary (e.g. 600000)"
+                                               class="h-9 w-full rounded-r-lg bg-transparent px-2.5 text-xs text-slate-900 focus:outline-none">
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-700">
+                                        Joining Date &amp; Time <span class="text-rose-600">*</span>
+                                    </label>
+                                    <div class="flex items-center rounded-lg border border-slate-300 bg-white focus-within:border-emerald-500 focus-within:ring-1 focus-within:ring-emerald-300">
+                                        <button type="button"
+                                                @click="$refs.joiningDatetimeInput?.showPicker ? $refs.joiningDatetimeInput.showPicker() : $refs.joiningDatetimeInput?.focus()"
+                                                class="flex h-9 w-9 shrink-0 items-center justify-center border-r border-slate-200 bg-slate-50 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700"
+                                                title="Pick joining date and time"
+                                                aria-label="Open joining date and time calendar">
+                                            <x-icon name="calendar" class="size-4" />
+                                        </button>
+                                        <input x-ref="joiningDatetimeInput"
+                                               type="datetime-local"
+                                               name="joining_datetime"
+                                               x-model="joiningForm.joining_datetime"
+                                               required
+                                               aria-label="Joining Date and Time"
+                                               class="h-9 w-full rounded-r-lg bg-transparent px-2.5 text-xs text-slate-900 focus:outline-none">
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-700">Feedback / Remarks</label>
+                                    <textarea name="remarks"
+                                              x-model="joiningForm.remarks"
+                                              rows="2"
+                                              placeholder="Joining notes (optional)"
+                                              class="field min-h-[56px] text-xs"></textarea>
+                                </div>
+
+                                <button type="submit" class="w-full rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700" x-text="selectedApp.joining_completed ? 'Update Joining Details' : 'Confirm & Mark Joined'"></button>
+                            </form>
+                        </div>
+
+                        {{-- Completed Joined Candidate -> Show Saved Joining Summary + Resign / Terminated Form --}}
+                        <div x-show="selectedApp.stage === 'joined' && selectedApp.joining_completed && !selectedApp.is_resigned && joiningFormAppId !== selectedApp.app_id" x-cloak class="space-y-3">
+                            <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-1.5">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span class="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">✓ Joined</span>
+                                    <button type="button" @click="openJoiningForm(selectedApp)" class="text-[11px] font-bold text-emerald-800 hover:underline">Edit Joining</button>
+                                </div>
+                                <div class="flex justify-between text-[11px]">
+                                    <span class="text-slate-600">Final Salary</span>
+                                    <span class="font-bold text-slate-900" x-text="selectedApp.joining?.final_salary_formatted || '—'"></span>
+                                </div>
+                                <div class="flex justify-between text-[11px]">
+                                    <span class="text-slate-600">Joining Date &amp; Time</span>
+                                    <span class="font-semibold text-slate-900" x-text="selectedApp.joining?.joining_display || '—'"></span>
+                                </div>
+                            </div>
+
+                            <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/resign'" class="space-y-2.5">
+                                @csrf
+                                <div>
+                                    <textarea name="feedback"
+                                              x-model="resignForm.feedback"
+                                              rows="3"
+                                              placeholder="Feedback"
+                                              aria-label="Resignation feedback"
+                                              class="field text-xs"></textarea>
+                                </div>
+
+                                <div>
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Resigned/Terminated at <span class="text-rose-600">*</span></label>
+                                    <div class="flex items-center rounded-lg border border-slate-300 bg-white focus-within:border-orange-500 focus-within:ring-1 focus-within:ring-orange-300">
+                                        <button type="button"
+                                                @click="$refs.resignedAtInput?.showPicker ? $refs.resignedAtInput.showPicker() : $refs.resignedAtInput?.focus()"
+                                                class="flex h-9 w-9 shrink-0 items-center justify-center border-r border-slate-200 bg-slate-50 text-slate-500 hover:bg-orange-50 hover:text-orange-600"
+                                                title="Pick resigned/terminated date"
+                                                aria-label="Open resigned date calendar">
+                                            <x-icon name="calendar" class="size-4" />
+                                        </button>
+                                        <input x-ref="resignedAtInput"
+                                               type="date"
+                                               name="resigned_at"
+                                               x-model="resignForm.resigned_at"
+                                               required
+                                               aria-label="Resigned/Terminated at"
+                                               class="h-9 w-full rounded-r-lg bg-transparent px-2.5 text-xs text-slate-900 focus:outline-none">
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <select name="reason"
+                                            x-model="resignForm.reason"
+                                            required
+                                            aria-label="Select reason"
+                                            class="field text-xs text-slate-700">
+                                        <option value="">Select reason</option>
+                                        @foreach(\App\Models\JoiningRecord::RESIGNATION_REASONS as $resReason)
+                                            <option value="{{ $resReason }}">{{ $resReason }}</option>
+                                        @endforeach
+                                    </select>
+                                </div>
+
+                                <button type="submit" class="w-full rounded-lg border border-orange-400 bg-white px-4 py-2 text-xs font-bold text-orange-600 transition hover:bg-orange-500 hover:text-white">
+                                    Mark Resigned
+                                </button>
+                            </form>
+                        </div>
                     @endif
+
+                    {{-- Resigned / Terminated Summary Card --}}
+                    <div x-show="selectedApp.is_resigned" x-cloak class="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-bold text-white">Resigned / Terminated</span>
+                            <span class="text-[11px] font-bold text-rose-800" x-text="selectedApp.joining?.resigned_display || ''"></span>
+                        </div>
+                        <div class="space-y-1 text-[11px]">
+                            <div class="flex justify-between gap-2">
+                                <span class="text-slate-600">Reason</span>
+                                <span class="text-right font-bold text-slate-900" x-text="selectedApp.joining?.resignation_reason || '—'"></span>
+                            </div>
+                            <div x-show="selectedApp.joining?.resignation_feedback" class="rounded-lg border border-rose-100 bg-white/80 p-2 text-slate-700">
+                                <span class="font-semibold text-slate-500">Feedback: </span>
+                                <span x-text="selectedApp.joining?.resignation_feedback"></span>
+                            </div>
+                            <div x-show="selectedApp.joining?.final_salary_formatted || selectedApp.joining?.joining_display" class="flex justify-between gap-2 border-t border-rose-100 pt-1.5 text-[10px] text-slate-500">
+                                <span x-text="'Salary: ' + (selectedApp.joining?.final_salary_formatted || '—')"></span>
+                                <span x-text="'Joined: ' + (selectedApp.joining?.joining_display || '—')"></span>
+                            </div>
+                        </div>
+                    </div>
+
+                    {{-- Previous Feedbacks Timeline --}}
+                    <div class="space-y-2.5 border-t border-slate-100 pt-3">
+                        <div class="text-xs font-bold text-slate-900">Previous Feedbacks</div>
+                        <div class="max-h-60 space-y-2.5 overflow-y-auto pr-1">
+                            <template x-for="(fb, idx) in (selectedApp.feedback_history || [])" :key="idx">
+                                <div class="relative pl-4">
+                                    <span class="absolute left-0 top-1.5 size-2 rounded-full bg-slate-600"></span>
+                                    <div class="flex flex-wrap items-baseline gap-x-1.5 text-[11px]">
+                                        <span class="font-bold text-slate-900" x-text="fb.title"></span>
+                                        <span class="text-[10px] text-slate-400" x-text="fb.timestamp + (fb.by ? ' by ' + fb.by : '')"></span>
+                                    </div>
+                                    <div x-show="fb.note" class="mt-0.5 text-[11px] leading-snug text-slate-600" x-text="fb.note"></div>
+                                </div>
+                            </template>
+                        </div>
+                    </div>
 
                     {{-- Clean Profile Snapshot --}}
                     <div class="space-y-2 border-t border-slate-100 pt-3">

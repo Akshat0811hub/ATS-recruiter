@@ -37,6 +37,7 @@ class CandidateApplication extends Model
         'on_hold' => 'On Hold',
         'dropped_out' => 'Dropped Out',
         'did_not_join' => 'Did Not Join',
+        'resigned' => 'Resigned / Terminated',
     ];
 
     protected function casts(): array

@@ -90,6 +90,9 @@
                                                 $checked = $inverted ? ! $hasPerm : $hasPerm;
                                             @endphp
                                             <td class="px-4 py-3 text-center">
+                                                @if($row['explicit'] ?? false)
+                                                    <input type="hidden" name="matrix[{{ $role->id }}][{{ $row['slug'] }}]" value="0">
+                                                @endif
                                                 <input type="checkbox"
                                                        name="matrix[{{ $role->id }}][{{ $row['slug'] }}]"
                                                        value="1"
@@ -191,6 +194,60 @@
                     </div>
                     <div class="flex justify-end"><button type="submit" class="btn-primary text-xs">Save WhatsApp Settings</button></div>
                 </form>
+            </div>
+            <div class="panel p-6">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <h2 class="text-lg font-bold text-slate-900">Recruiter WhatsApp senders via AiSensy</h2>
+                    <a href="{{ route('whatsapp.scheduled.index') }}" class="btn-secondary">Scheduled messages</a>
+                </div>
+                <p class="my-3 text-sm text-slate-600">Use the number, API Campaign key, and live campaign names from the same AiSensy project. AiSensy sends from the project’s connected number.</p>
+                <details class="mb-3 rounded-lg border border-slate-200 p-3 text-sm text-slate-600">
+                    <summary class="cursor-pointer font-semibold">Template setup</summary>
+                    <p class="mt-2">Use approved body templates with positional fields in this order.</p>
+                    <ul class="mt-1 list-disc space-y-1 pl-5">
+                        <li>Interview invitation or reminder — candidate name, job title, interview time (IST), location or link.</li>
+                        <li>Application follow-up — candidate name, job title.</li>
+                    </ul>
+                </details>
+                @if($errors->any())
+                    <ul role="alert" class="mb-3 text-sm text-rose-700">
+                        @foreach($errors->all() as $message)
+                            <li>{{ $message }}</li>
+                        @endforeach
+                    </ul>
+                @endif
+                <div class="divide-y divide-slate-200">
+                    @foreach($whatsappRecruiters as $recruiter)
+                        <form method="POST" action="{{ route('admin.whatsapp.senders.update', $recruiter) }}" autocomplete="off" class="space-y-3 py-4">
+                            @csrf @method('PUT')
+                            <h3 class="text-sm font-semibold">{{ $recruiter->name }}</h3>
+                            <div class="grid gap-3 sm:grid-cols-2">
+                                <label class="text-xs text-slate-700">Project WhatsApp number
+                                    <input type="tel" name="whatsapp_sender_number" maxlength="40"
+                                           value="{{ $recruiter->whatsapp_sender_number }}" required class="field mt-1">
+                                </label>
+                                <label class="text-xs text-slate-700">API Campaign key
+                                    <input type="password" name="aisensy_api_key" maxlength="512" autocomplete="new-password"
+                                           placeholder="{{ $recruiter->aisensy_key_fingerprint ? 'Key saved. Leave blank to keep it.' : '' }}" class="field mt-1">
+                                </label>
+                            </div>
+                            <div class="grid gap-3 sm:grid-cols-3">
+                                @foreach(\App\Services\WhatsAppSchedulingService::TEMPLATES as $key => $label)
+                                    <label class="text-xs text-slate-700">{{ $label }} campaign
+                                        <input type="text" name="aisensy_campaigns[{{ $key }}]" maxlength="120"
+                                               value="{{ $recruiter->aisensy_campaigns[$key] ?? '' }}" class="field mt-1">
+                                    </label>
+                                @endforeach
+                            </div>
+                            <div class="flex flex-wrap gap-3">
+                                <button type="submit" class="btn-secondary">Save sender</button>
+                                @if($recruiter->aisensy_key_fingerprint)
+                                    <button type="submit" name="disconnect" value="1" formnovalidate class="text-sm font-medium text-rose-700">Remove mapping</button>
+                                @endif
+                            </div>
+                        </form>
+                    @endforeach
+                </div>
             </div>
 
         @elseif($activeTab === 'email')

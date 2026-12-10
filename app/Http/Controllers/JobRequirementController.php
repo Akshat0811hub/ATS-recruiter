@@ -62,6 +62,7 @@ class JobRequirementController extends Controller
                 'interviews' => fn ($q) => RecruitmentAccess::scope($q),
                 'offers' => fn ($q) => RecruitmentAccess::scope($q),
                 'joinings' => fn ($q) => RecruitmentAccess::scope($q),
+                'joinings as visible_joined_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('status', ['joined', 'placement_completed']),
                 'assignments as active_assignments_count' => fn ($q) => $q->where('status', 'active'),
                 'applications as leads_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['sourced', 'called']),
                 'applications as inprocess_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', [
@@ -468,6 +469,9 @@ class JobRequirementController extends Controller
                 'candidate.skills',
                 'candidate.assignedRecruiter',
                 'recruiter',
+                'joiningRecord',
+                'offer',
+                'statusHistory.changer',
             ]),
             'submissions' => fn ($q) => RecruitmentAccess::scope($q),
             'interviews' => fn ($q) => RecruitmentAccess::scope($q),
@@ -1145,7 +1149,7 @@ class JobRequirementController extends Controller
         $columns = $this->getJobTableColumns($job);
         $applications = $this->filteredJobApplications($request, $job);
         $recruiters = $job->assignments->map->recruiter->filter()->unique('id')->values();
-        $locations = $job->applications()->with('candidate:id,current_location')->get()
+        $locations = RecruitmentAccess::scope($job->applications())->with('candidate:id,current_location')->get()
             ->pluck('candidate.current_location')->filter()->unique()->sort()->values();
 
         return view('jobs.table', compact('job', 'columns', 'applications', 'recruiters', 'locations'));
@@ -1183,7 +1187,10 @@ class JobRequirementController extends Controller
 
     public function customizeTable(JobRequirement $job)
     {
-        $job->load(['client', 'applications.candidate.skills', 'applications.recruiter']);
+        $job->load([
+            'client',
+            'applications' => fn ($q) => RecruitmentAccess::scope($q)->with(['candidate.skills', 'recruiter']),
+        ]);
         $columns = $this->getJobTableColumns($job);
         $examples = self::exampleTableColumns();
         $otherJobs = RecruitmentAccess::query(JobRequirement::class)
@@ -1254,7 +1261,7 @@ class JobRequirementController extends Controller
         $applications = $unsharedApplications->concat($sharedApplications)->values();
 
         $recruiters = $job->assignments->map->recruiter->filter()->unique('id')->values();
-        $locations = $job->applications()->with('candidate:id,current_location')->get()
+        $locations = RecruitmentAccess::scope($job->applications())->with('candidate:id,current_location')->get()
             ->pluck('candidate.current_location')->filter()->unique()->sort()->values();
 
         $sender = RecruitmentAccess::effectiveUser() ?? Auth::user();

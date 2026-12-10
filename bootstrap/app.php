@@ -28,6 +28,7 @@ return tap(Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->dontFlash('aisensy_api_key');
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
         );
@@ -38,7 +39,7 @@ return tap(Application::configure(basePath: dirname(__DIR__))
             }
 
             return back()
-                ->withInput($request->except(['password', 'password_confirmation', 'current_password', 'new_password', 'new_password_confirmation']))
+                ->withInput($request->except(['password', 'password_confirmation', 'current_password', 'new_password', 'new_password_confirmation', 'aisensy_api_key']))
                 ->withErrors(['operation' => $e->getMessage()]);
         });
     })->create(), function (Application $app): void {

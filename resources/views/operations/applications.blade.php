@@ -26,7 +26,9 @@
         @endforeach
     </select>
     <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-[#0B1528] text-white font-semibold">Filter</button>
-    <a href="{{ route('pipeline.index') }}" class="ml-auto px-3.5 py-1.5 rounded-lg bg-[#D3003B] text-white font-semibold">Open Kanban Board →</a>
+    @if(($effectiveUser ?? auth()->user())->hasPermission(\App\Models\Permission::PIPELINE_VIEW))
+        <a href="{{ route('pipeline.index') }}" class="ml-auto px-3.5 py-1.5 rounded-lg bg-[#D3003B] text-white font-semibold">Open Kanban Board →</a>
+    @endif
 </form>
 
 <!-- Applications Table -->

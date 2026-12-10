@@ -249,7 +249,7 @@
                             </a>
                             <a href="{{ route('joinings.index', ['job_id' => $job->id]) }}" class="flex items-center gap-1.5 text-slate-600 hover:text-violet-700">
                                 <x-icon name="check" class="size-3.5 text-emerald-600" />
-                                <span>Joined : <strong class="text-emerald-700">{{ $job->joined_count }}</strong></span>
+                                <span>Joined : <strong class="text-emerald-700">{{ $effUser->isRecruiter() ? $job->visible_joined_count : $job->joined_count }}</strong></span>
                             </a>
                         </div>
 

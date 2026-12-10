@@ -12,6 +12,7 @@ use App\Http\Controllers\JobRequirementController;
 use App\Http\Controllers\OfferAndJoiningController;
 use App\Http\Controllers\ProductivityAndReportController;
 use App\Http\Controllers\RecruitmentOperationController;
+use App\Http\Controllers\WhatsAppController;
 use App\Http\Middleware\AuthorizeRecruitmentAccess;
 use Illuminate\Support\Facades\Route;
 
@@ -118,6 +119,8 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/candidates', [CandidateController::class, 'index'])->name('candidates.index');
         Route::get('/candidates/check-duplicates', [CandidateController::class, 'checkDuplicates'])->name('candidates.check-duplicates');
         Route::post('/candidates/parse-resume', [CandidateController::class, 'parseResume'])->name('candidates.parse-resume');
+        Route::get('/whatsapp/scheduled', [WhatsAppController::class, 'index'])->name('whatsapp.scheduled.index');
+        Route::delete('/whatsapp/scheduled/{message}', [WhatsAppController::class, 'cancel'])->name('whatsapp.scheduled.cancel');
         Route::get('/candidates/import-template', [CandidateController::class, 'downloadImportTemplate'])->name('candidates.import-template');
         Route::post('/candidates/import', [CandidateController::class, 'import'])->middleware('role_or_permission:candidates.import,super_admin,manager,team_leader')->name('candidates.import');
         Route::get('/candidates/export', [CandidateController::class, 'export'])->middleware('role_or_permission:candidates.export,super_admin,manager')->name('candidates.export');
@@ -151,6 +154,8 @@ Route::middleware(['auth'])->group(function () {
         // Offers, Joinings, Placements & Replacements
         Route::get('/offers', [OfferAndJoiningController::class, 'offers'])->name('offers.index');
         Route::post('/applications/{application}/offer', [OfferAndJoiningController::class, 'storeOrUpdateOffer'])->name('applications.offer.store');
+        Route::post('/applications/{application}/join', [OfferAndJoiningController::class, 'confirmApplicationJoining'])->name('applications.join.store');
+        Route::post('/applications/{application}/resign', [OfferAndJoiningController::class, 'markApplicationResigned'])->name('applications.resign');
         Route::get('/joinings', [OfferAndJoiningController::class, 'joinings'])->name('joinings.index');
         Route::post('/joinings/{joining}/confirm', [OfferAndJoiningController::class, 'confirmJoining'])->name('joinings.confirm');
         Route::post('/joinings/{joining}/did-not-join', [OfferAndJoiningController::class, 'markDidNotJoin'])->name('joinings.did-not-join');
@@ -197,6 +202,7 @@ Route::middleware(['auth'])->group(function () {
             Route::get('/settings', [AdministrationController::class, 'settings'])->name('settings');
             Route::put('/settings', [AdministrationController::class, 'updateSettings'])->name('settings.update');
             Route::put('/settings/module', [AdministrationController::class, 'updateModuleSettings'])->name('settings.module');
+            Route::put('/settings/whatsapp/senders/{user}', [WhatsAppController::class, 'updateSender'])->name('whatsapp.senders.update');
 
             Route::get('/email-templates', [AdministrationController::class, 'emailTemplates'])->name('email-templates');
             Route::put('/email-templates/{emailTemplate}', [AdministrationController::class, 'updateEmailTemplate'])->name('email-templates.update');

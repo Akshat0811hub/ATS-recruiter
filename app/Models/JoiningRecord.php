@@ -22,11 +22,28 @@ class JoiningRecord extends Model
         'placement_completed' => 'Placement Completed',
     ];
 
+    public const RESIGNATION_REASONS = [
+        'Better Opportunity / Higher Offer',
+        'Compensation / Salary Dissatisfaction',
+        'Work Culture / Management Issue',
+        'Role Mismatch / Job Expectations',
+        'Personal / Family Reasons',
+        'Relocation / Commute Issue',
+        'Health Reasons',
+        'Higher Studies',
+        'Performance Termination',
+        'Policy / Disciplinary Termination',
+        'Absconded / No Show',
+        'Other',
+    ];
+
     protected function casts(): array
     {
         return [
             'expected_joining_date' => 'date',
             'actual_joining_date' => 'date',
+            'actual_joining_at' => 'datetime',
+            'resigned_at' => 'date',
             'candidate_confirmed' => 'boolean',
             'client_confirmed' => 'boolean',
             'final_salary' => 'decimal:2',
