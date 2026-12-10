@@ -11,6 +11,7 @@ use App\Models\ClientFeedback;
 use App\Models\ClientSubmission;
 use App\Models\CommunicationRecord;
 use App\Models\JobRequirement;
+use App\Models\Offer;
 use App\Models\ScreeningRecord;
 use App\Models\Task;
 use App\Models\User;
@@ -21,6 +22,7 @@ use App\Services\RecruitmentAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class RecruitmentOperationController extends Controller
 {
@@ -603,12 +605,60 @@ class RecruitmentOperationController extends Controller
         ));
     }
 
+    public function updateJobStatus(Request $request, CandidateApplication $application)
+    {
+        $data = $request->validate([
+            'in_column' => ['required', 'boolean'],
+            'lock_version' => ['required', 'integer', 'min:1'],
+            'details' => ['sometimes', 'array:offered_salary,currency,offered_designation,offer_status,joining_date,notes'],
+            'details.offered_salary' => ['required_with:details', 'numeric', 'min:0', 'max:9999999999999.99'],
+            'details.currency' => ['required_with:details', 'regex:/^[A-Z]{3}$/'],
+            'details.offered_designation' => ['nullable', 'string', 'max:160'],
+            'details.offer_status' => ['nullable', Rule::in(array_keys(Offer::STATUSES))],
+            'details.joining_date' => ['nullable', 'date_format:Y-m-d'],
+            'details.notes' => ['nullable', 'string', 'max:3000'],
+        ]);
+
+        $updated = DB::transaction(function () use ($application, $data) {
+            $locked = CandidateApplication::lockForUpdate()->findOrFail($application->id);
+
+            if ((int) $locked->lock_version !== (int) $data['lock_version']) {
+                return null;
+            }
+
+            $previous = $locked->job_status_details ?? [];
+            $jobStatus = array_replace($previous, $data['details'] ?? [], ['in_column' => (bool) $data['in_column']]);
+
+            $locked->update([
+                'job_status_details' => $jobStatus,
+                'lock_version' => $locked->lock_version + 1,
+            ]);
+
+            AuditService::log('application.job_status_updated', $locked, $locked->id, $previous, $jobStatus);
+
+            return $locked;
+        });
+
+        if (! $updated) {
+            $message = 'Another user updated this application. Refresh and try again.';
+
+            return $request->expectsJson()
+                ? response()->json(['message' => $message], 409)
+                : back()->withInput()->withErrors(['job_status' => $message]);
+        }
+
+        return $request->expectsJson()
+            ? response()->json(['lock_version' => $updated->lock_version])
+            : back()->with('success', 'Job status saved.')->with('job_status_application_id', $updated->id);
+    }
+
     public function transitionStage(Request $request, CandidateApplication $application)
     {
         $data = $request->validate([
             'target_stage' => ['required', 'string'],
             'reason' => ['nullable', 'string', 'max:1000'],
             'lock_version' => ['nullable', 'integer'],
+            'leave_job_status' => ['sometimes', 'boolean'],
         ]);
 
         try {
@@ -616,7 +666,8 @@ class RecruitmentOperationController extends Controller
                 $application,
                 $data['target_stage'],
                 $data['reason'] ?? null,
-                isset($data['lock_version']) ? (int) $data['lock_version'] : null
+                isset($data['lock_version']) ? (int) $data['lock_version'] : null,
+                leaveJobStatus: (bool) ($data['leave_job_status'] ?? false)
             );
 
             if ($request->expectsJson()) {

@@ -1584,6 +1584,92 @@ class WorkspaceReliabilityTest extends TestCase
         $this->get('/my-work')->assertForbidden();
     }
 
+    public function test_job_tracker_shows_recruiter_cards_and_records_job_status_details(): void
+    {
+        $job = JobRequirement::create([
+            'client_id' => $this->clientA->id,
+            'title' => 'Tracker QA Position',
+            'openings_count' => 1,
+            'location' => 'Delhi',
+            'status' => 'assigned',
+            'created_by' => $this->superAdmin->id,
+        ]);
+        JobAssignment::create([
+            'job_requirement_id' => $job->id,
+            'recruiter_id' => $this->recruiter1->id,
+            'assigned_by' => $this->superAdmin->id,
+            'status' => 'active',
+        ]);
+
+        $board = route('jobs.show', $job);
+        $this->actingAs($this->recruiter1)->post(route('candidates.store'), [
+            'full_name' => 'Job Status Candidate',
+            'mobile_number' => '9811190087',
+            'job_requirement_id' => $job->id,
+            'quick_attach_existing' => '1',
+        ])->assertRedirect($board);
+
+        $application = $job->applications()->sole();
+        $application->update(['pipeline_stage' => 'called']);
+        $statusUrl = route('applications.job-status.update', $application);
+
+        $this->actingAs($this->superAdmin)->get($board)
+            ->assertOk()
+            ->assertSee('Job Status Candidate')
+            ->assertSee("x-text=\"filteredByCol('leads').length\">1</span>", false);
+
+        $this->actingAs($this->recruiter2)
+            ->patchJson($statusUrl, ['in_column' => true, 'lock_version' => $application->lock_version])
+            ->assertForbidden();
+
+        $this->actingAs($this->recruiter1)
+            ->patchJson($statusUrl, ['in_column' => true, 'lock_version' => $application->lock_version])
+            ->assertOk()
+            ->assertJsonPath('lock_version', $application->lock_version + 1);
+        $application->refresh();
+
+        $this->patchJson($statusUrl, [
+            'in_column' => true,
+            'lock_version' => $application->lock_version,
+            'details' => ['offered_salary' => -100, 'currency' => 'INR'],
+        ])->assertUnprocessable()->assertJsonValidationErrors('details.offered_salary');
+
+        $details = [
+            'offered_salary' => '850000.00',
+            'currency' => 'INR',
+            'offered_designation' => 'QA Analyst',
+            'offer_status' => 'offer_accepted',
+            'joining_date' => '2026-12-28',
+            'notes' => 'Package confirmed by hiring manager',
+        ];
+        $this->actingAs($this->superAdmin)->from($board)->patch($statusUrl, [
+            'in_column' => '1',
+            'lock_version' => $application->lock_version,
+            'details' => $details,
+        ])->assertRedirect($board)->assertSessionHasNoErrors();
+
+        $this->get($board)->assertOk()
+            ->assertSee("x-text=\"filteredByCol('leads').length\">0</span>", false)
+            ->assertSee("x-text=\"filteredByCol('job-status').length\">1</span>", false)
+            ->assertSee('850000.00');
+        $saved = $application->fresh()->job_status_details;
+        $this->assertTrue($saved['in_column']);
+        $this->assertEquals($details, array_intersect_key($saved, $details));
+        $this->assertSame('called', $application->fresh()->pipeline_stage);
+        $this->assertDatabaseCount('joining_records', 0);
+        $this->patchJson($statusUrl, ['in_column' => false, 'lock_version' => $application->lock_version])->assertConflict();
+
+        $this->postJson(route('applications.transition', $application), [
+            'target_stage' => 'screened',
+            'leave_job_status' => true,
+            'lock_version' => $application->fresh()->lock_version,
+        ])->assertOk();
+        $application->refresh();
+        $this->assertFalse($application->job_status_details['in_column']);
+        $this->assertSame('850000.00', $application->job_status_details['offered_salary']);
+        $this->assertSame('screened', $application->pipeline_stage);
+    }
+
     public function test_roles_and_permissions_see_every_client_vs_individual_client_toggle(): void
     {
         // Roles & Permissions and Settings -> Access Control both expose the client visibility option

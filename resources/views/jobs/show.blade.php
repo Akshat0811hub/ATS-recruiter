@@ -9,13 +9,20 @@
     $round1Def = $job->interviewRoundDefinitions->firstWhere('round_number', 1) ?? $job->interviewRoundDefinitions->get(0);
     $round2Def = $job->interviewRoundDefinitions->firstWhere('round_number', 2) ?? $job->interviewRoundDefinitions->get(1);
     $stageColumns = [
-        ['key' => 'leads', 'label' => 'Candidate Leads', 'stages' => ['sourced', 'contacted', 'interested'], 'drop_stage' => 'sourced', 'next' => 'screened'],
+        ['key' => 'leads', 'label' => 'Candidate Leads', 'stages' => ['sourced', 'called', 'contacted', 'interested'], 'drop_stage' => 'sourced', 'next' => 'screened'],
         ['key' => 'internal', 'label' => 'Internal Screening', 'stages' => ['screened'], 'drop_stage' => 'screened', 'next' => 'submitted'],
         ['key' => 'screening', 'label' => 'Screening (Client)', 'stages' => ['submitted', 'client_shortlisted'], 'drop_stage' => 'submitted', 'next' => 'interview_scheduled'],
         ['key' => 'round_1', 'label' => $round1Def?->round_name ?: 'Round - 1 (Interview)', 'stages' => ['interview_scheduled'], 'drop_stage' => 'interview_scheduled', 'next' => 'interview_in_progress'],
         ['key' => 'round_2', 'label' => $round2Def?->round_name ?: 'Round - 2 (Interview)', 'stages' => ['interview_in_progress', 'selected', 'offer_released', 'offer_accepted', 'joining_pending'], 'drop_stage' => 'interview_in_progress', 'next' => 'joined'],
         ['key' => 'joined', 'label' => 'Joined', 'stages' => ['joined', 'resigned'], 'drop_stage' => 'joined', 'next' => 'joined'],
+        ['key' => 'job-status', 'label' => 'Job Status', 'stages' => [], 'drop_stage' => '', 'next' => ''],
     ];
+    $inactiveStages = array_merge(array_keys(\App\Models\CandidateApplication::ALTERNATIVE_STATES), [
+        'internal_rejected', 'client_rejected', 'interview_failed', 'offer_declined', 'candidate_dropped',
+    ]);
+    $selectedApplicationId = (int) old('job_status_application_id', session('job_status_application_id', 0));
+    $scheduleClient = $job->client?->company_name ?? 'our client';
+    $scheduleEmailBody = "Dear {{candidate_name}},\n\nYour interview for {$job->title} at {$scheduleClient} has been scheduled.\n\nInterview Details:\nDate & Time: {{schedule_datetime}}\n\nBest Regards,\nTeam orbitouch outsourcing private limited";
 
     $buildCandidateEditPayload = function ($cand) {
         if (! $cand) {
@@ -87,9 +94,10 @@
         ];
     };
 
-    $appCards = $job->applications->map(function ($app) use ($buildCandidateEditPayload, $stageColumns, $job) {
+    $appCards = $job->applications->map(function ($app) use ($buildCandidateEditPayload, $stageColumns, $inactiveStages, $job) {
         $cand = $app->candidate;
         $col = collect($stageColumns)->first(fn ($c) => in_array($app->pipeline_stage, $c['stages'], true));
+        $pipelineColumn = $col['key'] ?? 'leads';
         $joining = $app->joiningRecord;
         $isResigned = $app->pipeline_stage === 'resigned'
             || in_array($joining?->status, ['left_after_joining', 'replacement_required'], true);
@@ -118,14 +126,27 @@
             'note' => 'Candidate added to ' . $job->title,
         ];
 
+        $jobStatus = array_replace([
+            'in_column' => false,
+            'offered_salary' => $app->offer?->offered_salary,
+            'currency' => $app->offer?->currency ?? $app->currency ?? 'INR',
+            'offered_designation' => $app->offer?->offered_designation ?? $job->title,
+            'offer_status' => $app->offer?->status,
+            'joining_date' => $app->offer?->expected_joining_date?->toDateString(),
+            'notes' => $app->offer?->negotiation_notes,
+        ], $app->job_status_details ?? []);
+
         return [
             'app_id' => $app->id,
             'lock_version' => (int) ($app->lock_version ?? 1),
             'stage' => $app->pipeline_stage,
             'stage_label' => $app->stageLabel(),
             'next_stage' => $col['next'] ?? 'screened',
-            'column' => $col['key'] ?? 'other',
-            'is_active' => ! in_array($app->pipeline_stage, array_keys(\App\Models\CandidateApplication::ALTERNATIVE_STATES), true),
+            'column' => $jobStatus['in_column'] ? 'job-status' : $pipelineColumn,
+            'pipeline_column' => $pipelineColumn,
+            'is_active' => ! in_array($app->pipeline_stage, $inactiveStages, true),
+            'job_status' => $jobStatus,
+            'job_status_url' => route('applications.job-status.update', $app),
             'joining_completed' => $joiningCompleted,
             'is_resigned' => $isResigned,
             'joining' => [
@@ -174,6 +195,8 @@
 <div x-data="{
     apps: @js($appCards),
     selectedApp: null,
+    selectedApplicationId: @js($selectedApplicationId),
+    jobStatusBusy: false,
     showAddDrawer: @js((bool) old('quick_attach_existing') && (int) old('job_requirement_id') === $job->id && ($errors->any() || session()->has('duplicate_warning'))),
     showJobSpec: false,
     showDroppedPanel: false,
@@ -227,7 +250,7 @@
             notify_candidate: true,
             cc_emails: '',
             email_subject: 'Interview Invitation - @{{schedule_datetime}}',
-            email_body: 'Dear @{{candidate_name}},\n\nYour interview for {{ addslashes($job->title) }} at {{ addslashes($job->client?->company_name ?? "our client") }} has been scheduled.\n\nInterview Details:\nDate & Time: @{{schedule_datetime}}\n\nBest Regards,\nTeam orbitouch outsourcing private limited',
+            email_body: @js($scheduleEmailBody),
         };
     },
 
@@ -261,8 +284,9 @@
             }
         }
         const firstActive = this.apps.find(a => a.is_active) || this.apps[0] || null;
-        if (firstActive) {
-            this.selectCard(firstActive);
+        const targetCard = this.apps.find(a => a.app_id === this.selectedApplicationId) || firstActive;
+        if (targetCard) {
+            this.selectCard(targetCard);
         }
     },
 
@@ -273,7 +297,7 @@
 
         if (!card) return;
 
-        if (card.stage === 'joined' && !card.joining_completed && !card.is_resigned) {
+        if (card.stage === 'joined' && card.column !== 'job-status' && !card.joining_completed && !card.is_resigned) {
             this.openJoiningForm(card);
         } else {
             this.resignForm = {
@@ -304,7 +328,7 @@
     filteredByCol(colKey) {
         return this.apps.filter(a => {
             if (a.column !== colKey) return false;
-            if (this.onlyActive && !a.is_active) return false;
+            if (this.onlyActive && !a.is_active && colKey !== 'job-status') return false;
             if (this.filterRecruiter && String(a.recruiter_id) !== String(this.filterRecruiter)) return false;
             return true;
         });
@@ -312,7 +336,7 @@
 
     inactiveCards() {
         return this.apps.filter(a => {
-            if (a.is_active) return false;
+            if (a.is_active || a.column === 'job-status') return false;
             if (this.filterRecruiter && String(a.recruiter_id) !== String(this.filterRecruiter)) return false;
             return true;
         });
@@ -339,6 +363,35 @@
         this.dragOverCol = null;
     },
 
+    async moveJobStatus(card, inColumn) {
+        if (!this.canMoveStage || this.jobStatusBusy) return;
+        this.jobStatusBusy = true;
+
+        try {
+            const response = await fetch(card.job_status_url, {
+                method: 'PATCH',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content,
+                },
+                body: JSON.stringify({ in_column: inColumn, lock_version: card.lock_version }),
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || 'Could not update job status.');
+
+            card.job_status.in_column = inColumn;
+            card.column = inColumn ? 'job-status' : card.pipeline_column;
+            card.lock_version = data.lock_version;
+            this.selectedApp = card;
+            this.showToast(inColumn ? 'Moved to Job Status' : 'Returned to pipeline');
+        } catch (error) {
+            this.showToast(error.message || 'Could not update job status.', 'error');
+        } finally {
+            this.jobStatusBusy = false;
+        }
+    },
+
     async dropOnColumn(colKey, targetStage, nextStage, colLabel) {
         if (!this.canMoveStage) return;
         const appId = this.draggingAppId;
@@ -347,7 +400,9 @@
         if (!appId) return;
 
         const card = this.apps.find(a => a.app_id === appId);
-        if (!card || card.column === colKey) return;
+        if (!card || card.column === colKey || this.jobStatusBusy) return;
+        if (colKey === 'job-status') return this.moveJobStatus(card, true);
+        if (card.column === 'job-status' && colKey === card.pipeline_column) return this.moveJobStatus(card, false);
 
         if (colKey === 'joined' && !card.joining_completed) {
             this.openJoiningForm(card);
@@ -380,6 +435,7 @@
                 body: JSON.stringify({
                     target_stage: targetStage,
                     lock_version: prev.lock_version,
+                    leave_job_status: prev.column === 'job-status',
                 }),
             });
             const data = await res.json();
@@ -389,6 +445,9 @@
             card.stage = data.new_stage || targetStage;
             card.stage_label = data.stage_label || colLabel;
             card.lock_version = data.lock_version ?? (prev.lock_version + 1);
+            card.pipeline_column = colKey;
+            card.job_status.in_column = false;
+            card.is_active = true;
             this.showToast('✓ Moved ' + card.full_name + ' to ' + colLabel, 'success');
         } catch (err) {
             // Revert cleanly on error
@@ -625,7 +684,7 @@
                         <div class="border-b border-slate-100 px-4 py-3 text-center">
                             <div class="truncate text-xs font-bold text-slate-800">{{ $col['label'] }}</div>
                             <span class="mt-1 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600"
-                                  x-text="filteredByCol('{{ $col['key'] }}').length"></span>
+                                  x-text="filteredByCol('{{ $col['key'] }}').length">{{ $appCards->where('column', $col['key'])->filter(fn ($card) => $card['is_active'] || $col['key'] === 'job-status')->count() }}</span>
                         </div>
 
                         <div class="min-h-[420px] space-y-3 p-3">
@@ -648,6 +707,12 @@
                                             <span class="shrink-0 text-[10px] text-slate-300" title="Drag to move stage">⋮⋮</span>
                                         @endif
                                     </div>
+                                    <div class="mt-1 text-[11px] font-medium text-slate-500" x-text="card.stage_label"></div>
+                                    @if($col['key'] === 'job-status')
+                                        <div class="mt-1 text-[11px] font-semibold text-emerald-700"
+                                             x-show="card.job_status.offered_salary !== null"
+                                             x-text="card.job_status.currency + ' ' + Number(card.job_status.offered_salary).toLocaleString('en-IN') + ' / year'"></div>
+                                    @endif
                                     <div class="mt-1 truncate text-[11px] text-slate-600" x-text="'📞 ' + card.phone"></div>
                                     <div class="mt-0.5 truncate text-[11px] text-slate-500" x-show="card.email" x-text="'✉ ' + card.email"></div>
                                     <div x-show="card.is_resigned" x-cloak class="mt-1.5 inline-flex items-center gap-1 rounded bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
@@ -735,9 +800,70 @@
                         </div>
                     </div>
 
+                    @if($canMoveStage)
+                        <button type="button" x-show="selectedApp.column !== 'job-status'" :disabled="jobStatusBusy"
+                                @click="moveJobStatus(selectedApp, true)" class="btn-secondary text-xs">Move to Job Status</button>
+                    @endif
+
+                    <template x-if="selectedApp.column === 'job-status'">
+                        <div class="space-y-3 rounded-lg border border-slate-200 p-3 text-xs">
+                            <div class="flex items-center justify-between gap-2">
+                                <h2 class="font-bold text-slate-900">Job Status</h2>
+                                @if($canMoveStage)
+                                    <button type="button" :disabled="jobStatusBusy" @click="moveJobStatus(selectedApp, false)"
+                                            class="font-semibold text-violet-700 hover:underline">Return to pipeline</button>
+                                @endif
+                            </div>
+                            <form method="POST" :action="selectedApp.job_status_url" class="space-y-3">
+                                @csrf
+                                @method('PATCH')
+                                <input type="hidden" name="in_column" value="1">
+                                <input type="hidden" name="job_status_application_id" :value="selectedApp.app_id">
+                                <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                <fieldset class="grid grid-cols-2 gap-2" @disabled(! $canMoveStage)>
+                                    <label class="space-y-1">
+                                        <span class="font-medium">Offered annual package</span>
+                                        <input type="number" name="details[offered_salary]" min="0" max="9999999999999.99" step="0.01" required
+                                               :value="selectedApp.job_status.offered_salary" placeholder="e.g. 850000" class="field">
+                                    </label>
+                                    <label class="space-y-1">
+                                        <span class="font-medium">Currency</span>
+                                        <input type="text" name="details[currency]" maxlength="3" pattern="[A-Z]{3}" required
+                                               :value="selectedApp.job_status.currency" class="field">
+                                    </label>
+                                    <label class="col-span-2 space-y-1">
+                                        <span class="font-medium">Offered designation</span>
+                                        <input type="text" name="details[offered_designation]" maxlength="160"
+                                               :value="selectedApp.job_status.offered_designation" class="field">
+                                    </label>
+                                    <label class="space-y-1">
+                                        <span class="font-medium">Offer status</span>
+                                        <select name="details[offer_status]" :value="selectedApp.job_status.offer_status" class="field">
+                                            <option value="">Select status</option>
+                                            @foreach(\App\Models\Offer::STATUSES as $value => $label)
+                                                <option value="{{ $value }}">{{ $label }}</option>
+                                            @endforeach
+                                        </select>
+                                    </label>
+                                    <label class="space-y-1">
+                                        <span class="font-medium">Expected joining date</span>
+                                        <input type="date" name="details[joining_date]" :value="selectedApp.job_status.joining_date" class="field">
+                                    </label>
+                                    <label class="col-span-2 space-y-1">
+                                        <span class="font-medium">Notes</span>
+                                        <textarea name="details[notes]" rows="2" maxlength="3000" :value="selectedApp.job_status.notes" class="field"></textarea>
+                                    </label>
+                                </fieldset>
+                                @if($canMoveStage)
+                                    <button type="submit" :disabled="jobStatusBusy" class="btn-primary text-xs">Save Job Status</button>
+                                @endif
+                            </form>
+                        </div>
+                    </template>
+
                     {{-- Screening Feedback 1-Click Buttons (Leads / Internal / Client Screening / Round 1 / Round 2) --}}
                     @if($canMoveStage)
-                        <div x-show="selectedApp.column !== 'joined' && !selectedApp.is_resigned" class="space-y-2">
+                        <div x-show="selectedApp.column !== 'job-status' && selectedApp.column !== 'joined' && !selectedApp.is_resigned" class="space-y-2">
                             <div class="text-xs font-bold text-slate-800">Screening Feedback</div>
                             <div class="flex flex-wrap items-center gap-2">
                                 <template x-if="selectedApp.column === 'round_2'">
