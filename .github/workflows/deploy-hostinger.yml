@@ -1,0 +1,86 @@
+name: Deploy OrbiTouch ATS to Hostinger
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-hostinger
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to crm.orbitverify.in (Hostinger)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate Hostinger deployment secrets
+        env:
+          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
+          HOSTINGER_USER: ${{ secrets.HOSTINGER_USER }}
+          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          HOSTINGER_SSH_PASSWORD: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
+        run: |
+          if [ -z "$HOSTINGER_HOST" ] || [ -z "$HOSTINGER_USER" ]; then
+            echo "::error::Missing HOSTINGER_HOST or HOSTINGER_USER secret in GitHub repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if [ -z "$HOSTINGER_SSH_KEY" ] && [ -z "$HOSTINGER_SSH_PASSWORD" ]; then
+            echo "::error::Add either HOSTINGER_SSH_KEY or HOSTINGER_SSH_PASSWORD in GitHub repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Deploy via Hostinger SSH
+        env:
+          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
+          HOSTINGER_PORT: ${{ secrets.HOSTINGER_PORT || '65002' }}
+          HOSTINGER_USER: ${{ secrets.HOSTINGER_USER }}
+          HOSTINGER_APP_PATH: ${{ secrets.HOSTINGER_APP_PATH }}
+          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          HOSTINGER_SSH_PASSWORD: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          SSH_OPTS="-o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -p ${HOSTINGER_PORT}"
+
+          if [ -n "$HOSTINGER_SSH_KEY" ]; then
+            install -m 700 -d "$HOME/.ssh"
+            printf '%s\n' "$HOSTINGER_SSH_KEY" > "$HOME/.ssh/hostinger_deploy_key"
+            chmod 600 "$HOME/.ssh/hostinger_deploy_key"
+            SSH_CMD="ssh ${SSH_OPTS} -i $HOME/.ssh/hostinger_deploy_key"
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq sshpass
+            export SSHPASS="$HOSTINGER_SSH_PASSWORD"
+            SSH_CMD="sshpass -e ssh ${SSH_OPTS}"
+          fi
+
+          ${SSH_CMD} "${HOSTINGER_USER}@${HOSTINGER_HOST}" bash -s -- "${HOSTINGER_APP_PATH}" <<'REMOTE_EOF'
+          set -euo pipefail
+
+          APP_DIR="${1:-}"
+          if [ -z "$APP_DIR" ]; then
+            ARTISAN_FILE="$(find "$HOME/domains/orbitverify.in" "$HOME/domains" -maxdepth 4 -name "artisan" 2>/dev/null | head -n 1 || true)"
+            if [ -z "$ARTISAN_FILE" ]; then
+              echo "ERROR: Could not locate Laravel 'artisan' under ~/domains. Set HOSTINGER_APP_PATH secret." >&2
+              exit 1
+            fi
+            APP_DIR="$(dirname "$ARTISAN_FILE")"
+          fi
+
+          echo "Using Hostinger app directory: ${APP_DIR}"
+          cd "$APP_DIR"
+
+          if [ ! -d ".git" ]; then
+            echo "ERROR: ${APP_DIR} is not a Git repository yet. Connect Git in Hostinger first or set HOSTINGER_APP_PATH." >&2
+            exit 1
+          fi
+
+          if [ -f "scripts/deploy-hostinger.sh" ]; then
+            bash scripts/deploy-hostinger.sh
+          else
+            git pull origin main
+            bash scripts/deploy-hostinger.sh
+          fi
+          REMOTE_EOF
