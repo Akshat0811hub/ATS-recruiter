@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          FTP_SERVER="$(printf '%s' "$FTP_SERVER" | tr -d '[:space:]')"
+          FTP_SERVER="$(printf '%s' "$FTP_SERVER" | tr -d '[:space:]' | sed -E 's|^ftps?://||')"
           FTP_PORT="$(printf '%s' "$FTP_PORT" | tr -d '[:space:]')"
           FTP_USERNAME="$(printf '%s' "$FTP_USERNAME" | tr -d '[:space:]')"
           FTP_REMOTE_DIR="$(printf '%s' "$FTP_REMOTE_DIR" | tr -d '\r\n' | xargs)"
