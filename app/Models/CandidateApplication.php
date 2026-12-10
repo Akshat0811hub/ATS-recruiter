@@ -48,6 +48,7 @@ class CandidateApplication extends Model
             'notice_period_days' => 'integer',
             'current_interview_round' => 'integer',
             'is_active' => 'boolean',
+            'job_status_details' => 'array',
             'lock_version' => 'integer',
         ];
     }

@@ -468,6 +468,7 @@ class JobRequirementController extends Controller
                 'candidate.skills',
                 'candidate.assignedRecruiter',
                 'recruiter',
+                'offer',
             ]),
             'submissions' => fn ($q) => RecruitmentAccess::scope($q),
             'interviews' => fn ($q) => RecruitmentAccess::scope($q),

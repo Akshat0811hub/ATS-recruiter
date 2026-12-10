@@ -35,7 +35,7 @@ class AuthorizeRecruitmentAccess
             str_starts_with($name, 'candidates.') => $request->isMethod('GET') ? 'candidates.view' : 'candidates.update',
             str_starts_with($name, 'tasks.') => 'tasks.manage',
             $name === 'applications.screening.store' => 'screening.perform',
-            $name === 'applications.transition' => Permission::PIPELINE_MOVE,
+            in_array($name, ['applications.transition', 'applications.job-status.update'], true) => Permission::PIPELINE_MOVE,
             $name === 'applications.submit', str_starts_with($name, 'submissions.') => $name === 'submissions.decision' ? 'submissions.decide' : 'submissions.create',
             $name === 'applications.interviews.schedule', $name === 'interviews.index' => 'interviews.schedule',
             $name === 'interviews.result' => 'interviews.feedback',

@@ -20,14 +20,15 @@ class PipelineService
         string $targetStage,
         ?string $reason = null,
         ?int $expectedLockVersion = null,
-        bool $allowAuthorisedOverride = false
+        bool $allowAuthorisedOverride = false,
+        bool $leaveJobStatus = false
     ): CandidateApplication {
         $validStages = array_keys(CandidateApplication::allStages());
         if (! in_array($targetStage, $validStages, true)) {
             throw new RuntimeException("Invalid pipeline stage [{$targetStage}].");
         }
 
-        return DB::transaction(function () use ($application, $targetStage, $reason, $expectedLockVersion, $allowAuthorisedOverride) {
+        return DB::transaction(function () use ($application, $targetStage, $reason, $expectedLockVersion, $allowAuthorisedOverride, $leaveJobStatus) {
             $lockedApp = CandidateApplication::lockForUpdate()->findOrFail($application->id);
 
             if ($expectedLockVersion !== null && (int) $lockedApp->lock_version !== $expectedLockVersion) {
@@ -49,8 +50,13 @@ class PipelineService
 
             $previousStage = $lockedApp->pipeline_stage;
             $inactiveStages = array_keys(CandidateApplication::ALTERNATIVE_STATES);
+            $jobStatus = $lockedApp->job_status_details;
+            if ($leaveJobStatus && $jobStatus !== null) {
+                $jobStatus['in_column'] = false;
+            }
 
             $lockedApp->update([
+                'job_status_details' => $jobStatus,
                 'pipeline_stage' => $targetStage,
                 'stage_updated_at' => now(),
                 'is_active' => ! in_array($targetStage, $inactiveStages, true),

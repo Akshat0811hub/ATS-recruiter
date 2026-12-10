@@ -141,6 +141,7 @@ Route::middleware(['auth'])->group(function () {
         Route::post('/submissions/{submission}/decision', [RecruitmentOperationController::class, 'recordClientDecision'])->name('submissions.decision');
         Route::get('/pipeline', [RecruitmentOperationController::class, 'pipeline'])->name('pipeline.index');
         Route::post('/applications/{application}/transition', [RecruitmentOperationController::class, 'transitionStage'])->name('applications.transition');
+        Route::patch('/applications/{application}/job-status', [RecruitmentOperationController::class, 'updateJobStatus'])->name('applications.job-status.update');
 
         // Interviews & Unlimited Rounds
         Route::get('/interviews', [InterviewController::class, 'index'])->name('interviews.index');
