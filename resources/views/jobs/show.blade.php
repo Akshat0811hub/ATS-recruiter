@@ -207,6 +207,8 @@
     deleteCandidateTarget: null,
     scheduleModal: null,
     joiningFormAppId: null,
+    resignFormAppId: null,
+    jobStatusFormAppId: null,
     editingJoining: false,
     joiningForm: {
         final_salary: '',
@@ -294,24 +296,24 @@
         this.selectedApp = card;
         this.editingJoining = false;
         this.joiningFormAppId = null;
+        this.resignFormAppId = null;
+        this.jobStatusFormAppId = null;
 
         if (!card) return;
 
-        if (card.stage === 'joined' && card.column !== 'job-status' && !card.joining_completed && !card.is_resigned) {
-            this.openJoiningForm(card);
-        } else {
-            this.resignForm = {
-                feedback: card.is_resigned ? (card.joining?.resignation_feedback || '') : '',
-                resigned_at: card.is_resigned ? (card.joining?.resigned_at || '') : '',
-                reason: card.is_resigned ? (card.joining?.resignation_reason || '') : '',
-            };
-        }
+        this.resignForm = {
+            feedback: card.is_resigned ? (card.joining?.resignation_feedback || '') : '',
+            resigned_at: card.is_resigned ? (card.joining?.resigned_at || '') : '',
+            reason: card.is_resigned ? (card.joining?.resignation_reason || '') : '',
+        };
     },
 
     openJoiningForm(card) {
         if (!card) return;
         this.selectedApp = card;
         this.joiningFormAppId = card.app_id;
+        this.resignFormAppId = null;
+        this.jobStatusFormAppId = null;
         this.editingJoining = true;
         this.joiningForm = {
             final_salary: card.joining?.final_salary !== undefined && card.joining?.final_salary !== '' ? card.joining.final_salary : '',
@@ -320,9 +322,40 @@
         };
     },
 
+    openResignForm(card) {
+        if (!card) return;
+        this.selectedApp = card;
+        this.resignFormAppId = card.app_id;
+        this.joiningFormAppId = null;
+        this.jobStatusFormAppId = null;
+        this.editingJoining = false;
+        this.resignForm = {
+            feedback: '',
+            resigned_at: '',
+            reason: '',
+        };
+    },
+
+    openJobStatusForm(card) {
+        if (!card) return;
+        this.selectedApp = card;
+        this.jobStatusFormAppId = card.app_id;
+        this.joiningFormAppId = null;
+        this.resignFormAppId = null;
+        this.editingJoining = false;
+    },
+
     closeJoiningForm() {
         this.joiningFormAppId = null;
         this.editingJoining = false;
+    },
+
+    closeResignForm() {
+        this.resignFormAppId = null;
+    },
+
+    closeJobStatusForm() {
+        this.jobStatusFormAppId = null;
     },
 
     filteredByCol(colKey) {
@@ -401,7 +434,13 @@
 
         const card = this.apps.find(a => a.app_id === appId);
         if (!card || card.column === colKey || this.jobStatusBusy) return;
-        if (colKey === 'job-status') return this.moveJobStatus(card, true);
+        if (colKey === 'job-status') {
+            if (card.stage !== 'joined') {
+                this.showToast('Move ' + card.full_name + ' to Joined first before moving to Job Status.', 'error');
+                return;
+            }
+            return this.moveJobStatus(card, true);
+        }
         if (card.column === 'job-status' && colKey === card.pipeline_column) return this.moveJobStatus(card, false);
 
         if (colKey === 'joined' && !card.joining_completed) {
@@ -800,11 +839,7 @@
                         </div>
                     </div>
 
-                    @if($canMoveStage)
-                        <button type="button" x-show="selectedApp.column !== 'job-status'" :disabled="jobStatusBusy"
-                                @click="moveJobStatus(selectedApp, true)" class="btn-secondary text-xs">Move to Job Status</button>
-                    @endif
-
+                    {{-- Job Status Section (Only available after card is Joined or already in Job Status; form opens only on button click) --}}
                     <template x-if="selectedApp.column === 'job-status'">
                         <div class="space-y-3 rounded-lg border border-slate-200 p-3 text-xs">
                             <div class="flex items-center justify-between gap-2">
@@ -814,7 +849,33 @@
                                             class="font-semibold text-violet-700 hover:underline">Return to pipeline</button>
                                 @endif
                             </div>
-                            <form method="POST" :action="selectedApp.job_status_url" class="space-y-3">
+
+                            <div x-show="jobStatusFormAppId !== selectedApp.app_id" class="space-y-2.5">
+                                <div x-show="selectedApp.job_status?.offered_salary || selectedApp.job_status?.offer_status || selectedApp.job_status?.joining_date"
+                                     class="space-y-1 rounded-lg bg-slate-50 p-2.5 text-[11px]">
+                                    <div x-show="selectedApp.job_status?.offered_salary" class="flex justify-between gap-2">
+                                        <span class="text-slate-500">Offered Package</span>
+                                        <span class="font-bold text-slate-900" x-text="(selectedApp.job_status?.currency || 'INR') + ' ' + selectedApp.job_status.offered_salary"></span>
+                                    </div>
+                                    <div x-show="selectedApp.job_status?.offered_designation" class="flex justify-between gap-2">
+                                        <span class="text-slate-500">Designation</span>
+                                        <span class="font-semibold text-slate-900" x-text="selectedApp.job_status.offered_designation"></span>
+                                    </div>
+                                    <div x-show="selectedApp.job_status?.joining_date" class="flex justify-between gap-2">
+                                        <span class="text-slate-500">Expected Joining</span>
+                                        <span class="font-semibold text-slate-900" x-text="selectedApp.job_status.joining_date"></span>
+                                    </div>
+                                </div>
+                                @if($canMoveStage)
+                                    <button type="button"
+                                            @click="openJobStatusForm(selectedApp)"
+                                            class="btn-primary w-full text-xs">
+                                        <span x-text="selectedApp.job_status?.offered_salary ? 'Edit Job Status' : 'Update Job Status'"></span>
+                                    </button>
+                                @endif
+                            </div>
+
+                            <form x-show="jobStatusFormAppId === selectedApp.app_id" x-cloak method="POST" :action="selectedApp.job_status_url" class="space-y-3">
                                 @csrf
                                 @method('PATCH')
                                 <input type="hidden" name="in_column" value="1">
@@ -855,7 +916,10 @@
                                     </label>
                                 </fieldset>
                                 @if($canMoveStage)
-                                    <button type="submit" :disabled="jobStatusBusy" class="btn-primary text-xs">Save Job Status</button>
+                                    <div class="flex items-center gap-2">
+                                        <button type="submit" :disabled="jobStatusBusy" class="btn-primary flex-1 text-xs">Save Job Status</button>
+                                        <button type="button" @click="closeJobStatusForm()" class="btn-secondary text-xs">Cancel</button>
+                                    </div>
                                 @endif
                             </form>
                         </div>
@@ -914,7 +978,48 @@
                             </div>
                         </div>
 
-                        {{-- Compact Joining Details Form (Round 2 Shortlist -> Joined, OR Joined Card missing Salary/Joining Date, OR Edit Joining) --}}
+                        {{-- Joined Card Action Buttons (Only buttons shown initially; forms open on click; Move to Job Status only after Joined) --}}
+                        <div x-show="selectedApp.stage === 'joined' && selectedApp.column !== 'job-status' && !selectedApp.is_resigned && joiningFormAppId !== selectedApp.app_id" x-cloak class="space-y-3">
+                            <div x-show="selectedApp.joining_completed" class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-1.5">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span class="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">✓ Joined</span>
+                                    <button type="button" @click="openJoiningForm(selectedApp)" class="text-[11px] font-bold text-emerald-800 hover:underline">Edit Joining</button>
+                                </div>
+                                <div class="flex justify-between text-[11px]">
+                                    <span class="text-slate-600">Final Salary</span>
+                                    <span class="font-bold text-slate-900" x-text="selectedApp.joining?.final_salary_formatted || '—'"></span>
+                                </div>
+                                <div class="flex justify-between text-[11px]">
+                                    <span class="text-slate-600">Joining Date &amp; Time</span>
+                                    <span class="font-semibold text-slate-900" x-text="selectedApp.joining?.joining_display || '—'"></span>
+                                </div>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button type="button"
+                                        x-show="!selectedApp.joining_completed"
+                                        @click="openJoiningForm(selectedApp)"
+                                        class="rounded-md border border-emerald-500 bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-2xs transition hover:bg-emerald-700">
+                                    + Add Joining Details
+                                </button>
+
+                                <button type="button"
+                                        x-show="selectedApp.joining_completed && resignFormAppId !== selectedApp.app_id"
+                                        @click="openResignForm(selectedApp)"
+                                        class="rounded-md border border-orange-400 bg-orange-50 px-3.5 py-1.5 text-xs font-bold text-orange-600 transition hover:bg-orange-500 hover:text-white">
+                                    Mark Resigned
+                                </button>
+
+                                <button type="button"
+                                        :disabled="jobStatusBusy"
+                                        @click="moveJobStatus(selectedApp, true)"
+                                        class="rounded-md border border-violet-300 bg-violet-50 px-3.5 py-1.5 text-xs font-bold text-violet-700 transition hover:bg-violet-600 hover:text-white">
+                                    Move to Job Status
+                                </button>
+                            </div>
+                        </div>
+
+                        {{-- Compact Joining Details Form (Opens on clicking Shortlisted in Round 2, + Add Joining Details, or Edit Joining) --}}
                         <div x-show="joiningFormAppId === selectedApp.app_id" x-cloak class="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 space-y-3">
                             <div class="flex items-center justify-between gap-2">
                                 <div>
@@ -922,7 +1027,6 @@
                                     <p class="text-[10px] text-emerald-700">Enter final salary and joining date &amp; time.</p>
                                 </div>
                                 <button type="button"
-                                        x-show="selectedApp.column !== 'joined' || selectedApp.joining_completed"
                                         @click="closeJoiningForm()"
                                         class="rounded px-2 py-0.5 text-[11px] font-semibold text-slate-500 hover:bg-white hover:text-slate-800">
                                     Cancel
@@ -983,21 +1087,11 @@
                             </form>
                         </div>
 
-                        {{-- Completed Joined Candidate -> Show Saved Joining Summary + Resign / Terminated Form --}}
-                        <div x-show="selectedApp.stage === 'joined' && selectedApp.joining_completed && !selectedApp.is_resigned && joiningFormAppId !== selectedApp.app_id" x-cloak class="space-y-3">
-                            <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-1.5">
-                                <div class="flex items-center justify-between gap-2">
-                                    <span class="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">✓ Joined</span>
-                                    <button type="button" @click="openJoiningForm(selectedApp)" class="text-[11px] font-bold text-emerald-800 hover:underline">Edit Joining</button>
-                                </div>
-                                <div class="flex justify-between text-[11px]">
-                                    <span class="text-slate-600">Final Salary</span>
-                                    <span class="font-bold text-slate-900" x-text="selectedApp.joining?.final_salary_formatted || '—'"></span>
-                                </div>
-                                <div class="flex justify-between text-[11px]">
-                                    <span class="text-slate-600">Joining Date &amp; Time</span>
-                                    <span class="font-semibold text-slate-900" x-text="selectedApp.joining?.joining_display || '—'"></span>
-                                </div>
+                        {{-- Resign / Terminated Form (Opens ONLY after clicking Mark Resigned button) --}}
+                        <div x-show="resignFormAppId === selectedApp.app_id && selectedApp.stage === 'joined' && !selectedApp.is_resigned" x-cloak class="rounded-xl border border-orange-200 bg-orange-50/40 p-3.5 space-y-3">
+                            <div class="flex items-center justify-between gap-2">
+                                <h3 class="text-xs font-bold text-orange-900">Mark Resigned / Terminated</h3>
+                                <button type="button" @click="closeResignForm()" class="rounded px-2 py-0.5 text-[11px] font-semibold text-slate-500 hover:bg-white hover:text-slate-800">Cancel</button>
                             </div>
 
                             <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/resign'" class="space-y-2.5">

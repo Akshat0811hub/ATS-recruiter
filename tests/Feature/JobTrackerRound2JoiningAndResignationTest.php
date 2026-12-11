@@ -138,6 +138,10 @@ class JobTrackerRound2JoiningAndResignationTest extends TestCase
         $response->assertSee('name="resigned_at"', false);
         $response->assertSee('Select reason');
         $response->assertSee('Mark Resigned');
+        $response->assertSee('+ Add Joining Details');
+        $response->assertSee('openResignForm(selectedApp)', false);
+        $response->assertSee('openJobStatusForm(selectedApp)', false);
+        $response->assertSee("selectedApp.stage === 'joined' && selectedApp.column !== 'job-status'", false);
         $response->assertSee('Previous Feedbacks');
     }
 
