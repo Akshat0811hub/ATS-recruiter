@@ -32,6 +32,13 @@ class JobRequirementController extends Controller
 {
     public const ARCHIVED_STATUSES = ['successfully_closed', 'cancelled', 'on_hold'];
 
+    public const REJECTED_STAGES = [
+        'rejected',
+        'internal_rejected',
+        'client_rejected',
+        'interview_failed',
+    ];
+
     public function __construct(
         private readonly StorageManagementService $storageService,
         private readonly EmailService $emailService
@@ -1113,15 +1120,24 @@ class JobRequirementController extends Controller
         }, $template);
     }
 
-    private function filteredJobApplications(Request $request, JobRequirement $job)
+    private function filteredJobApplications(Request $request, JobRequirement $job, bool $excludeRejectedAlways = false)
     {
         $query = RecruitmentAccess::scope($job->applications())
             ->with(['candidate.primaryResume', 'candidate.skills', 'candidate.assignedRecruiter', 'recruiter', 'jobRequirement'])
             ->orderByDesc('id');
 
+        if ($excludeRejectedAlways) {
+            $query->whereNotIn('pipeline_stage', self::REJECTED_STAGES);
+        }
+
         $statusFilter = (string) $request->query('status_filter', 'active');
         if ($statusFilter === 'active') {
-            $query->whereNotIn('pipeline_stage', ['internal_rejected', 'client_rejected', 'interview_failed', 'offer_declined', 'candidate_dropped', 'did_not_join']);
+            $inactiveStages = array_values(array_unique(array_merge(
+                array_keys(CandidateApplication::ALTERNATIVE_STATES),
+                self::REJECTED_STAGES,
+                ['offer_declined', 'candidate_dropped']
+            )));
+            $query->whereNotIn('pipeline_stage', $inactiveStages);
         }
 
         if ($stage = $request->query('stage')) {
@@ -1248,7 +1264,7 @@ class JobRequirementController extends Controller
     {
         $job->load(['client', 'assignments.recruiter', 'interviewRoundDefinitions']);
         $columns = $this->getJobTableColumns($job);
-        $applications = $this->filteredJobApplications($request, $job);
+        $applications = $this->filteredJobApplications($request, $job, true);
         $applications->load('clientSubmission');
 
         $unsharedApplications = $applications
@@ -1343,7 +1359,14 @@ class JobRequirementController extends Controller
         $selectedApps = RecruitmentAccess::scope($job->applications())
             ->with(['candidate.primaryResume.storageRecord', 'candidate.skills', 'recruiter', 'jobRequirement'])
             ->whereIn('id', $data['application_ids'])
+            ->whereNotIn('pipeline_stage', self::REJECTED_STAGES)
             ->get();
+
+        if ($selectedApps->isEmpty()) {
+            return back()->withInput()->withErrors([
+                'application_ids' => 'Rejected candidates cannot be shared with the client. Please select at least one non-rejected candidate.',
+            ]);
+        }
 
         $resolvedBody = str_replace(
             ['{{recruiter_name}}', '{{recruiter_email}}', '{{recruiter_phone}}', '{{recruiter_designation}}', '{{logo}}'],

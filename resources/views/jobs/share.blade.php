@@ -59,7 +59,9 @@
             <select name="stage" class="field text-xs">
                 <option value="">Show all rounds</option>
                 @foreach(\App\Models\CandidateApplication::allStages() as $sKey => $sLabel)
-                    <option value="{{ $sKey }}" @selected(request('stage') === $sKey)>{{ $sLabel }}</option>
+                    @if(! in_array($sKey, \App\Http\Controllers\JobRequirementController::REJECTED_STAGES, true))
+                        <option value="{{ $sKey }}" @selected(request('stage') === $sKey)>{{ $sLabel }}</option>
+                    @endif
                 @endforeach
             </select>
         </div>

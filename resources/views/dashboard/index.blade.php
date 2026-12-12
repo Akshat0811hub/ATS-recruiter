@@ -241,19 +241,37 @@
                         <p class="mt-1 text-[11px] text-slate-400">Submit candidate profiles to clients to see daily timeline bars here.</p>
                     </div>
                 @else
-                    <div class="mt-6 flex h-56 items-end justify-around gap-2 border-b border-l border-slate-200 px-3 pt-6 pb-2">
-                        @foreach($cvsSentTimeline as $point)
-                            @php
-                                $heightPct = max(12, (int) round(($point['count'] / $maxTimelineCount) * 100));
-                            @endphp
-                            <div class="group flex h-full flex-1 flex-col items-center justify-end" title="{{ $point['label'] }}: {{ $point['count'] }} CV(s)">
-                                <span class="mb-1 text-[11px] font-bold text-slate-700 tabular-nums">{{ $point['count'] }}</span>
-                                <div class="w-full max-w-16 rounded-t-md bg-gradient-to-t from-sky-600 to-sky-400 shadow-2xs transition-all group-hover:from-violet-600 group-hover:to-indigo-500"
-                                     style="height: {{ $heightPct }}%"></div>
-                            </div>
-                        @endforeach
+                    @php
+                        $midScale = $maxTimelineCount > 1 ? (int) ceil($maxTimelineCount / 2) : null;
+                    @endphp
+                    <div class="mt-5 flex items-stretch gap-2">
+                        {{-- Y-Axis Scale --}}
+                        <div class="flex h-48 flex-col justify-between pb-1 text-right text-[10px] font-semibold text-slate-400 tabular-nums">
+                            <span>{{ $maxTimelineCount }}</span>
+                            @if($midScale && $midScale < $maxTimelineCount)
+                                <span>{{ $midScale }}</span>
+                            @endif
+                            <span>0</span>
+                        </div>
+
+                        {{-- Proportional Bar Plot Area --}}
+                        <div class="relative flex h-48 flex-1 items-end justify-around gap-2 border-b border-l border-slate-200 px-3 pb-0.5">
+                            <div class="pointer-events-none absolute inset-x-0 top-0 border-t border-dashed border-slate-100"></div>
+                            <div class="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-slate-100"></div>
+
+                            @foreach($cvsSentTimeline as $point)
+                                @php
+                                    $barPx = max(10, (int) round(($point['count'] / $maxTimelineCount) * 156));
+                                @endphp
+                                <div class="group relative z-10 flex flex-1 flex-col items-center justify-end" title="{{ $point['label'] }}: {{ $point['count'] }} CV(s)">
+                                    <span class="mb-1 text-[11px] font-bold text-slate-700 tabular-nums">{{ $point['count'] }}</span>
+                                    <div class="w-full max-w-14 rounded-t-md bg-gradient-to-t from-sky-600 to-sky-400 shadow-2xs transition-all group-hover:from-violet-600 group-hover:to-indigo-500"
+                                         style="height: {{ $barPx }}px"></div>
+                                </div>
+                            @endforeach
+                        </div>
                     </div>
-                    <div class="mt-2 flex items-center justify-around gap-1 text-[10px] font-medium text-slate-500">
+                    <div class="mt-2 flex items-center justify-around gap-1 pl-6 text-[10px] font-medium text-slate-500">
                         @foreach($cvsSentTimeline as $point)
                             <span class="truncate text-center">{{ count($cvsSentTimeline) <= 4 ? $point['label'] : $point['short_label'] }}</span>
                         @endforeach

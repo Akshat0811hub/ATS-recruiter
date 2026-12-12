@@ -65,23 +65,65 @@ class DashboardController extends Controller
         $viewingAsUser = $scopedRecruiterId ? RecruitmentAccess::query(User::class)->find($scopedRecruiterId) : null;
         $activityRecruiterId = $effective->isRecruiter() ? null : $scopedRecruiterId;
 
-        // # CVs Sent Timeline (grouped by date)
+        // # CVs Sent Timeline (grouped by IST date — includes both explicit ClientSubmissions and Kanban Screening/Submitted+ moves, deduplicated per application)
         $timelineQuery = RecruitmentAccess::query(ClientSubmission::class)
             ->when($activityRecruiterId, fn ($q) => $q->where('recruiter_id', $activityRecruiterId))
             ->when($periodStart && $periodEnd, fn ($q) => $q->whereBetween('submitted_at', [$periodStart, $periodEnd]));
 
-        $cvsSentTimeline = (clone $timelineQuery)
-            ->select(DB::raw('DATE(submitted_at) as sent_date'), DB::raw('COUNT(*) as cv_count'))
+        $submissionEntries = (clone $timelineQuery)
             ->whereNotNull('submitted_at')
-            ->groupBy(DB::raw('DATE(submitted_at)'))
-            ->orderBy('sent_date')
-            ->limit(14)
-            ->get()
-            ->map(fn ($row) => [
-                'date' => $row->sent_date,
-                'label' => Carbon::parse($row->sent_date)->format('D, M j, Y'),
-                'short_label' => Carbon::parse($row->sent_date)->format('d M'),
-                'count' => (int) $row->cv_count,
+            ->get(['candidate_application_id', 'submitted_at']);
+
+        $sentByAppId = [];
+        foreach ($submissionEntries as $sub) {
+            $sentByAppId[(int) $sub->candidate_application_id] = Carbon::parse($sub->submitted_at)
+                ->timezone('Asia/Kolkata')
+                ->toDateString();
+        }
+
+        $clientStageApps = RecruitmentAccess::query(CandidateApplication::class)
+            ->when($scopedRecruiterId, fn ($q) => $q->where('recruiter_id', $scopedRecruiterId))
+            ->whereIn('pipeline_stage', [
+                'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress',
+                'selected', 'offer_released', 'offer_accepted', 'joining_pending', 'joined',
+            ])
+            ->when($periodStart && $periodEnd, function ($q) use ($periodStart, $periodEnd) {
+                $q->where(function ($dq) use ($periodStart, $periodEnd) {
+                    $dq->whereBetween('stage_updated_at', [$periodStart, $periodEnd])
+                        ->orWhere(function ($fallback) use ($periodStart, $periodEnd) {
+                            $fallback->whereNull('stage_updated_at')
+                                ->whereBetween('created_at', [$periodStart, $periodEnd]);
+                        });
+                });
+            })
+            ->get(['id', 'stage_updated_at', 'created_at']);
+
+        foreach ($clientStageApps as $app) {
+            if (! isset($sentByAppId[(int) $app->id])) {
+                $ts = $app->stage_updated_at ?? $app->created_at;
+                if ($ts) {
+                    $sentByAppId[(int) $app->id] = Carbon::parse($ts)
+                        ->timezone('Asia/Kolkata')
+                        ->toDateString();
+                }
+            }
+        }
+
+        $dateCounts = [];
+        foreach ($sentByAppId as $dateKey) {
+            $dateCounts[$dateKey] = ($dateCounts[$dateKey] ?? 0) + 1;
+        }
+        ksort($dateCounts);
+        if (count($dateCounts) > 14) {
+            $dateCounts = array_slice($dateCounts, -14, 14, true);
+        }
+
+        $cvsSentTimeline = collect($dateCounts)
+            ->map(fn (int $count, string $dateKey) => [
+                'date' => $dateKey,
+                'label' => Carbon::parse($dateKey)->format('D, M j, Y'),
+                'short_label' => Carbon::parse($dateKey)->format('d M'),
+                'count' => $count,
             ])
             ->values();
 

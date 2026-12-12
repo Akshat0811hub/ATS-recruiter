@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\Client;
+use App\Models\ClientSubmission;
 use App\Models\InterviewRoundDefinition;
 use App\Models\JobAssignment;
 use App\Models\JobRequirement;
@@ -275,5 +276,87 @@ class JobTrackerRound2JoiningAndResignationTest extends TestCase
                 'reason' => 'Personal / Family Reasons',
             ])
             ->assertForbidden();
+    }
+
+    public function test_recruiter_dashboard_graph_counts_screening_submitted_candidates_accurately_without_double_counting(): void
+    {
+        // Existing $this->application is in interview_in_progress (counts as 1)
+        // Add 3 more candidates moved to Screening (Client) -> submitted (total 4)
+        $apps = [$this->application];
+        foreach ([1, 2, 3] as $i) {
+            $cand = Candidate::create([
+                'full_name' => "Screening Candidate {$i}",
+                'mobile_number' => "987650129{$i}",
+                'email' => "screen{$i}@example.com",
+                'assigned_recruiter_id' => $this->recruiter->id,
+            ]);
+            $apps[] = CandidateApplication::create([
+                'candidate_id' => $cand->id,
+                'job_requirement_id' => $this->job->id,
+                'client_id' => $this->client->id,
+                'recruiter_id' => $this->recruiter->id,
+                'pipeline_stage' => 'submitted',
+                'stage_updated_at' => now(),
+            ]);
+        }
+
+        // Also record an explicit ClientSubmission for one of them -> must NOT double-count (still 4, not 5)
+        ClientSubmission::create([
+            'candidate_application_id' => $apps[1]->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'candidate_id' => $apps[1]->candidate_id,
+            'recruiter_id' => $this->recruiter->id,
+            'snapshot_candidate_name' => 'Screening Candidate 1',
+            'screening_summary' => 'Screened and submitted',
+            'submitted_at' => now(),
+            'client_decision' => 'pending_review',
+        ]);
+
+        $response = $this->actingAs($this->recruiter)->get(route('dashboard'));
+        $response->assertOk();
+        $response->assertSee('4 CVs Sent');
+    }
+
+    public function test_share_with_client_excludes_rejected_candidates_even_when_showing_all_and_blocks_sending_them(): void
+    {
+        $rejectedCandidate = Candidate::create([
+            'full_name' => 'Rejected Candidate Hidden',
+            'mobile_number' => '9876599999',
+            'email' => 'rejected@example.com',
+            'assigned_recruiter_id' => $this->recruiter->id,
+        ]);
+        $rejectedApp = CandidateApplication::create([
+            'candidate_id' => $rejectedCandidate->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'recruiter_id' => $this->recruiter->id,
+            'pipeline_stage' => 'rejected',
+            'is_active' => false,
+        ]);
+
+        // Default Share with Client view must hide rejected candidate and show active candidate
+        $this->actingAs($this->recruiter)
+            ->get(route('jobs.share', $this->job))
+            ->assertOk()
+            ->assertSee('Govind Bhimireddy')
+            ->assertDontSee('Rejected Candidate Hidden');
+
+        // Even with status_filter=all, rejected candidate must NEVER appear in Share with Client
+        $this->actingAs($this->recruiter)
+            ->get(route('jobs.share', [$this->job, 'status_filter' => 'all']))
+            ->assertOk()
+            ->assertSee('Govind Bhimireddy')
+            ->assertDontSee('Rejected Candidate Hidden');
+
+        // Direct POST attempting to email a rejected candidate must be rejected
+        $this->actingAs($this->recruiter)
+            ->post(route('jobs.share.send', $this->job), [
+                'application_ids' => [$rejectedApp->id],
+                'to_emails' => 'client@example.com',
+                'subject' => 'Profiles',
+                'body' => 'Please review.',
+            ])
+            ->assertSessionHasErrors('application_ids');
     }
 }
