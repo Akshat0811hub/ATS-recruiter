@@ -1065,12 +1065,15 @@ class WorkspaceReliabilityTest extends TestCase
         $jinendra = User::where('email', 'jinendra@orbitouch-hr.com')->firstOrFail();
         $sakshi = User::where('email', 'sakshi@orbitouch-hr.com')->firstOrFail();
         $jyoti = User::where('email', 'jyoti.shah@orbitouch-hr.com')->firstOrFail();
+        $shriparna = User::where('email', 'shriparna@orbitouch-hr.com')->firstOrFail();
 
         $this->assertSame('super_admin', $jinendra->roleSlug());
         $this->assertSame('recruiter', $sakshi->roleSlug());
         $this->assertSame('team_leader', $jyoti->roleSlug());
+        $this->assertSame('Shriparna Acharya', $shriparna->name);
         $this->assertTrue(Hash::check('Sakshi@1234', $sakshi->password));
         $this->assertTrue(Hash::check('Jyoti@1234', $jyoti->password));
+        $this->assertTrue(Hash::check('Shriparna@1234', $shriparna->password));
 
         // Second run must touch 0 accounts even if Sakshi changed her phone
         $sakshi->update(['phone' => '9999999999']);
@@ -1778,5 +1781,37 @@ class WorkspaceReliabilityTest extends TestCase
                 'lock_version' => $application->fresh()->lock_version,
             ])
             ->assertForbidden();
+    }
+
+    public function test_shriparna_migration_updates_existing_name_email_password_and_vault(): void
+    {
+        $teamLeaderRole = Role::where('slug', 'team_leader')->firstOrFail();
+
+        $legacyUser = User::create([
+            'employee_code' => 'ORB-USR-777',
+            'organisation_id' => $this->superAdmin->organisation_id,
+            'role_id' => $teamLeaderRole->id,
+            'name' => 'Shreeparna Acharya',
+            'email' => 'shreeparna@orbitouch-hr.com',
+            'phone' => '7827481341',
+            'designation' => 'Team Leader',
+            'email_verified_at' => now(),
+            'password' => Hash::make('Shreeparna@1234'),
+            'is_active' => true,
+        ]);
+
+        $migration = require database_path('migrations/2026_12_14_082136_update_shriparna_user_credentials.php');
+        $migration->up();
+
+        $legacyUser->refresh();
+
+        $this->assertSame('Shriparna Acharya', $legacyUser->name);
+        $this->assertSame('shriparna@orbitouch-hr.com', $legacyUser->email);
+        $this->assertTrue(Hash::check('Shriparna@1234', $legacyUser->password));
+
+        $csv = (string) Storage::disk('local')->get(CredentialVaultService::LIVE_CSV_PATH);
+        $this->assertStringContainsString('Shriparna Acharya', $csv);
+        $this->assertStringContainsString('shriparna@orbitouch-hr.com', $csv);
+        $this->assertStringContainsString('Shriparna@1234', $csv);
     }
 }

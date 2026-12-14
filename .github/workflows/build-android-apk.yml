@@ -75,7 +75,7 @@ jobs:
             Install **once** on your Android phone — every web update you publish automatically appears inside the app without ever needing to re-send a new APK!
 
             - **OrbiTouch-ATS-Vercel.apk** → Live connected to `https://ats-delta-flax.vercel.app`
-            - **OrbiTouch-ATS-Hostinger.apk** → Live connected to `https://crm.orbitverify.in`
+            - **OrbiTouch-ATS-Hostinger.apk** → Live connected to `https://atsflow.in`
 
             **Features:**
             - Full-screen native Android experience (no browser address bar)

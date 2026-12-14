@@ -48,7 +48,7 @@ class DatabaseSeeder extends Seeder
             'legal_name' => 'Orbitouch Outsourcing Private Limited',
             'name' => 'OrbiTouch HR & Recruitment Consultants',
             'website' => 'https://www.orbitouch-hr.com/',
-            'crm_url' => 'https://crm.orbitverify.in/',
+            'crm_url' => 'https://atsflow.in/',
             'default_timezone' => 'Asia/Kolkata',
             'default_currency' => 'INR',
             'working_days' => ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],

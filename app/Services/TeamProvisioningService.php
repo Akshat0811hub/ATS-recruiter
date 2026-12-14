@@ -28,7 +28,7 @@ class TeamProvisioningService
             ['name' => 'Kunti Kashyap', 'phone' => '9717744436', 'email' => 'kunti.kashyap@orbitouch-hr.com', 'role_slug' => 'team_leader', 'designation' => 'Team Leader'],
             ['name' => 'Neetu Sharma', 'phone' => '9773895027', 'email' => 'neetu@orbitouch-hr.com', 'role_slug' => 'team_leader', 'designation' => 'Team Leader'],
             ['name' => 'Rani', 'phone' => '9289237364', 'email' => 'rani@orbitouch-hr.com', 'role_slug' => 'team_leader', 'designation' => 'Team Leader'],
-            ['name' => 'Shreeparna Acharya', 'phone' => '7827481341', 'email' => 'shriparna@orbitouch-hr.com', 'role_slug' => 'team_leader', 'designation' => 'Team Leader'],
+            ['name' => 'Shriparna Acharya', 'phone' => '7827481341', 'email' => 'shriparna@orbitouch-hr.com', 'role_slug' => 'team_leader', 'designation' => 'Team Leader'],
             ['name' => 'Kajal', 'phone' => '9873641292', 'email' => 'kajal.rathore@orbitouch-hr.com', 'role_slug' => 'recruiter', 'designation' => 'Recruiter'],
             ['name' => 'Akshita Nayal', 'phone' => '9266128961', 'email' => 'akshita@orbitouch-hr.com', 'role_slug' => 'recruiter', 'designation' => 'Recruiter'],
             ['name' => 'Divanshi Gupta', 'phone' => '9211711372', 'email' => 'divanshi@orbitouch-hr.com', 'role_slug' => 'recruiter', 'designation' => 'Recruiter'],

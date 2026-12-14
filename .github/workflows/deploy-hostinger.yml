@@ -1,0 +1,93 @@
+name: Deploy OrbiTouch ATS to atsflow.in (Hostinger)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-atsflow-hostinger
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Auto-Deploy to atsflow.in
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate Hostinger SSH secrets
+        env:
+          RAW_HOST: ${{ secrets.HOSTINGER_HOST }}
+          RAW_PORT: ${{ secrets.HOSTINGER_PORT }}
+          RAW_USER: ${{ secrets.HOSTINGER_USER }}
+          RAW_PASS: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
+          RAW_PATH: ${{ secrets.HOSTINGER_APP_PATH }}
+        run: |
+          set -euo pipefail
+          HOST="$(printf '%s' "$RAW_HOST" | tr -d '\r\n ' | sed -E 's#^[a-zA-Z]+://##; s#/.*$##')"
+          PORT="$(printf '%s' "${RAW_PORT:-65002}" | tr -d '\r\n ')"
+          USER_NAME="$(printf '%s' "$RAW_USER" | tr -d '\r\n ')"
+          APP_PATH="$(printf '%s' "${RAW_PATH:-domains/atsflow.in/public_html}" | tr -d '\r\n' | xargs)"
+
+          if [ -z "$HOST" ] || [ -z "$USER_NAME" ] || [ -z "$RAW_PASS" ]; then
+            echo "::error::Missing required GitHub Secrets. Set HOSTINGER_HOST, HOSTINGER_USER, and HOSTINGER_SSH_PASSWORD in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          if [ -z "$PORT" ]; then
+            PORT="65002"
+          fi
+
+          echo "HOST=$HOST" >> "$GITHUB_ENV"
+          echo "PORT=$PORT" >> "$GITHUB_ENV"
+          echo "USER_NAME=$USER_NAME" >> "$GITHUB_ENV"
+          echo "APP_PATH=$APP_PATH" >> "$GITHUB_ENV"
+
+      - name: Install sshpass
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass
+
+      - name: Deploy latest main & run migrations on atsflow.in
+        env:
+          SSHPASS: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sshpass -e ssh \
+            -p "$PORT" \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            -o ConnectTimeout=25 \
+            -o ServerAliveInterval=15 \
+            "${USER_NAME}@${HOST}" \
+            "APP_PATH='$APP_PATH' bash -s" <<'REMOTE_EOF'
+          set -euo pipefail
+
+          TARGET_DIR="$APP_PATH"
+          if [[ "$TARGET_DIR" != /* ]]; then
+            TARGET_DIR="$HOME/$TARGET_DIR"
+          fi
+
+          if [ ! -d "$TARGET_DIR/.git" ]; then
+            echo "ERROR: Git repository not found at $TARGET_DIR"
+            exit 1
+          fi
+
+          cd "$TARGET_DIR"
+
+          PHP_BIN="/opt/alt/php83/usr/bin/php"
+          if [ ! -x "$PHP_BIN" ]; then
+            PHP_BIN="$(command -v php)"
+          fi
+
+          echo "Deploying to $TARGET_DIR using $PHP_BIN"
+          git fetch origin main
+          git reset --hard origin/main
+
+          mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs storage/app/private bootstrap/cache
+
+          "$PHP_BIN" artisan migrate --force
+          "$PHP_BIN" artisan optimize:clear
+
+          echo "Live commit is now: $(git log -n 1 --oneline)"
+          REMOTE_EOF

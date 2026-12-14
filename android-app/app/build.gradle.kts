@@ -29,7 +29,7 @@ android {
         }
         create("hostinger") {
             dimension = "server"
-            buildConfigField("String", "APP_BASE_URL", "\"https://crm.orbitverify.in\"")
+            buildConfigField("String", "APP_BASE_URL", "\"https://atsflow.in\"")
             resValue("string", "app_name", "OrbiTouch ATS")
         }
     }
