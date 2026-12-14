@@ -1746,11 +1746,15 @@ class WorkspaceReliabilityTest extends TestCase
             'pipeline_stage' => 'sourced',
         ]);
 
-        // By default, Recruiter HAS pipeline.move authority and can drag & drop to Internal Screening (screened)
+        // By default, Recruiter HAS pipeline.move authority, while job tracker cards stay non-draggable with direct Name & Email copy buttons
         $this->assertTrue($this->recruiter1->canMovePipelineStages());
         $this->actingAs($this->recruiter1)->get("/jobs/{$job->id}")
             ->assertOk()
-            ->assertSee('draggable="true"', false);
+            ->assertSee('draggable="false"', false)
+            ->assertDontSee('draggable="true"', false)
+            ->assertSee('copyCardText(card.full_name', false)
+            ->assertSee('copyCardText(card.email', false)
+            ->assertSee('canMoveStage: true', false);
 
         $this->actingAs($this->recruiter1)
             ->postJson("/applications/{$application->id}/transition", [
@@ -1765,7 +1769,7 @@ class WorkspaceReliabilityTest extends TestCase
 
         $this->assertSame('screened', $application->fresh()->pipeline_stage);
 
-        // If Admin revokes pipeline.move from Recruiter role, drag-and-drop & transition endpoint are blocked (403)
+        // If Admin revokes pipeline.move from Recruiter role, stage transition controls & endpoint are blocked (403)
         $movePerm = Permission::where('slug', Permission::PIPELINE_MOVE)->firstOrFail();
         $this->recruiter1->role->permissions()->detach($movePerm->id);
         $this->recruiter1->load('role.permissions');
@@ -1773,7 +1777,8 @@ class WorkspaceReliabilityTest extends TestCase
         $this->assertFalse($this->recruiter1->canMovePipelineStages());
         $this->actingAs($this->recruiter1)->get("/jobs/{$job->id}")
             ->assertOk()
-            ->assertSee('draggable="false"', false);
+            ->assertSee('draggable="false"', false)
+            ->assertSee('canMoveStage: false', false);
 
         $this->actingAs($this->recruiter1)
             ->postJson("/applications/{$application->id}/transition", [

@@ -266,10 +266,9 @@
         return dateStr + ', ' + timeStr + ' IST';
     },
 
-    // Trello-style Drag & Drop state
+    // Stage controls & toast / copy state (card drag-and-drop disabled for easy text copying)
     canMoveStage: @js($canMoveStage),
-    draggingAppId: null,
-    dragOverCol: null,
+    copiedKey: '',
     toastMessage: '',
     toastType: 'success',
 
@@ -382,18 +381,40 @@
         this._toastTimer = setTimeout(() => { this.toastMessage = ''; }, 3200);
     },
 
-    startDrag(card, event) {
-        if (!this.canMoveStage) return;
-        this.draggingAppId = card.app_id;
-        if (event.dataTransfer) {
-            event.dataTransfer.effectAllowed = 'move';
-            event.dataTransfer.setData('text/plain', String(card.app_id));
+    handleCardClick(card) {
+        if (window.getSelection && window.getSelection().toString().trim().length > 0) {
+            return;
         }
+        this.selectCard(card);
     },
 
-    endDrag() {
-        this.draggingAppId = null;
-        this.dragOverCol = null;
+    async copyCardText(value, label, key) {
+        const text = String(value || '').trim();
+        if (!text) return;
+
+        try {
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(text);
+            } else {
+                const area = document.createElement('textarea');
+                area.value = text;
+                area.setAttribute('readonly', '');
+                area.style.position = 'fixed';
+                area.style.opacity = '0';
+                document.body.appendChild(area);
+                area.select();
+                document.execCommand('copy');
+                document.body.removeChild(area);
+            }
+            this.copiedKey = key;
+            clearTimeout(this._copyTimer);
+            this._copyTimer = setTimeout(() => {
+                if (this.copiedKey === key) this.copiedKey = '';
+            }, 1600);
+            this.showToast(label + ' copied: ' + text, 'success');
+        } catch (err) {
+            this.showToast('Could not copy ' + label.toLowerCase(), 'error');
+        }
     },
 
     async moveJobStatus(card, inColumn) {
@@ -422,80 +443,6 @@
             this.showToast(error.message || 'Could not update job status.', 'error');
         } finally {
             this.jobStatusBusy = false;
-        }
-    },
-
-    async dropOnColumn(colKey, targetStage, nextStage, colLabel) {
-        if (!this.canMoveStage) return;
-        const appId = this.draggingAppId;
-        this.dragOverCol = null;
-        this.draggingAppId = null;
-        if (!appId) return;
-
-        const card = this.apps.find(a => a.app_id === appId);
-        if (!card || card.column === colKey || this.jobStatusBusy) return;
-        if (colKey === 'job-status') {
-            if (card.stage !== 'joined') {
-                this.showToast('Move ' + card.full_name + ' to Joined first before moving to Job Status.', 'error');
-                return;
-            }
-            return this.moveJobStatus(card, true);
-        }
-        if (card.column === 'job-status' && colKey === card.pipeline_column) return this.moveJobStatus(card, false);
-
-        if (colKey === 'joined' && !card.joining_completed) {
-            this.openJoiningForm(card);
-            this.showToast('Enter salary and joining date & time to move ' + card.full_name + ' to Joined.', 'success');
-            return;
-        }
-
-        const prev = {
-            column: card.column,
-            stage: card.stage,
-            stage_label: card.stage_label,
-            next_stage: card.next_stage,
-            lock_version: card.lock_version,
-        };
-
-        // Optimistic instant move (Trello feel)
-        card.column = colKey;
-        card.stage = targetStage;
-        card.stage_label = colLabel;
-        card.next_stage = nextStage;
-
-        try {
-            const res = await fetch('{{ url('/applications') }}/' + card.app_id + '/transition', {
-                method: 'POST',
-                headers: {
-                    'Accept': 'application/json',
-                    'Content-Type': 'application/json',
-                    'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content,
-                },
-                body: JSON.stringify({
-                    target_stage: targetStage,
-                    lock_version: prev.lock_version,
-                    leave_job_status: prev.column === 'job-status',
-                }),
-            });
-            const data = await res.json();
-            if (!res.ok || !data.success) {
-                throw new Error(data.message || 'Could not move candidate.');
-            }
-            card.stage = data.new_stage || targetStage;
-            card.stage_label = data.stage_label || colLabel;
-            card.lock_version = data.lock_version ?? (prev.lock_version + 1);
-            card.pipeline_column = colKey;
-            card.job_status.in_column = false;
-            card.is_active = true;
-            this.showToast('✓ Moved ' + card.full_name + ' to ' + colLabel, 'success');
-        } catch (err) {
-            // Revert cleanly on error
-            card.column = prev.column;
-            card.stage = prev.stage;
-            card.stage_label = prev.stage_label;
-            card.next_stage = prev.next_stage;
-            card.lock_version = prev.lock_version;
-            this.showToast(err.message || 'Stage update failed', 'error');
         }
     },
 
@@ -709,17 +656,13 @@
          :class="toastType === 'error' ? 'bg-rose-600' : 'bg-emerald-600'"
          x-text="toastMessage"></div>
 
-    {{-- Main Layout: Full-Width Wide Trello-Style Drag & Drop Kanban Columns (Right Panel opens only when a candidate is clicked) --}}
+    {{-- Main Layout: Full-Width Candidate Kanban Columns (Right Panel opens when a candidate is clicked) --}}
     <div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {{-- Kanban Columns --}}
         <div :class="selectedApp ? 'xl:col-span-8' : 'xl:col-span-12'" class="overflow-x-auto pb-2">
             <div class="flex min-w-full gap-4">
                 @foreach($stageColumns as $col)
-                    <div @dragover.prevent="dragOverCol = '{{ $col['key'] }}'"
-                         @dragleave="if (dragOverCol === '{{ $col['key'] }}') dragOverCol = null"
-                         @drop.prevent="dropOnColumn('{{ $col['key'] }}', '{{ $col['drop_stage'] }}', '{{ $col['next'] }}', @js($col['label']))"
-                         class="flex min-w-[270px] flex-1 flex-col rounded-xl border bg-white/90 shadow-2xs transition"
-                         :class="dragOverCol === '{{ $col['key'] }}' ? 'border-violet-500 bg-violet-50/60 ring-2 ring-violet-400' : 'border-slate-200/90'">
+                    <div class="flex min-w-[270px] flex-1 flex-col rounded-xl border border-slate-200/90 bg-white/90 shadow-2xs transition">
                         <div class="border-b border-slate-100 px-4 py-3 text-center">
                             <div class="truncate text-xs font-bold text-slate-800">{{ $col['label'] }}</div>
                             <span class="mt-1 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600"
@@ -728,23 +671,28 @@
 
                         <div class="min-h-[420px] space-y-3 p-3">
                             <template x-for="card in filteredByCol('{{ $col['key'] }}')" :key="card.app_id">
-                                <div draggable="{{ $canMoveStage ? 'true' : 'false' }}"
-                                     @dragstart="startDrag(card, $event)"
-                                     @dragend="endDrag()"
-                                     @click="selectCard(card)"
-                                     class="w-full {{ $canMoveStage ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer' }} rounded-lg border-t-2 bg-white p-3.5 text-left text-xs shadow-xs transition hover:shadow-md"
+                                <div draggable="false"
+                                     @click="handleCardClick(card)"
+                                     class="w-full cursor-pointer rounded-lg border-t-2 bg-white p-3.5 text-left text-xs shadow-xs transition hover:shadow-md"
                                      :class="[
                                         card.is_resigned ? 'border-t-rose-500' : 'border-t-emerald-500',
                                         selectedApp && selectedApp.app_id === card.app_id
                                             ? 'border-x border-b border-violet-400 bg-violet-50/40 ring-1 ring-violet-300'
-                                            : 'border-x border-b border-slate-200',
-                                        draggingAppId === card.app_id ? 'opacity-50 ring-2 ring-violet-400' : ''
+                                            : 'border-x border-b border-slate-200'
                                      ]">
-                                    <div class="flex items-center justify-between gap-2">
-                                        <div class="truncate font-bold text-slate-900" x-text="card.full_name"></div>
-                                        @if($canMoveStage)
-                                            <span class="shrink-0 text-[10px] text-slate-300" title="Drag to move stage">⋮⋮</span>
-                                        @endif
+                                    <div class="flex items-center justify-between gap-1.5">
+                                        <div class="min-w-0 truncate select-text font-bold text-slate-900"
+                                             x-text="card.full_name"
+                                             :title="card.full_name"></div>
+                                        <button type="button"
+                                                @click.stop="copyCardText(card.full_name, 'Name', 'name-' + card.app_id)"
+                                                class="inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition"
+                                                :class="copiedKey === 'name-' + card.app_id ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700'"
+                                                title="Copy candidate name">
+                                            <span x-show="copiedKey !== 'name-' + card.app_id">📋</span>
+                                            <span x-show="copiedKey === 'name-' + card.app_id" x-cloak>✓</span>
+                                            <span x-text="copiedKey === 'name-' + card.app_id ? 'Copied' : 'Copy'"></span>
+                                        </button>
                                     </div>
                                     <div class="mt-1 text-[11px] font-medium text-slate-500" x-text="card.stage_label"></div>
                                     @if($col['key'] === 'job-status')
@@ -752,8 +700,21 @@
                                              x-show="card.job_status.offered_salary !== null"
                                              x-text="card.job_status.currency + ' ' + Number(card.job_status.offered_salary).toLocaleString('en-IN') + ' / year'"></div>
                                     @endif
-                                    <div class="mt-1 truncate text-[11px] text-slate-600" x-text="'📞 ' + card.phone"></div>
-                                    <div class="mt-0.5 truncate text-[11px] text-slate-500" x-show="card.email" x-text="'✉ ' + card.email"></div>
+                                    <div class="mt-1 truncate select-text text-[11px] text-slate-600" x-text="'📞 ' + card.phone"></div>
+                                    <div class="mt-0.5 flex items-center justify-between gap-1.5" x-show="card.email">
+                                        <div class="min-w-0 truncate select-text text-[11px] text-slate-500"
+                                             x-text="'✉ ' + card.email"
+                                             :title="card.email"></div>
+                                        <button type="button"
+                                                @click.stop="copyCardText(card.email, 'Email', 'email-' + card.app_id)"
+                                                class="inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition"
+                                                :class="copiedKey === 'email-' + card.app_id ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700'"
+                                                title="Copy candidate email">
+                                            <span x-show="copiedKey !== 'email-' + card.app_id">📋</span>
+                                            <span x-show="copiedKey === 'email-' + card.app_id" x-cloak>✓</span>
+                                            <span x-text="copiedKey === 'email-' + card.app_id ? 'Copied' : 'Copy'"></span>
+                                        </button>
+                                    </div>
                                     <div x-show="card.is_resigned" x-cloak class="mt-1.5 inline-flex items-center gap-1 rounded bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
                                         <span x-text="'Resigned' + (card.joining?.resigned_display ? ' · ' + card.joining.resigned_display : '')"></span>
                                     </div>
@@ -771,9 +732,8 @@
                             </template>
 
                             <div x-show="filteredByCol('{{ $col['key'] }}').length === 0"
-                                 class="rounded-lg border border-dashed py-10 text-center text-[11px] transition"
-                                 :class="dragOverCol === '{{ $col['key'] }}' ? 'border-violet-400 bg-violet-50 font-semibold text-violet-700' : 'border-transparent text-slate-300'"
-                                 x-text="dragOverCol === '{{ $col['key'] }}' ? 'Drop candidate here' : 'No candidates'">
+                                 class="rounded-lg border border-dashed border-transparent py-10 text-center text-[11px] text-slate-300 transition">
+                                No candidates
                             </div>
                         </div>
                     </div>
