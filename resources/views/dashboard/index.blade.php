@@ -23,7 +23,30 @@
 <div x-data="{
     commercialJob: null,
     showKnowledgeModal: false,
-    dismissWelcomeBanner: false
+    dismissWelcomeBanner: false,
+    kpiCandidates: @js($kpiCandidates ?? []),
+    kpiModal: null,
+    loadedAt: Date.now(),
+    openKpiModal(key, title, subtitle) {
+        this.kpiModal = {
+            key,
+            title,
+            subtitle,
+            items: this.kpiCandidates[key] || [],
+        };
+    },
+    init() {
+        window.addEventListener('pageshow', (event) => {
+            if (event.persisted) {
+                window.location.reload();
+            }
+        });
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && !this.kpiModal && !this.commercialJob && (Date.now() - this.loadedAt) > 8000) {
+                window.location.reload();
+            }
+        });
+    }
 }" class="space-y-5">
 
     <!-- Top Actionable Alert Strips (IntelloHire Style) -->
@@ -214,16 +237,18 @@
                 </div>
             </form>
 
-            @if($canViewPipeline)
-                <div class="flex items-center gap-2 text-xs text-slate-500">
+            <div class="flex items-center gap-3 text-xs text-slate-500">
+                <button type="button" onclick="window.location.reload()" class="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-violet-300 hover:text-violet-700" title="Refresh live counts">
+                    ↻ Refresh
+                </button>
+                @if($canViewPipeline)
                     <a href="{{ route('pipeline.index') }}" class="font-semibold text-violet-700 hover:underline">Open Kanban Pipeline →</a>
-                </div>
-            @endif
+                @endif
+            </div>
         </div>
 
         <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            @if($user->hasPermission('submissions.create'))
-            <!-- Left: # CVs Sent Timeline Bar Chart -->
+            <!-- Left: # CVs Sent Timeline Bar Chart (Visible to all staff for their own scoped data) -->
             <div class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-4 lg:col-span-5">
                 <div class="flex items-center justify-between">
                     <h2 class="text-xs font-bold text-slate-700"># CVs Sent Timeline</h2>
@@ -279,78 +304,106 @@
                     <p class="mt-1 text-center text-[10px] font-semibold text-slate-400">Sent Time</p>
                 @endif
             </div>
-            @endif
 
-            <!-- Right: 6 IntelloHire KPI Cards (2x3 Grid) -->
+            <!-- Right: 6 IntelloHire KPI Cards (2x3 Grid — All visible & clickable for recruiters/TLs/admins) -->
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:col-span-7">
-                @if($canViewCandidates)
-                <a href="{{ route('applications.index', ['stage' => 'sourced']) }}" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 transition hover:-translate-y-0.5 hover:border-violet-300 hover:shadow-md">
-                    <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
+                <button type="button" @click="openKpiModal('open_leads', 'Open Leads', 'Fresh sourced / lead candidates')" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 text-left transition hover:-translate-y-0.5 hover:border-violet-300 hover:shadow-md">
+                    <div class="flex w-full items-center justify-between text-xs font-semibold text-slate-600">
                         <span># Open Leads</span>
                         <span class="size-2 rounded-full bg-violet-500"></span>
                     </div>
-                    <div class="my-5 text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ number_format($homeKpis['open_leads']) }}</div>
-                    <div class="text-center text-[11px] text-slate-400">Fresh sourced leads</div>
-                </a>
-                @endif
+                    <div class="my-5 w-full text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ number_format($homeKpis['open_leads']) }}</div>
+                    <div class="w-full text-center text-[11px] text-slate-400">Fresh sourced leads · Click to view</div>
+                </button>
 
-                @if($canViewPipeline)
-                <a href="{{ route('pipeline.index') }}" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 transition hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md">
-                    <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
+                <button type="button" @click="openKpiModal('in_pipeline', 'In Pipeline', 'Active screening & interview rounds')" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 text-left transition hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md">
+                    <div class="flex w-full items-center justify-between text-xs font-semibold text-slate-600">
                         <span>In Pipeline</span>
                         <span class="size-2 rounded-full bg-indigo-500"></span>
                     </div>
-                    <div class="my-5 text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ number_format($homeKpis['in_pipeline']) }}</div>
-                    <div class="text-center text-[11px] text-slate-400">Active screening & rounds</div>
-                </a>
-                @endif
+                    <div class="my-5 w-full text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ number_format($homeKpis['in_pipeline']) }}</div>
+                    <div class="w-full text-center text-[11px] text-slate-400">Active screening &amp; rounds · Click to view</div>
+                </button>
 
-                @if($canViewCandidates)
-                <a href="{{ route('applications.index', ['stage' => 'screened']) }}" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 transition hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md">
-                    <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
+                <button type="button" @click="openKpiModal('internal_screening', 'Internal Screening', 'Screened & progressed candidates')" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 text-left transition hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md">
+                    <div class="flex w-full items-center justify-between text-xs font-semibold text-slate-600">
                         <span>Internal Screening</span>
                         <span class="size-2 rounded-full bg-emerald-500"></span>
                     </div>
-                    <div class="my-5 text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ $homeKpis['internal_screening_pct'] }}%</div>
-                    <div class="text-center text-[11px] text-slate-400">Screened progression rate</div>
-                </a>
-                @endif
+                    <div class="my-5 w-full text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ $homeKpis['internal_screening_pct'] }}%</div>
+                    <div class="w-full text-center text-[11px] text-slate-400">Screened progression rate · Click to view</div>
+                </button>
 
-                @if($user->hasPermission('submissions.create'))
-                <a href="{{ route('submissions.index') }}" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 transition hover:-translate-y-0.5 hover:border-amber-300 hover:shadow-md">
-                    <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
+                <div class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5">
+                    <div class="flex w-full items-center justify-between text-xs font-semibold text-slate-600">
                         <span>Client Acceptance %</span>
                         <span class="size-2 rounded-full bg-amber-500"></span>
                     </div>
-                    <div class="my-5 text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ $homeKpis['client_acceptance_pct'] }}%</div>
-                    <div class="text-center text-[11px] text-slate-400">Shortlisted vs submitted</div>
-                </a>
-                @endif
+                    <div class="my-5 w-full text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ $homeKpis['client_acceptance_pct'] }}%</div>
+                    <div class="w-full text-center text-[11px] text-slate-400">Shortlisted vs submitted</div>
+                </div>
 
-                @if($user->hasPermission('offers.manage'))
-                <a href="{{ route('offers.index') }}" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 transition hover:-translate-y-0.5 hover:border-sky-300 hover:shadow-md">
-                    <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
+                <button type="button" @click="openKpiModal('offered', 'Offered Candidates', 'Offers released, accepted & joining pending')" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 text-left transition hover:-translate-y-0.5 hover:border-sky-300 hover:shadow-md">
+                    <div class="flex w-full items-center justify-between text-xs font-semibold text-slate-600">
                         <span># Offered Candidates</span>
                         <span class="size-2 rounded-full bg-sky-500"></span>
                     </div>
-                    <div class="my-5 text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ number_format($homeKpis['offered_candidates']) }}</div>
-                    <div class="text-center text-[11px] text-slate-400">Offers released & accepted</div>
-                </a>
-                @endif
+                    <div class="my-5 w-full text-center text-4xl font-bold tracking-tight text-slate-900 tabular-nums">{{ number_format($homeKpis['offered_candidates']) }}</div>
+                    <div class="w-full text-center text-[11px] text-slate-400">Offers released &amp; accepted · Click to view</div>
+                </button>
 
-                @if($user->hasPermission('joinings.manage'))
-                <a href="{{ route('joinings.index') }}" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 transition hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-md">
-                    <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
+                <button type="button" @click="openKpiModal('joinings', 'Joined Candidates', 'Confirmed onboardings')" class="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 text-left transition hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-md">
+                    <div class="flex w-full items-center justify-between text-xs font-semibold text-slate-600">
                         <span># Joinings</span>
                         <span class="size-2 rounded-full bg-teal-500"></span>
                     </div>
-                    <div class="my-5 text-center text-4xl font-bold tracking-tight text-emerald-700 tabular-nums">{{ number_format($homeKpis['joinings']) }}</div>
-                    <div class="text-center text-[11px] text-slate-400">Confirmed onboardings</div>
-                </a>
-                @endif
+                    <div class="my-5 w-full text-center text-4xl font-bold tracking-tight text-emerald-700 tabular-nums">{{ number_format($homeKpis['joinings']) }}</div>
+                    <div class="w-full text-center text-[11px] text-slate-400">Confirmed onboardings · Click to view</div>
+                </button>
             </div>
         </div>
     </section>
+
+    {{-- Interactive KPI Candidates Breakdown Modal (Recruiter / TL / Admin sees exact candidates in Open Leads, In Pipeline, etc.) --}}
+    <div x-show="kpiModal !== null" x-cloak role="dialog" aria-modal="true" @keydown.escape.window="kpiModal = null" class="dialog-backdrop">
+        <template x-if="kpiModal">
+            <div @click.away="kpiModal = null" class="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+                <div class="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+                    <div>
+                        <h3 class="text-sm font-bold text-slate-900" x-text="kpiModal.title + ' (' + kpiModal.items.length + ')'"></h3>
+                        <p class="text-[11px] text-slate-500" x-text="kpiModal.subtitle"></p>
+                    </div>
+                    <button type="button" @click="kpiModal = null" class="icon-button" aria-label="Close">✕</button>
+                </div>
+                <div class="flex-1 overflow-y-auto p-4 text-xs">
+                    <div x-show="kpiModal.items.length === 0" class="py-10 text-center text-slate-400">
+                        No candidates in this bucket for the selected period.
+                    </div>
+                    <div x-show="kpiModal.items.length > 0" class="divide-y divide-slate-100">
+                        <template x-for="item in kpiModal.items" :key="item.app_id">
+                            <div class="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                                <div class="min-w-0 flex-1">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <span class="font-bold text-slate-900" x-text="item.candidate_name"></span>
+                                        <span class="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-700" x-text="item.stage_label"></span>
+                                    </div>
+                                    <div class="mt-0.5 text-[11px] text-slate-500">
+                                        <span x-text="item.phone ? '📞 ' + item.phone + ' · ' : ''"></span>
+                                        <span class="font-medium text-slate-700" x-text="item.job_title"></span>
+                                        <span x-show="item.client_name" x-text="' @ ' + item.client_name"></span>
+                                    </div>
+                                    <div class="mt-0.5 text-[10px] text-slate-400" x-text="'Recruiter: ' + item.recruiter_name + (item.updated_label ? ' · Updated ' + item.updated_label : '')"></div>
+                                </div>
+                                <a :href="item.job_url" class="shrink-0 rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-[11px] font-bold text-violet-700 transition hover:bg-violet-600 hover:text-white">
+                                    Open Job →
+                                </a>
+                            </div>
+                        </template>
+                    </div>
+                </div>
+            </div>
+        </template>
+    </div>
 
     @if($user->hasPermission('interviews.schedule'))
     <!-- Scheduled Calls / Interviews Section (Screenshot 2) -->

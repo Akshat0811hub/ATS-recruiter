@@ -20,6 +20,19 @@
     submissionTarget: 5,
     deleteJobTarget: null,
     allIds: @js($allRecruiterIds),
+    loadedAt: Date.now(),
+    init() {
+        window.addEventListener('pageshow', (event) => {
+            if (event.persisted) {
+                window.location.reload();
+            }
+        });
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && !this.assignModalJob && !this.deleteJobTarget && (Date.now() - this.loadedAt) > 8000) {
+                window.location.reload();
+            }
+        });
+    },
     openAssignModal(jobPayload) {
         this.assignModalJob = jobPayload;
         this.selectedRecruiterIds = [...jobPayload.assigned_ids];
@@ -233,24 +246,84 @@
                             </a>
                         </div>
 
-                        <!-- 2x2 Pipeline Stats (Leads, Offered, Inprocess, Joined) -->
-                        <div class="mt-3 grid grid-cols-2 gap-y-2 gap-x-3 rounded-lg bg-slate-50/80 p-2.5 text-xs tabular-nums">
-                            <a href="{{ route('applications.index', ['job_id' => $job->id, 'stage' => 'sourced']) }}" class="flex items-center gap-1.5 text-slate-600 hover:text-violet-700">
-                                <x-icon name="bulb" class="size-3.5 text-amber-500" />
-                                <span>Leads : <strong class="text-slate-900">{{ $job->leads_count }}</strong></span>
-                            </a>
-                            <a href="{{ route('offers.index', ['job_id' => $job->id]) }}" class="flex items-center gap-1.5 text-slate-600 hover:text-violet-700">
-                                <x-icon name="document" class="size-3.5 text-sky-500" />
-                                <span>Offered : <strong class="text-slate-900">{{ $job->offered_count }}</strong></span>
-                            </a>
-                            <a href="{{ route('applications.index', ['job_id' => $job->id]) }}" class="flex items-center gap-1.5 text-slate-600 hover:text-violet-700">
-                                <x-icon name="pipeline" class="size-3.5 text-indigo-500" />
-                                <span>Inprocess : <strong class="text-slate-900">{{ $job->inprocess_count }}</strong></span>
-                            </a>
-                            <a href="{{ route('joinings.index', ['job_id' => $job->id]) }}" class="flex items-center gap-1.5 text-slate-600 hover:text-violet-700">
-                                <x-icon name="check" class="size-3.5 text-emerald-600" />
-                                <span>Joined : <strong class="text-emerald-700">{{ $effUser->isRecruiter() ? $job->visible_joined_count : $job->joined_count }}</strong></span>
-                            </a>
+                        <!-- 2x2 Pipeline Stats (Leads, Offered, Inprocess, Joined — Click any tile to preview candidates right inside the card!) -->
+                        @php
+                            $jobJoinedDisplay = $effUser->isRecruiter()
+                                ? max((int) ($job->visible_joined_count ?? 0), (int) ($job->joined_apps_count ?? 0))
+                                : max((int) ($job->joined_count ?? 0), (int) ($job->joined_apps_count ?? 0));
+
+                            $mapCardApp = fn ($app) => [
+                                'id' => $app->id,
+                                'name' => $app->candidate?->full_name ?? 'Candidate',
+                                'phone' => $app->candidate?->mobile_number ?? '',
+                                'stage' => $app->stageLabel(),
+                                'recruiter' => $app->recruiter?->name ?? '',
+                            ];
+
+                            $cardBuckets = [
+                                'leads' => $job->applications->whereIn('pipeline_stage', ['sourced', 'called', 'contacted', 'interested'])->map($mapCardApp)->values()->all(),
+                                'inprocess' => $job->applications->whereIn('pipeline_stage', ['screened', 'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress', 'selected'])->map($mapCardApp)->values()->all(),
+                                'offered' => $job->applications->whereIn('pipeline_stage', ['offer_released', 'offer_accepted', 'joining_pending'])->map($mapCardApp)->values()->all(),
+                                'joined' => $job->applications->where('pipeline_stage', 'joined')->map($mapCardApp)->values()->all(),
+                            ];
+                        @endphp
+                        <div x-data="{ cardTab: null, buckets: @js($cardBuckets) }" class="mt-3 space-y-2">
+                            <div class="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-50/80 p-2 text-xs tabular-nums">
+                                <button type="button"
+                                        @click="cardTab = cardTab === 'leads' ? null : 'leads'"
+                                        :class="cardTab === 'leads' ? 'bg-amber-100/80 text-amber-900 ring-1 ring-amber-300' : 'text-slate-600 hover:bg-white hover:text-violet-700'"
+                                        class="flex items-center gap-1.5 rounded-md px-2 py-1 text-left transition">
+                                    <x-icon name="bulb" class="size-3.5 text-amber-500" />
+                                    <span>Leads : <strong class="text-slate-900">{{ $job->leads_count }}</strong></span>
+                                </button>
+                                <button type="button"
+                                        @click="cardTab = cardTab === 'offered' ? null : 'offered'"
+                                        :class="cardTab === 'offered' ? 'bg-sky-100/80 text-sky-900 ring-1 ring-sky-300' : 'text-slate-600 hover:bg-white hover:text-violet-700'"
+                                        class="flex items-center gap-1.5 rounded-md px-2 py-1 text-left transition">
+                                    <x-icon name="document" class="size-3.5 text-sky-500" />
+                                    <span>Offered : <strong class="text-slate-900">{{ $job->offered_count }}</strong></span>
+                                </button>
+                                <button type="button"
+                                        @click="cardTab = cardTab === 'inprocess' ? null : 'inprocess'"
+                                        :class="cardTab === 'inprocess' ? 'bg-indigo-100/80 text-indigo-900 ring-1 ring-indigo-300' : 'text-slate-600 hover:bg-white hover:text-violet-700'"
+                                        class="flex items-center gap-1.5 rounded-md px-2 py-1 text-left transition">
+                                    <x-icon name="pipeline" class="size-3.5 text-indigo-500" />
+                                    <span>Inprocess : <strong class="text-slate-900">{{ $job->inprocess_count }}</strong></span>
+                                </button>
+                                <button type="button"
+                                        @click="cardTab = cardTab === 'joined' ? null : 'joined'"
+                                        :class="cardTab === 'joined' ? 'bg-emerald-100/80 text-emerald-900 ring-1 ring-emerald-300' : 'text-slate-600 hover:bg-white hover:text-violet-700'"
+                                        class="flex items-center gap-1.5 rounded-md px-2 py-1 text-left transition">
+                                    <x-icon name="check" class="size-3.5 text-emerald-600" />
+                                    <span>Joined : <strong class="text-emerald-700">{{ $jobJoinedDisplay }}</strong></span>
+                                </button>
+                            </div>
+
+                            {{-- Inline Expandable Candidate Preview (Shows exact candidates without leaving the Jobs page!) --}}
+                            <div x-show="cardTab !== null" x-cloak class="rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] shadow-2xs">
+                                <div class="mb-1.5 flex items-center justify-between gap-2 border-b border-slate-100 pb-1">
+                                    <span class="font-bold uppercase tracking-wide text-slate-700"
+                                          x-text="cardTab === 'leads' ? 'Leads' : (cardTab === 'inprocess' ? 'In Process' : (cardTab === 'offered' ? 'Offered' : 'Joined'))"></span>
+                                    <button type="button" @click="cardTab = null" class="text-[10px] font-semibold text-slate-400 hover:text-slate-700">✕ Close</button>
+                                </div>
+                                <div x-show="(buckets[cardTab] || []).length === 0" class="py-2 text-center text-[11px] text-slate-400">
+                                    No candidates in this stage.
+                                </div>
+                                <div x-show="(buckets[cardTab] || []).length > 0" class="max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
+                                    <template x-for="c in (buckets[cardTab] || [])" :key="c.id">
+                                        <div class="flex items-center justify-between gap-2 rounded bg-slate-50 px-2 py-1">
+                                            <div class="min-w-0">
+                                                <div class="truncate font-semibold text-slate-900" x-text="c.name"></div>
+                                                <div class="truncate text-[10px] text-slate-500" x-text="(c.phone ? '📞 ' + c.phone : '') + (c.recruiter ? ' · ' + c.recruiter.split(' ')[0] : '')"></div>
+                                            </div>
+                                            <span class="shrink-0 rounded-full bg-violet-50 px-2 py-0.5 text-[9px] font-bold text-violet-700" x-text="c.stage"></span>
+                                        </div>
+                                    </template>
+                                </div>
+                                <div class="mt-2 border-t border-slate-100 pt-1.5 text-right">
+                                    <a href="{{ route('jobs.show', $job) }}" class="text-[10px] font-bold text-violet-700 hover:underline">Open Full Tracker →</a>
+                                </div>
+                            </div>
                         </div>
 
                         <!-- Assigned Recruiter Names Preview -->

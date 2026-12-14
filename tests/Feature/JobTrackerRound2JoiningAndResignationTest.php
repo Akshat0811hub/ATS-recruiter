@@ -359,4 +359,57 @@ class JobTrackerRound2JoiningAndResignationTest extends TestCase
             ])
             ->assertSessionHasErrors('application_ids');
     }
+
+    public function test_recruiter_sees_own_dashboard_kpis_graph_and_inline_job_card_candidates_with_no_cache(): void
+    {
+        // Add an Open Lead for $this->recruiter and another candidate for $this->otherRecruiter
+        $ownLead = Candidate::create([
+            'full_name' => 'Priya Own Lead',
+            'mobile_number' => '9876511111',
+            'assigned_recruiter_id' => $this->recruiter->id,
+        ]);
+        CandidateApplication::create([
+            'candidate_id' => $ownLead->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'recruiter_id' => $this->recruiter->id,
+            'pipeline_stage' => 'sourced',
+        ]);
+
+        $otherCand = Candidate::create([
+            'full_name' => 'Other Recruiter Secret Candidate',
+            'mobile_number' => '9876522222',
+            'assigned_recruiter_id' => $this->otherRecruiter->id,
+        ]);
+        CandidateApplication::create([
+            'candidate_id' => $otherCand->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'recruiter_id' => $this->otherRecruiter->id,
+            'pipeline_stage' => 'sourced',
+        ]);
+
+        // Dashboard shows graph + all 6 KPI cards + recruiter's own candidates (never other recruiter's) with no-store header
+        $dash = $this->actingAs($this->recruiter)->get(route('dashboard'));
+        $dash->assertOk();
+        $this->assertStringContainsString('no-store', (string) $dash->headers->get('Cache-Control'));
+        $dash->assertSee('# CVs Sent Timeline');
+        $dash->assertSee('# Open Leads');
+        $dash->assertSee('In Pipeline');
+        $dash->assertSee('Internal Screening');
+        $dash->assertSee('Client Acceptance %');
+        $dash->assertSee('# Offered Candidates');
+        $dash->assertSee('# Joinings');
+        $dash->assertSee('Priya Own Lead');
+        $dash->assertSee('Govind Bhimireddy');
+        $dash->assertDontSee('Other Recruiter Secret Candidate');
+
+        // Manage Job Openings card includes inline candidate preview buckets for the recruiter's own candidates only
+        $jobsPage = $this->actingAs($this->recruiter)->get(route('jobs.index'));
+        $jobsPage->assertOk();
+        $this->assertStringContainsString('no-store', (string) $jobsPage->headers->get('Cache-Control'));
+        $jobsPage->assertSee('Priya Own Lead');
+        $jobsPage->assertSee('Govind Bhimireddy');
+        $jobsPage->assertDontSee('Other Recruiter Secret Candidate');
+    }
 }

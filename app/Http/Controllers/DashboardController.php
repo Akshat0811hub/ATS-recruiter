@@ -127,33 +127,76 @@ class DashboardController extends Controller
             ])
             ->values();
 
-        // 6 Home KPI Cards (IntelloHire layout)
+        // 6 Home KPI Cards (IntelloHire layout — live, consistent across Kanban + Offers + Joinings)
+        $leadStages = ['sourced', 'called', 'contacted', 'interested'];
+        $inPipelineStages = [
+            'screened', 'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress', 'selected',
+        ];
+        $offeredStages = ['offer_released', 'offer_accepted', 'joining_pending'];
+        $acceptedStages = [
+            'client_shortlisted', 'interview_scheduled', 'interview_in_progress', 'selected',
+            'offer_released', 'offer_accepted', 'joining_pending', 'joined',
+        ];
+
         $scopedApps = RecruitmentAccess::query(CandidateApplication::class)
             ->when($scopedRecruiterId, fn ($q) => $q->where('recruiter_id', $scopedRecruiterId))
-            ->when($periodStart && $periodEnd, fn ($q) => $q->whereBetween('created_at', [$periodStart, $periodEnd]));
+            ->when($periodStart && $periodEnd, function ($q) use ($periodStart, $periodEnd) {
+                $q->where(function ($dq) use ($periodStart, $periodEnd) {
+                    $dq->whereBetween('created_at', [$periodStart, $periodEnd])
+                        ->orWhereBetween('stage_updated_at', [$periodStart, $periodEnd]);
+                });
+            });
 
-        $openLeadsCount = (clone $scopedApps)->whereIn('pipeline_stage', ['sourced', 'called'])->count();
-        $inPipelineCount = (clone $scopedApps)->whereIn('pipeline_stage', [
-            'screened', 'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress', 'selected',
-        ])->count();
-        $screenedOrBeyondCount = (clone $scopedApps)->whereNotIn('pipeline_stage', ['sourced'])->count();
+        $openLeadsCount = (clone $scopedApps)->whereIn('pipeline_stage', $leadStages)->count();
+        $inPipelineCount = (clone $scopedApps)->whereIn('pipeline_stage', $inPipelineStages)->count();
+        $screenedOrBeyondCount = (clone $scopedApps)->whereNotIn('pipeline_stage', $leadStages)->count();
         $totalActiveApps = (clone $scopedApps)->count();
         $internalScreeningPct = $totalActiveApps > 0 ? round(($screenedOrBeyondCount / $totalActiveApps) * 100) : 0;
 
-        $scopedSubCount = (clone $timelineQuery)->count();
-        $scopedAcceptedCount = (clone $timelineQuery)->whereIn('client_decision', ['shortlisted', 'interview_requested'])->count();
-        $clientAcceptancePct = $scopedSubCount > 0 ? round(($scopedAcceptedCount / $scopedSubCount) * 100, 1) : 0;
+        $acceptedAppIds = (clone $timelineQuery)
+            ->whereIn('client_decision', ['shortlisted', 'interview_requested'])
+            ->pluck('candidate_application_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $kanbanAcceptedIds = (clone $scopedApps)
+            ->whereIn('pipeline_stage', $acceptedStages)
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $uniqueAcceptedIds = array_unique(array_merge($acceptedAppIds, $kanbanAcceptedIds));
+        $scopedSubCount = count($sentByAppId);
+        $clientAcceptancePct = $scopedSubCount > 0
+            ? min(100.0, round((count($uniqueAcceptedIds) / $scopedSubCount) * 100, 1))
+            : 0;
 
-        $scopedOffersCount = RecruitmentAccess::query(Offer::class)
+        $offerRecordAppIds = RecruitmentAccess::query(Offer::class)
             ->when($activityRecruiterId, fn ($q) => $q->where('recruiter_id', $activityRecruiterId))
             ->when($periodStart && $periodEnd, fn ($q) => $q->whereBetween('created_at', [$periodStart, $periodEnd]))
-            ->count();
+            ->pluck('candidate_application_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $offeredStageAppIds = (clone $scopedApps)
+            ->whereIn('pipeline_stage', $offeredStages)
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $uniqueOfferedAppIds = array_values(array_unique(array_merge($offerRecordAppIds, $offeredStageAppIds)));
+        $scopedOffersCount = count($uniqueOfferedAppIds);
 
-        $scopedJoiningsCount = RecruitmentAccess::query(JoiningRecord::class)
+        $joiningRecordAppIds = RecruitmentAccess::query(JoiningRecord::class)
             ->whereIn('status', ['joined', 'placement_completed'])
             ->when($activityRecruiterId, fn ($q) => $q->where('recruiter_id', $activityRecruiterId))
             ->when($periodStart && $periodEnd, fn ($q) => $q->whereBetween('actual_joining_date', [$periodStart->toDateString(), $periodEnd->toDateString()]))
-            ->count();
+            ->pluck('candidate_application_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $joinedStageAppIds = (clone $scopedApps)
+            ->where('pipeline_stage', 'joined')
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $uniqueJoinedAppIds = array_values(array_unique(array_merge($joiningRecordAppIds, $joinedStageAppIds)));
+        $scopedJoiningsCount = count($uniqueJoinedAppIds);
 
         $homeKpis = [
             'open_leads' => $openLeadsCount,
@@ -162,6 +205,29 @@ class DashboardController extends Controller
             'client_acceptance_pct' => $clientAcceptancePct,
             'offered_candidates' => $scopedOffersCount,
             'joinings' => $scopedJoiningsCount,
+        ];
+
+        // Drilldown candidate lists for clickable KPI cards (strictly scoped via RecruitmentAccess)
+        $formatKpiApp = fn (CandidateApplication $app): array => [
+            'app_id' => $app->id,
+            'candidate_name' => $app->candidate?->full_name ?? 'Candidate',
+            'phone' => $app->candidate?->mobile_number ?? '',
+            'job_title' => $app->jobRequirement?->title ?? 'Job',
+            'job_code' => $app->jobRequirement?->job_code ?? '',
+            'client_name' => $app->client?->company_name ?? '',
+            'stage_label' => $app->stageLabel(),
+            'recruiter_name' => $app->recruiter?->name ?? 'Unassigned',
+            'updated_label' => ($app->stage_updated_at ?? $app->created_at)?->timezone('Asia/Kolkata')->format('d M, g:i A') ?? '',
+            'job_url' => $app->job_requirement_id ? route('jobs.show', $app->job_requirement_id) : '#',
+        ];
+
+        $kpiWith = ['candidate:id,full_name,mobile_number', 'jobRequirement:id,title,job_code', 'client:id,company_name', 'recruiter:id,name'];
+        $kpiCandidates = [
+            'open_leads' => (clone $scopedApps)->with($kpiWith)->whereIn('pipeline_stage', $leadStages)->orderByDesc('stage_updated_at')->limit(50)->get()->map($formatKpiApp)->values()->all(),
+            'in_pipeline' => (clone $scopedApps)->with($kpiWith)->whereIn('pipeline_stage', $inPipelineStages)->orderByDesc('stage_updated_at')->limit(50)->get()->map($formatKpiApp)->values()->all(),
+            'internal_screening' => (clone $scopedApps)->with($kpiWith)->whereNotIn('pipeline_stage', $leadStages)->orderByDesc('stage_updated_at')->limit(50)->get()->map($formatKpiApp)->values()->all(),
+            'offered' => $uniqueOfferedAppIds === [] ? [] : RecruitmentAccess::query(CandidateApplication::class)->with($kpiWith)->whereIn('id', $uniqueOfferedAppIds)->orderByDesc('stage_updated_at')->limit(50)->get()->map($formatKpiApp)->values()->all(),
+            'joinings' => $uniqueJoinedAppIds === [] ? [] : RecruitmentAccess::query(CandidateApplication::class)->with($kpiWith)->whereIn('id', $uniqueJoinedAppIds)->orderByDesc('stage_updated_at')->limit(50)->get()->map($formatKpiApp)->values()->all(),
         ];
 
         // Scheduled Calls / Interviews Table (with inline filters)
@@ -196,11 +262,12 @@ class DashboardController extends Controller
             ->withCount([
                 'assignments as active_assignments_count' => $activeAssignments,
                 'joinings as visible_joined_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('status', ['joined', 'placement_completed']),
-                'applications as leads_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['sourced', 'called']),
+                'applications as joined_apps_count' => fn ($q) => RecruitmentAccess::scope($q)->where('pipeline_stage', 'joined'),
+                'applications as leads_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['sourced', 'called', 'contacted', 'interested']),
                 'applications as inprocess_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', [
                     'screened', 'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress', 'selected',
                 ]),
-                'applications as offered_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['offer_released', 'offer_accepted']),
+                'applications as offered_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['offer_released', 'offer_accepted', 'joining_pending']),
             ])
             ->withSum(['assignments as target_submissions_sum' => $activeAssignments], 'submission_target');
 
@@ -252,20 +319,21 @@ class DashboardController extends Controller
                 ->get(['id', 'name', 'email', 'role_id', 'reporting_manager_id']);
         }
 
-        return view('dashboard.index', compact(
+        return response()->view('dashboard.index', compact(
             'filters',
             'effectivePeriod',
             'viewingAsUser',
             'viewAsCandidates',
             'cvsSentTimeline',
             'homeKpis',
+            'kpiCandidates',
             'scheduledCalls',
             'activeJobs',
             'recentlyOffered',
             'missingCommercialJobs',
             'clients',
             'recruiters'
-        ));
+        ))->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
 
     public function myWork()

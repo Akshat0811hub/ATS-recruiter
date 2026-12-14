@@ -46,7 +46,7 @@ class JobRequirementController extends Controller
 
     public function index(Request $request)
     {
-        $user = Auth::user();
+        $user = RecruitmentAccess::effectiveUser() ?? Auth::user();
         $showArchived = $request->boolean('archived');
 
         $baseScope = RecruitmentAccess::query(JobRequirement::class);
@@ -62,6 +62,9 @@ class JobRequirementController extends Controller
                 'client.accountManager',
                 'assignedTeam',
                 'assignments' => fn ($q) => $q->where('status', 'active')->with('recruiter'),
+                'applications' => fn ($q) => RecruitmentAccess::scope($q)
+                    ->with(['candidate:id,full_name,mobile_number', 'recruiter:id,name'])
+                    ->orderByDesc('stage_updated_at'),
             ])
             ->withCount([
                 'applications' => fn ($q) => RecruitmentAccess::scope($q),
@@ -70,12 +73,13 @@ class JobRequirementController extends Controller
                 'offers' => fn ($q) => RecruitmentAccess::scope($q),
                 'joinings' => fn ($q) => RecruitmentAccess::scope($q),
                 'joinings as visible_joined_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('status', ['joined', 'placement_completed']),
+                'applications as joined_apps_count' => fn ($q) => RecruitmentAccess::scope($q)->where('pipeline_stage', 'joined'),
                 'assignments as active_assignments_count' => fn ($q) => $q->where('status', 'active'),
-                'applications as leads_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['sourced', 'called']),
+                'applications as leads_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['sourced', 'called', 'contacted', 'interested']),
                 'applications as inprocess_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', [
                     'screened', 'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress', 'selected',
                 ]),
-                'applications as offered_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['offer_released', 'offer_accepted']),
+                'applications as offered_count' => fn ($q) => RecruitmentAccess::scope($q)->whereIn('pipeline_stage', ['offer_released', 'offer_accepted', 'joining_pending']),
             ]);
 
         if ($status = $request->query('status')) {
@@ -144,7 +148,7 @@ class JobRequirementController extends Controller
             ->orderBy('name')
             ->get(['id', 'name']);
 
-        return view('jobs.index', compact(
+        return response()->view('jobs.index', compact(
             'jobs',
             'clients',
             'teams',
@@ -153,7 +157,7 @@ class JobRequirementController extends Controller
             'activeTotalCount',
             'archivedTotalCount',
             'showArchived'
-        ));
+        ))->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
 
     public function create(Request $request)
