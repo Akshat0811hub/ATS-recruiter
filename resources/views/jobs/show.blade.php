@@ -9,14 +9,16 @@
     $canTransferCandidate = $effUser->hasRole(['super_admin', 'team_leader']);
     $round1Def = $job->interviewRoundDefinitions->firstWhere('round_number', 1) ?? $job->interviewRoundDefinitions->get(0);
     $round2Def = $job->interviewRoundDefinitions->firstWhere('round_number', 2) ?? $job->interviewRoundDefinitions->get(1);
+    $round1Label = $round1Def?->round_name ?: 'Round - 1 (Interview)';
+    $round2Label = $round2Def?->round_name ?: 'Round - 2 (Interview)';
     $stageColumns = [
-        ['key' => 'leads', 'label' => 'Candidate Leads', 'stages' => ['sourced', 'called', 'contacted', 'interested'], 'drop_stage' => 'sourced', 'next' => 'screened'],
-        ['key' => 'internal', 'label' => 'Internal Screening', 'stages' => ['screened'], 'drop_stage' => 'screened', 'next' => 'submitted'],
-        ['key' => 'screening', 'label' => 'Screening (Client)', 'stages' => ['submitted', 'client_shortlisted'], 'drop_stage' => 'submitted', 'next' => 'interview_scheduled'],
-        ['key' => 'round_1', 'label' => $round1Def?->round_name ?: 'Round - 1 (Interview)', 'stages' => ['interview_scheduled'], 'drop_stage' => 'interview_scheduled', 'next' => 'interview_in_progress'],
-        ['key' => 'round_2', 'label' => $round2Def?->round_name ?: 'Round - 2 (Interview)', 'stages' => ['interview_in_progress', 'selected', 'offer_released', 'offer_accepted', 'joining_pending'], 'drop_stage' => 'interview_in_progress', 'next' => 'joined'],
-        ['key' => 'joined', 'label' => 'Joined', 'stages' => ['joined', 'resigned'], 'drop_stage' => 'joined', 'next' => 'joined'],
-        ['key' => 'job-status', 'label' => 'Job Status', 'stages' => [], 'drop_stage' => '', 'next' => ''],
+        ['key' => 'leads', 'label' => 'Candidate Leads', 'stages' => ['sourced', 'called', 'contacted', 'interested'], 'drop_stage' => 'sourced', 'next' => 'screened', 'prev' => null, 'prev_label' => null],
+        ['key' => 'internal', 'label' => 'Internal Screening', 'stages' => ['screened'], 'drop_stage' => 'screened', 'next' => 'submitted', 'prev' => 'sourced', 'prev_label' => 'Candidate Leads'],
+        ['key' => 'screening', 'label' => 'Screening (Client)', 'stages' => ['submitted', 'client_shortlisted'], 'drop_stage' => 'submitted', 'next' => 'interview_scheduled', 'prev' => 'screened', 'prev_label' => 'Internal Screening'],
+        ['key' => 'round_1', 'label' => $round1Label, 'stages' => ['interview_scheduled'], 'drop_stage' => 'interview_scheduled', 'next' => 'interview_in_progress', 'prev' => 'submitted', 'prev_label' => 'Screening (Client)'],
+        ['key' => 'round_2', 'label' => $round2Label, 'stages' => ['interview_in_progress', 'selected', 'offer_released', 'offer_accepted', 'joining_pending'], 'drop_stage' => 'interview_in_progress', 'next' => 'joined', 'prev' => 'interview_scheduled', 'prev_label' => $round1Label],
+        ['key' => 'joined', 'label' => 'Joined', 'stages' => ['joined', 'resigned'], 'drop_stage' => 'joined', 'next' => 'joined', 'prev' => 'interview_in_progress', 'prev_label' => $round2Label],
+        ['key' => 'job-status', 'label' => 'Job Status', 'stages' => [], 'drop_stage' => '', 'next' => '', 'prev' => null, 'prev_label' => null],
     ];
     $inactiveStages = array_merge(array_keys(\App\Models\CandidateApplication::ALTERNATIVE_STATES), [
         'internal_rejected', 'client_rejected', 'interview_failed', 'offer_declined', 'candidate_dropped',
@@ -137,15 +139,30 @@
             'notes' => $app->offer?->negotiation_notes,
         ], $app->job_status_details ?? []);
 
+        $isActiveCard = ! in_array($app->pipeline_stage, $inactiveStages, true);
+        $prevStage = $col['prev'] ?? null;
+        $prevLabel = $col['prev_label'] ?? null;
+
+        if (! $isActiveCard) {
+            $lastActiveFrom = $app->statusHistory
+                ->first(fn ($sh) => $sh->from_status && ! in_array($sh->from_status, $inactiveStages, true));
+            $restoreStage = $lastActiveFrom?->from_status ?: 'sourced';
+            $restoreCol = collect($stageColumns)->first(fn ($c) => in_array($restoreStage, $c['stages'], true));
+            $prevStage = $restoreStage;
+            $prevLabel = $restoreCol['label'] ?? (\App\Models\CandidateApplication::allStages()[$restoreStage] ?? 'Candidate Leads');
+        }
+
         return [
             'app_id' => $app->id,
             'lock_version' => (int) ($app->lock_version ?? 1),
             'stage' => $app->pipeline_stage,
             'stage_label' => $app->stageLabel(),
             'next_stage' => $col['next'] ?? 'screened',
+            'prev_stage' => $prevStage,
+            'prev_label' => $prevLabel,
             'column' => $jobStatus['in_column'] ? 'job-status' : $pipelineColumn,
             'pipeline_column' => $pipelineColumn,
-            'is_active' => ! in_array($app->pipeline_stage, $inactiveStages, true),
+            'is_active' => $isActiveCard,
             'job_status' => $jobStatus,
             'job_status_url' => route('applications.job-status.update', $app),
             'joining_completed' => $joiningCompleted,
@@ -957,6 +974,21 @@
                                         <span>Schedule</span>
                                     </button>
                                 @endif
+
+                                <template x-if="selectedApp.prev_stage">
+                                    <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                        @csrf
+                                        <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                        <input type="hidden" name="target_stage" :value="selectedApp.prev_stage">
+                                        <input type="hidden" name="reason" :value="'Moved back to ' + selectedApp.prev_label">
+                                        <button type="submit"
+                                                class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-700 hover:text-white"
+                                                :title="'Move back to ' + selectedApp.prev_label">
+                                            <span>← Back</span>
+                                            <span class="font-semibold opacity-80" x-text="'(' + selectedApp.prev_label + ')'"></span>
+                                        </button>
+                                    </form>
+                                </template>
                             </div>
                         </div>
 
@@ -998,6 +1030,21 @@
                                         class="rounded-md border border-violet-300 bg-violet-50 px-3.5 py-1.5 text-xs font-bold text-violet-700 transition hover:bg-violet-600 hover:text-white">
                                     Move to Job Status
                                 </button>
+
+                                <template x-if="selectedApp.prev_stage">
+                                    <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                        @csrf
+                                        <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                        <input type="hidden" name="target_stage" :value="selectedApp.prev_stage">
+                                        <input type="hidden" name="reason" :value="'Moved back to ' + selectedApp.prev_label">
+                                        <button type="submit"
+                                                class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-700 hover:text-white"
+                                                :title="'Move back to ' + selectedApp.prev_label">
+                                            <span>← Back</span>
+                                            <span class="font-semibold opacity-80" x-text="'(' + selectedApp.prev_label + ')'"></span>
+                                        </button>
+                                    </form>
+                                </template>
                             </div>
                         </div>
 

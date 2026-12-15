@@ -681,7 +681,9 @@ class RecruitmentOperationController extends Controller
                 ]);
             }
 
-            return back()->with('success', "Moved {$updated->candidate?->full_name} to [{$updated->stageLabel()}].");
+            return back()
+                ->with('success', "Moved {$updated->candidate?->full_name} to [{$updated->stageLabel()}].")
+                ->with('selected_app_id', $updated->id);
         } catch (\Throwable $e) {
             if ($request->expectsJson()) {
                 return response()->json([

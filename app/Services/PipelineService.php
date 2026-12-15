@@ -66,6 +66,17 @@ class PipelineService
                 'lock_version' => $lockedApp->lock_version + 1,
             ]);
 
+            if ($previousStage === 'joined' && ! in_array($targetStage, ['joined', 'resigned'], true)) {
+                $joiningRecord = $lockedApp->joiningRecord;
+                if ($joiningRecord && in_array($joiningRecord->status, ['joined', 'placement_completed'], true)) {
+                    $joiningRecord->update([
+                        'status' => 'joining_pending',
+                        'vacancy_counted' => false,
+                    ]);
+                    $lockedApp->jobRequirement?->recalculateVacancies();
+                }
+            }
+
             $highestActiveStage = $this->resolveHighestCandidateStage($lockedApp->candidate_id, $targetStage);
             $lockedApp->candidate()->update([
                 'current_stage' => $highestActiveStage,

@@ -412,4 +412,68 @@ class JobTrackerRound2JoiningAndResignationTest extends TestCase
         $jobsPage->assertSee('Govind Bhimireddy');
         $jobsPage->assertDontSee('Other Recruiter Secret Candidate');
     }
+
+    public function test_candidate_can_be_moved_back_to_previous_stage_from_round_2_and_joined(): void
+    {
+        // Candidate accidentally shortlisted into Round 2 (interview_in_progress)
+        $this->application->update(['pipeline_stage' => 'interview_in_progress']);
+
+        $this->actingAs($this->recruiter)
+            ->get(route('jobs.show', $this->job))
+            ->assertOk()
+            ->assertSee('← Back', false)
+            ->assertSee('\u0022prev_stage\u0022:\u0022interview_scheduled\u0022', false);
+
+        // Move back from Round 2 -> Round 1
+        $this->actingAs($this->recruiter)
+            ->post(route('applications.transition', $this->application), [
+                'lock_version' => $this->application->fresh()->lock_version,
+                'target_stage' => 'interview_scheduled',
+                'reason' => 'Moved back to Round - 1',
+            ])
+            ->assertRedirect()
+            ->assertSessionHas('selected_app_id', $this->application->id);
+
+        $this->assertSame('interview_scheduled', $this->application->fresh()->pipeline_stage);
+
+        // Move back from Round 1 -> Screening (Client) -> Internal Screening -> Candidate Leads
+        foreach (['submitted', 'screened', 'sourced'] as $stage) {
+            $this->actingAs($this->recruiter)
+                ->post(route('applications.transition', $this->application), [
+                    'lock_version' => $this->application->fresh()->lock_version,
+                    'target_stage' => $stage,
+                    'reason' => "Moved back to {$stage}",
+                ])
+                ->assertRedirect();
+
+            $this->assertSame($stage, $this->application->fresh()->pipeline_stage);
+        }
+
+        // Confirm joining, then verify moving back from Joined -> Round 2 recalculates vacancies
+        $this->application->update(['pipeline_stage' => 'interview_in_progress']);
+
+        $this->actingAs($this->recruiter)
+            ->post(route('applications.join.store', $this->application), [
+                'final_salary' => 750000,
+                'joining_datetime' => '2026-12-20T10:00',
+                'remarks' => 'Joined',
+            ])
+            ->assertRedirect();
+
+        $this->assertSame('joined', $this->application->fresh()->pipeline_stage);
+        $this->assertSame(1, $this->job->fresh()->joined_count);
+
+        $this->actingAs($this->recruiter)
+            ->post(route('applications.transition', $this->application), [
+                'lock_version' => $this->application->fresh()->lock_version,
+                'target_stage' => 'interview_in_progress',
+                'reason' => 'Moved back to Round - 2',
+            ])
+            ->assertRedirect();
+
+        $this->assertSame('interview_in_progress', $this->application->fresh()->pipeline_stage);
+        $this->assertSame('joining_pending', $this->application->fresh()->joiningRecord->status);
+        $this->assertFalse((bool) $this->application->fresh()->joiningRecord->vacancy_counted);
+        $this->assertSame(0, $this->job->fresh()->joined_count);
+    }
 }
