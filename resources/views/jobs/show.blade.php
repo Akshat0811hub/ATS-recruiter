@@ -947,7 +947,9 @@
                                     </form>
                                 </template>
 
-                                <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                <form method="POST"
+                                      :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'"
+                                      onsubmit="return confirm('Reject this candidate from this job? All data for this job will be removed, while the candidate profile stays in ATS Talent Pool.');">
                                     @csrf
                                     <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
                                     <input type="hidden" name="target_stage" value="rejected">

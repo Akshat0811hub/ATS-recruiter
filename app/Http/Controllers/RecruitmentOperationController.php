@@ -671,6 +671,8 @@ class RecruitmentOperationController extends Controller
                 leaveJobStatus: (bool) ($data['leave_job_status'] ?? false)
             );
 
+            $wasRemoved = (bool) $updated->getAttribute('removed_from_job') || ! $updated->exists;
+
             if ($request->expectsJson()) {
                 return response()->json([
                     'success' => true,
@@ -678,7 +680,14 @@ class RecruitmentOperationController extends Controller
                     'new_stage' => $updated->pipeline_stage,
                     'stage_label' => $updated->stageLabel(),
                     'lock_version' => $updated->lock_version,
+                    'removed_from_job' => $wasRemoved,
                 ]);
+            }
+
+            if ($wasRemoved) {
+                $candidateName = $updated->candidate?->full_name ?? 'Candidate';
+
+                return back()->with('success', "{$candidateName} rejected and removed from this job (still saved in ATS Talent Pool).");
             }
 
             return back()

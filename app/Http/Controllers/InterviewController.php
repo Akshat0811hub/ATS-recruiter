@@ -434,7 +434,8 @@ class InterviewController extends Controller
                     $this->pipelineService->transitionStage(
                         $app,
                         'rejected',
-                        "Failed {$interview->round_name}: {$data['feedback_summary']}"
+                        "Failed {$interview->round_name}: {$data['feedback_summary']}",
+                        removeOnReject: false
                     );
                 } elseif ($data['status'] === 'passed') {
                     $totalConfiguredRounds = (int) ($app->jobRequirement?->interview_rounds_count ?? 1);

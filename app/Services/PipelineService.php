@@ -3,7 +3,11 @@
 namespace App\Services;
 
 use App\Models\AtsNotification;
+use App\Models\CallLog;
 use App\Models\CandidateApplication;
+use App\Models\CandidateNote;
+use App\Models\CommunicationRecord;
+use App\Models\StatusHistory;
 use App\Models\Task;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -21,15 +25,16 @@ class PipelineService
         ?string $reason = null,
         ?int $expectedLockVersion = null,
         bool $allowAuthorisedOverride = false,
-        bool $leaveJobStatus = false
+        bool $leaveJobStatus = false,
+        bool $removeOnReject = true
     ): CandidateApplication {
         $validStages = array_keys(CandidateApplication::allStages());
         if (! in_array($targetStage, $validStages, true)) {
             throw new RuntimeException("Invalid pipeline stage [{$targetStage}].");
         }
 
-        return DB::transaction(function () use ($application, $targetStage, $reason, $expectedLockVersion, $allowAuthorisedOverride, $leaveJobStatus) {
-            $lockedApp = CandidateApplication::lockForUpdate()->findOrFail($application->id);
+        return DB::transaction(function () use ($application, $targetStage, $reason, $expectedLockVersion, $allowAuthorisedOverride, $leaveJobStatus, $removeOnReject) {
+            $lockedApp = CandidateApplication::with(['candidate', 'jobRequirement', 'joiningRecord'])->lockForUpdate()->findOrFail($application->id);
 
             if ($expectedLockVersion !== null && (int) $lockedApp->lock_version !== $expectedLockVersion) {
                 throw new RuntimeException('Conflicting update detected: Another user updated this application. Please refresh and review.');
@@ -49,6 +54,10 @@ class PipelineService
             }
 
             $previousStage = $lockedApp->pipeline_stage;
+
+            if ($removeOnReject && in_array($targetStage, ['rejected', 'internal_rejected', 'client_rejected'], true)) {
+                return $this->removeRejectedApplicationFromJob($lockedApp, $previousStage, $reason);
+            }
             $inactiveStages = array_keys(CandidateApplication::ALTERNATIVE_STATES);
             $jobStatus = $lockedApp->job_status_details;
             if ($leaveJobStatus && $jobStatus !== null) {
@@ -120,6 +129,114 @@ class PipelineService
 
             return $lockedApp->fresh();
         });
+    }
+
+    /**
+     * Permanently remove a rejected candidate's data for a specific job while preserving
+     * the candidate's ATS Talent Pool profile and all applications on other jobs.
+     */
+    public function removeRejectedApplicationFromJob(
+        CandidateApplication $lockedApp,
+        ?string $previousStage = null,
+        ?string $reason = null
+    ): CandidateApplication {
+        $candidate = $lockedApp->candidate;
+        $job = $lockedApp->jobRequirement;
+        $appId = $lockedApp->id;
+        $appCode = $lockedApp->application_code;
+        $candidateId = $lockedApp->candidate_id;
+        $jobId = $lockedApp->job_requirement_id;
+        $recruiterId = $lockedApp->recruiter_id;
+        $previousStage ??= $lockedApp->pipeline_stage;
+        $hadCountedJoining = $previousStage === 'joined'
+            || ($lockedApp->joiningRecord && in_array($lockedApp->joiningRecord->status, ['joined', 'placement_completed'], true));
+
+        // Preserve recruiter ownership on the master ATS candidate record so the candidate stays visible in Talent Pool
+        if ($candidate && $candidate->assigned_recruiter_id === null && $recruiterId) {
+            $candidate->update(['assigned_recruiter_id' => $recruiterId]);
+        }
+
+        // Remove all job-scoped records linked to this candidate application (never touches candidate profile/resumes/other jobs)
+        StatusHistory::where('trackable_type', CandidateApplication::class)
+            ->where('trackable_id', $appId)
+            ->delete();
+
+        CallLog::where('candidate_application_id', $appId)
+            ->orWhere(function ($query) use ($candidateId, $jobId): void {
+                $query->where('candidate_id', $candidateId)
+                    ->where('job_requirement_id', $jobId);
+            })
+            ->delete();
+
+        Task::where('candidate_application_id', $appId)
+            ->orWhere(function ($query) use ($candidateId, $jobId): void {
+                $query->where('candidate_id', $candidateId)
+                    ->where('job_requirement_id', $jobId);
+            })
+            ->delete();
+
+        CandidateNote::where('candidate_id', $candidateId)
+            ->where('job_requirement_id', $jobId)
+            ->delete();
+
+        CommunicationRecord::where('candidate_id', $candidateId)
+            ->where('job_requirement_id', $jobId)
+            ->delete();
+
+        // Force-delete the application row so FK cascades clean up screening_records, client_submissions,
+        // interview_records, offers, joining_records, placements, and scheduled_whatsapp_messages for this job only
+        $lockedApp->forceDelete();
+
+        if ($candidate) {
+            $highestActiveStage = $this->resolveHighestCandidateStage($candidateId, 'sourced');
+            $candidate->update([
+                'current_stage' => $highestActiveStage,
+            ]);
+
+            $jobLabel = $job ? "{$job->title} ({$job->job_code})" : "Job #{$jobId}";
+            AuditService::recordActivity(
+                $candidate,
+                'rejected_from_job',
+                "Rejected and removed from {$jobLabel}",
+                $reason ?? "Application {$appCode} rejected and deleted from job while keeping candidate in ATS."
+            );
+        }
+
+        if ($hadCountedJoining && $job) {
+            $job->recalculateVacancies();
+        }
+
+        AuditService::log(
+            'pipeline.rejected_removed_from_job',
+            CandidateApplication::class,
+            $appId,
+            [
+                'application_code' => $appCode,
+                'candidate_id' => $candidateId,
+                'job_requirement_id' => $jobId,
+                'pipeline_stage' => $previousStage,
+            ],
+            [
+                'pipeline_stage' => 'rejected',
+                'removed_from_job' => true,
+            ],
+            $reason
+        );
+
+        if ($recruiterId && $recruiterId !== Auth::id() && $candidate) {
+            AtsNotification::sendToUser(
+                $recruiterId,
+                'Candidate Rejected & Removed from Job',
+                "{$candidate->full_name} was rejected and removed from {$job?->title}. Profile remains in ATS Talent Pool.",
+                'pipeline_update',
+                "/candidates/{$candidateId}"
+            );
+        }
+
+        $lockedApp->pipeline_stage = 'rejected';
+        $lockedApp->setAttribute('removed_from_job', true);
+
+        return $lockedApp;
     }
 
     /**
