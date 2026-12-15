@@ -181,6 +181,85 @@
                 </div>
             @endif
 
+            <!-- Recent 2-Day Activity History Dropdown (Super Admin ONLY) -->
+            @if($currentUser && $currentUser->isSuperAdmin())
+                <div class="relative" x-data="{ historyOpen: false, historyTab: 'all' }" @click.outside="historyOpen = false">
+                    <button type="button"
+                            @click="historyOpen = !historyOpen"
+                            class="topbar-icon-btn"
+                            title="Recent Candidate History (Last 2 Days)"
+                            aria-label="Recent 2-day history">
+                        <x-icon name="clock" class="size-5" />
+                        @if(($adminRecentHistoryCount ?? 0) > 0)
+                            <span class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-300 px-1 text-[10px] font-bold text-slate-950 shadow-xs">
+                                {{ ($adminRecentHistoryCount ?? 0) > 99 ? '99+' : $adminRecentHistoryCount }}
+                            </span>
+                        @endif
+                    </button>
+
+                    <div x-show="historyOpen" x-cloak class="fixed inset-x-3 top-16 z-50 overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-2xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-96">
+                        <div class="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs">
+                            <div>
+                                <span class="font-bold text-slate-900">Recent History (Last 2 Days)</span>
+                                <span class="ml-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800">{{ $adminRecentHistoryCount ?? 0 }}</span>
+                            </div>
+                            <a href="{{ route('admin.audit-logs') }}" class="font-semibold text-violet-700 hover:underline">Full Audit →</a>
+                        </div>
+
+                        <div class="flex items-center gap-1 border-b border-slate-100 bg-white px-3 py-1.5 text-[10px] font-bold">
+                            <button type="button" @click="historyTab = 'all'" :class="historyTab === 'all' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'" class="rounded-md px-2 py-0.5 transition">All</button>
+                            <button type="button" @click="historyTab = 'stages'" :class="historyTab === 'stages' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'" class="rounded-md px-2 py-0.5 transition">Stages</button>
+                            <button type="button" @click="historyTab = 'rejected'" :class="historyTab === 'rejected' ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'" class="rounded-md px-2 py-0.5 transition">Rejected</button>
+                            <button type="button" @click="historyTab = 'transfers'" :class="historyTab === 'transfers' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'" class="rounded-md px-2 py-0.5 transition">Transfers</button>
+                        </div>
+
+                        <div class="max-h-96 divide-y divide-slate-100 overflow-y-auto text-xs">
+                            @forelse($adminRecentHistory ?? [] as $item)
+                                @php
+                                    $badgeTone = match ($item['category']) {
+                                        'rejected' => 'bg-rose-100 text-rose-700 border-rose-200',
+                                        'transfers' => 'bg-indigo-100 text-indigo-700 border-indigo-200',
+                                        'stages' => $item['event'] === 'candidate_restored'
+                                            ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                                            : 'bg-violet-100 text-violet-700 border-violet-200',
+                                        default => 'bg-slate-100 text-slate-700 border-slate-200',
+                                    };
+                                @endphp
+                                <div x-show="historyTab === 'all' || historyTab === '{{ $item['category'] }}'"
+                                     class="space-y-1 px-3.5 py-2.5 transition hover:bg-slate-50/80">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="inline-flex items-center rounded border px-1.5 py-0.5 text-[9px] font-extrabold uppercase {{ $badgeTone }}">
+                                            {{ $item['badge'] }}
+                                        </span>
+                                        <span class="shrink-0 text-[10px] text-slate-400" title="{{ $item['time_exact'] }}">
+                                            {{ $item['time_exact'] }} · {{ $item['time_ago'] }}
+                                        </span>
+                                    </div>
+                                    <div class="text-[11px] font-bold text-slate-900">
+                                        @if($item['candidate_name'] && $item['candidate_url'])
+                                            <a href="{{ $item['candidate_url'] }}" class="text-violet-700 hover:underline">{{ $item['candidate_name'] }}</a>
+                                            <span class="font-normal text-slate-400">—</span>
+                                        @elseif($item['candidate_name'])
+                                            <span>{{ $item['candidate_name'] }}</span>
+                                            <span class="font-normal text-slate-400">—</span>
+                                        @endif
+                                        <span>{{ $item['title'] }}</span>
+                                    </div>
+                                    @if(!empty($item['description']))
+                                        <p class="line-clamp-2 text-[11px] text-slate-600">{{ $item['description'] }}</p>
+                                    @endif
+                                    <div class="text-[10px] font-medium text-slate-400">
+                                        By <span class="font-semibold text-slate-600">{{ $item['actor'] }}</span>
+                                    </div>
+                                </div>
+                            @empty
+                                <div class="px-4 py-6 text-center text-slate-400">No candidate changes in the last 2 days.</div>
+                            @endforelse
+                        </div>
+                    </div>
+                </div>
+            @endif
+
             <!-- Notifications Bell -->
             <a href="{{ route('notifications.index') }}" class="topbar-icon-btn" title="Alerts & Notifications">
                 <x-icon name="bell" class="size-5" />

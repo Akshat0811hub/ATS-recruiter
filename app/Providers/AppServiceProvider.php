@@ -2,7 +2,9 @@
 
 namespace App\Providers;
 
+use App\Models\ActivityLog;
 use App\Models\AtsNotification;
+use App\Models\Candidate;
 use App\Models\SystemSetting;
 use App\Models\User;
 use App\Services\RecruitmentAccess;
@@ -94,10 +96,76 @@ class AppServiceProvider extends ServiceProvider
                 }
             }
 
+            $adminRecentHistory = collect();
+            if ($authUser && $authUser->isSuperAdmin()) {
+                try {
+                    $recentLogs = ActivityLog::with('user:id,name')
+                        ->where('created_at', '>=', now()->subDays(2))
+                        ->orderByDesc('created_at')
+                        ->limit(40)
+                        ->get();
+
+                    $candidateIds = $recentLogs
+                        ->where('subject_type', Candidate::class)
+                        ->pluck('subject_id')
+                        ->filter()
+                        ->unique()
+                        ->values();
+
+                    $candidateMap = $candidateIds->isNotEmpty()
+                        ? Candidate::withTrashed()
+                            ->whereIn('id', $candidateIds)
+                            ->get(['id', 'full_name', 'deleted_at'])
+                            ->keyBy('id')
+                        : collect();
+
+                    $adminRecentHistory = $recentLogs->map(function (ActivityLog $log) use ($candidateMap): array {
+                        $candidate = $log->subject_type === Candidate::class
+                            ? $candidateMap->get($log->subject_id)
+                            : null;
+
+                        $category = match ($log->event) {
+                            'rejected_from_job' => 'rejected',
+                            'candidate_transferred' => 'transfers',
+                            'stage_changed', 'candidate_restored' => 'stages',
+                            default => 'other',
+                        };
+
+                        $badgeLabel = match ($log->event) {
+                            'rejected_from_job' => 'Rejected',
+                            'candidate_transferred' => 'Transferred',
+                            'candidate_restored' => 'Restored',
+                            'stage_changed' => 'Stage',
+                            'candidate_created' => 'Added',
+                            'candidate_updated' => 'Updated',
+                            default => ucfirst(str_replace('_', ' ', (string) $log->event)),
+                        };
+
+                        return [
+                            'id' => $log->id,
+                            'event' => $log->event,
+                            'category' => $category,
+                            'badge' => $badgeLabel,
+                            'actor' => $log->user?->name ?? 'System',
+                            'candidate_name' => $candidate?->full_name,
+                            'candidate_url' => ($candidate && ! $candidate->trashed()) ? route('candidates.show', $candidate->id) : null,
+                            'title' => $log->title,
+                            'description' => $log->description,
+                            'time_ago' => $log->created_at?->diffForHumans() ?? '',
+                            'time_exact' => $log->created_at?->timezone('Asia/Kolkata')->format('j M, g:i A') ?? '',
+                        ];
+                    })->values();
+                } catch (\Throwable) {
+                    $adminRecentHistory = collect();
+                }
+            }
+
             $view->with([
                 'unreadNotificationsCount' => $unreadCount,
                 'onlineUsers' => $onlineUsers,
                 'onlineUsersCount' => $onlineUsers->count(),
+                'adminRecentHistory' => $adminRecentHistory,
+                'adminRecentHistoryCount' => $adminRecentHistory->count(),
                 'viewAsUser' => $viewAsUser,
                 'effectiveUser' => $effectiveUser,
             ]);

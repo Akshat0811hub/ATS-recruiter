@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\ActivityLog;
 use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\CandidateSkill;
@@ -270,5 +271,41 @@ class RejectedCandidateRemovalTest extends TestCase
         $this->assertSoftDeleted('candidate_applications', ['id' => $this->appA->id]);
         $this->assertDatabaseHas('candidates', ['id' => $this->candidate->id, 'full_name' => 'Neha Rejectable']);
         $this->assertDatabaseHas('candidate_applications', ['id' => $this->appB->id, 'deleted_at' => null]);
+    }
+
+    public function test_topbar_shows_last_2_days_candidate_history_to_admin_only(): void
+    {
+        ActivityLog::create([
+            'user_id' => $this->recruiter->id,
+            'subject_type' => Candidate::class,
+            'subject_id' => $this->candidate->id,
+            'event' => 'stage_changed',
+            'title' => 'Moved to Round 2 Today',
+            'description' => 'Cleared Round 1 technical discussion',
+            'created_at' => now()->subHours(6),
+        ]);
+
+        ActivityLog::create([
+            'user_id' => $this->recruiter->id,
+            'subject_type' => Candidate::class,
+            'subject_id' => $this->candidate->id,
+            'event' => 'stage_changed',
+            'title' => 'Ancient 5-Day-Old Change',
+            'description' => 'Should not appear in 2-day dropdown',
+            'created_at' => now()->subDays(5),
+        ]);
+
+        $this->actingAs($this->superAdmin)
+            ->get(route('jobs.show', $this->jobA))
+            ->assertOk()
+            ->assertSee('Recent History (Last 2 Days)')
+            ->assertSee('Moved to Round 2 Today')
+            ->assertSee('Neha Rejectable')
+            ->assertDontSee('Ancient 5-Day-Old Change');
+
+        $this->actingAs($this->recruiter)
+            ->get(route('jobs.show', $this->jobA))
+            ->assertOk()
+            ->assertDontSee('Recent History (Last 2 Days)');
     }
 }

@@ -302,6 +302,18 @@ class PipelineService
                 $reason ?? 'Restored to job from rejected history'
             );
 
+            if ($lockedApp->candidate) {
+                $jobLabel = $lockedApp->jobRequirement
+                    ? "{$lockedApp->jobRequirement->title} ({$lockedApp->jobRequirement->job_code})"
+                    : "Job #{$lockedApp->job_requirement_id}";
+                AuditService::recordActivity(
+                    $lockedApp->candidate,
+                    'candidate_restored',
+                    "Restored to {$jobLabel} (".CandidateApplication::allStages()[$restoreStage].')',
+                    $reason ?? 'Restored to job from rejected history'
+                );
+            }
+
             AuditService::log(
                 'pipeline.application_restored',
                 $lockedApp,
