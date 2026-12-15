@@ -145,6 +145,9 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/pipeline', [RecruitmentOperationController::class, 'pipeline'])->name('pipeline.index');
         Route::post('/applications/{application}/transition', [RecruitmentOperationController::class, 'transitionStage'])->name('applications.transition');
         Route::patch('/applications/{application}/job-status', [RecruitmentOperationController::class, 'updateJobStatus'])->name('applications.job-status.update');
+        Route::post('/applications/{application}/transfer', [RecruitmentOperationController::class, 'transferCandidate'])
+            ->middleware('role_or_permission:super_admin,team_leader')
+            ->name('applications.transfer');
 
         // Interviews & Unlimited Rounds
         Route::get('/interviews', [InterviewController::class, 'index'])->name('interviews.index');

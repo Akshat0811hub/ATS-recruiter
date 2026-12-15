@@ -495,7 +495,15 @@ class JobRequirementController extends Controller
             ->withCount('jobAssignments')
             ->get();
 
-        return view('jobs.show', compact('job', 'recruiters'));
+        $transferTargets = $user->hasRole(['super_admin', 'team_leader'])
+            ? User::with('role')
+                ->where('is_active', true)
+                ->whereHas('role', fn ($q) => $q->whereIn('slug', ['super_admin', 'manager', 'team_leader', 'recruiter']))
+                ->orderBy('name')
+                ->get(['id', 'name', 'email', 'role_id', 'designation'])
+            : collect();
+
+        return view('jobs.show', compact('job', 'recruiters', 'transferTargets'));
     }
 
     public function update(Request $request, JobRequirement $job)

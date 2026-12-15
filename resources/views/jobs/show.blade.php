@@ -6,6 +6,7 @@
 @php
     $effUser = $effectiveUser ?? auth()->user();
     $canMoveStage = $effUser->canMovePipelineStages();
+    $canTransferCandidate = $effUser->hasRole(['super_admin', 'team_leader']);
     $round1Def = $job->interviewRoundDefinitions->firstWhere('round_number', 1) ?? $job->interviewRoundDefinitions->get(0);
     $round2Def = $job->interviewRoundDefinitions->firstWhere('round_number', 2) ?? $job->interviewRoundDefinitions->get(1);
     $stageColumns = [
@@ -206,6 +207,7 @@
     resumeModal: null,
     deleteCandidateTarget: null,
     scheduleModal: null,
+    transferModal: null,
     joiningFormAppId: null,
     resignFormAppId: null,
     jobStatusFormAppId: null,
@@ -237,6 +239,19 @@
         { val: '17:30', label: '05:30 PM' },
         { val: '18:00', label: '06:00 PM' },
     ],
+
+    openTransferModal(app) {
+        if (!app) return;
+        this.transferModal = {
+            app_id: app.app_id,
+            full_name: app.full_name,
+            stage_label: app.stage_label,
+            recruiter_id: app.recruiter_id,
+            recruiter_name: app.recruiter_name,
+            target_user_id: '',
+            reason: '',
+        };
+    },
 
     openScheduleModal(app) {
         if (!app) return;
@@ -781,6 +796,13 @@
                                 EDIT PROFILE
                             </button>
                             <a :href="selectedApp.profile_url" class="text-sky-600 hover:underline">FULL PROFILE</a>
+                            @if($canTransferCandidate)
+                                <button type="button"
+                                        @click="openTransferModal(selectedApp)"
+                                        class="text-indigo-600 hover:underline">
+                                    ⇄ TRANSFER
+                                </button>
+                            @endif
                         </div>
                         <div class="flex items-center gap-2.5">
                             @if($canMoveStage)
@@ -1387,6 +1409,82 @@
             </div>
         </template>
     </div>
+
+    {{-- Transfer Candidate Modal (Super Admin & Team Leader Only) --}}
+    @if($canTransferCandidate)
+        <div x-show="transferModal !== null"
+             x-cloak
+             @keydown.escape.window="transferModal = null"
+             class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]">
+            <template x-if="transferModal">
+                <div @click.outside="transferModal = null"
+                     class="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+                    <div class="flex items-center justify-between border-b border-slate-200 bg-indigo-50/70 px-5 py-3.5">
+                        <div>
+                            <h3 class="text-sm font-bold text-slate-900">Transfer Candidate</h3>
+                            <p class="mt-0.5 text-[11px] text-slate-600" x-text="transferModal.full_name + ' · ' + transferModal.stage_label"></p>
+                        </div>
+                        <button type="button"
+                                @click="transferModal = null"
+                                class="flex size-7 items-center justify-center rounded-full bg-white text-slate-500 shadow-2xs hover:bg-slate-100 hover:text-slate-800"
+                                title="Close">✕</button>
+                    </div>
+
+                    <form method="POST"
+                          :action="'{{ url('/applications') }}/' + transferModal.app_id + '/transfer'"
+                          class="space-y-4 p-5 text-xs">
+                        @csrf
+
+                        <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                            Current Owner: <strong class="text-slate-900" x-text="transferModal.recruiter_name"></strong>
+                        </div>
+
+                        <div>
+                            <label class="mb-1.5 block font-bold text-slate-700">
+                                Transfer To <span class="text-rose-600">*</span>
+                            </label>
+                            <select name="target_user_id"
+                                    x-model="transferModal.target_user_id"
+                                    required
+                                    class="field text-xs">
+                                <option value="">Select Recruiter / TL / Admin...</option>
+                                @foreach(($transferTargets ?? collect()) as $target)
+                                    <option value="{{ $target->id }}"
+                                            :disabled="Number(transferModal.recruiter_id) === {{ $target->id }}">
+                                        {{ $target->name }} ({{ $target->role?->name ?? 'Team Member' }})
+                                    </option>
+                                @endforeach
+                            </select>
+                            <p class="mt-1 text-[10px] text-slate-500">
+                                The selected team member will immediately receive access to this job and candidate.
+                            </p>
+                        </div>
+
+                        <div>
+                            <label class="mb-1.5 block font-bold text-slate-700">Transfer Note (Optional)</label>
+                            <textarea name="reason"
+                                      x-model="transferModal.reason"
+                                      rows="2"
+                                      placeholder="e.g. Please handle Round 2 interview coordination..."
+                                      class="field text-xs"></textarea>
+                        </div>
+
+                        <div class="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+                            <button type="button"
+                                    @click="transferModal = null"
+                                    class="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50">
+                                Cancel
+                            </button>
+                            <button type="submit"
+                                    class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700">
+                                ⇄ Transfer Candidate
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </template>
+        </div>
+    @endif
 
     {{-- Reusable IntelloHire Edit Candidate Modal (Screenshots 3 & 4) --}}
     @include('candidates.partials.edit-modal')

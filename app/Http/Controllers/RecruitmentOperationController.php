@@ -10,6 +10,7 @@ use App\Models\Client;
 use App\Models\ClientFeedback;
 use App\Models\ClientSubmission;
 use App\Models\CommunicationRecord;
+use App\Models\JobAssignment;
 use App\Models\JobRequirement;
 use App\Models\Offer;
 use App\Models\ScreeningRecord;
@@ -691,5 +692,158 @@ class RecruitmentOperationController extends Controller
 
             return back()->withErrors(['pipeline' => $e->getMessage()]);
         }
+    }
+
+    public function transferCandidate(Request $request, CandidateApplication $application)
+    {
+        $actor = Auth::user();
+        $effectiveUser = RecruitmentAccess::effectiveUser() ?? $actor;
+
+        if (! $actor || ! $actor->hasRole(['super_admin', 'team_leader']) || ! $effectiveUser?->hasRole(['super_admin', 'team_leader'])) {
+            abort(403, 'Only Admin and Team Leaders can transfer candidates.');
+        }
+
+        RecruitmentAccess::authorize($application);
+
+        $data = $request->validate([
+            'target_user_id' => ['required', 'integer', 'exists:users,id'],
+            'reason' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $targetUser = User::with('role')
+            ->where('is_active', true)
+            ->find($data['target_user_id']);
+
+        if (! $targetUser || ! in_array($targetUser->roleSlug(), ['super_admin', 'manager', 'team_leader', 'recruiter'], true)) {
+            return back()->withErrors(['target_user_id' => 'Please select an active team member to transfer this candidate to.']);
+        }
+
+        if ((int) $application->recruiter_id === (int) $targetUser->id) {
+            $candidateName = $application->candidate?->full_name ?? 'Candidate';
+
+            return back()->withErrors(['target_user_id' => "{$candidateName} is already assigned to {$targetUser->name}."]);
+        }
+
+        $transferReason = trim((string) ($data['reason'] ?? ''));
+
+        $transferred = DB::transaction(function () use ($application, $targetUser, $actor, $transferReason): CandidateApplication {
+            $locked = CandidateApplication::with([
+                'candidate',
+                'jobRequirement',
+                'recruiter',
+                'clientSubmission',
+                'offer',
+                'joiningRecord',
+                'placement',
+            ])->lockForUpdate()->findOrFail($application->id);
+
+            $previousRecruiterId = $locked->recruiter_id;
+            $previousOwnerName = $locked->recruiter?->name ?? 'Unassigned';
+
+            $locked->update([
+                'recruiter_id' => $targetUser->id,
+                'lock_version' => $locked->lock_version + 1,
+            ]);
+
+            if ($locked->candidate) {
+                $locked->candidate->update([
+                    'assigned_recruiter_id' => $targetUser->id,
+                ]);
+            }
+
+            if ($locked->clientSubmission) {
+                $locked->clientSubmission->update(['recruiter_id' => $targetUser->id]);
+            }
+
+            if ($locked->offer) {
+                $locked->offer->update(['recruiter_id' => $targetUser->id]);
+            }
+
+            if ($locked->joiningRecord) {
+                $locked->joiningRecord->update(['recruiter_id' => $targetUser->id]);
+            }
+
+            if ($locked->placement) {
+                $locked->placement->update(['recruiter_id' => $targetUser->id]);
+            }
+
+            if ($targetUser->hasRole(['recruiter', 'team_leader', 'manager'])) {
+                $existingAssignment = JobAssignment::where('job_requirement_id', $locked->job_requirement_id)
+                    ->where('recruiter_id', $targetUser->id)
+                    ->first();
+
+                if (! $existingAssignment) {
+                    JobAssignment::create([
+                        'job_requirement_id' => $locked->job_requirement_id,
+                        'recruiter_id' => $targetUser->id,
+                        'assigned_by' => $actor->id,
+                        'is_primary' => false,
+                        'status' => 'active',
+                        'assigned_at' => now(),
+                        'reassigned_at' => now(),
+                        'notes' => 'Auto-assigned via candidate transfer',
+                    ]);
+                } elseif ($existingAssignment->status !== 'active') {
+                    $existingAssignment->update([
+                        'status' => 'active',
+                        'assigned_by' => $actor->id,
+                        'reassigned_at' => now(),
+                    ]);
+                }
+            }
+
+            $historyNote = "Transferred from {$previousOwnerName} to {$targetUser->name}"
+                .($transferReason !== '' ? " — {$transferReason}" : '');
+
+            AuditService::recordStatusTransition(
+                $locked,
+                $locked->pipeline_stage,
+                $locked->pipeline_stage,
+                $historyNote,
+                [
+                    'event' => 'candidate_transferred',
+                    'from_user_id' => $previousRecruiterId,
+                    'to_user_id' => $targetUser->id,
+                ]
+            );
+
+            AuditService::log(
+                'application.transferred',
+                $locked,
+                $locked->id,
+                ['recruiter_id' => $previousRecruiterId, 'recruiter_name' => $previousOwnerName],
+                ['recruiter_id' => $targetUser->id, 'recruiter_name' => $targetUser->name],
+                $transferReason !== '' ? $transferReason : null
+            );
+
+            if ($locked->candidate) {
+                AuditService::recordActivity(
+                    $locked->candidate,
+                    'candidate_transferred',
+                    "Candidate transferred to {$targetUser->name}",
+                    $historyNote
+                );
+            }
+
+            return $locked;
+        });
+
+        $candidateName = $transferred->candidate?->full_name ?? 'Candidate';
+        $jobTitle = $transferred->jobRequirement?->title ?? 'Job Requirement';
+
+        if ($targetUser->id !== $actor->id) {
+            AtsNotification::sendToUser(
+                $targetUser->id,
+                "Candidate Transferred: {$candidateName}",
+                "{$actor->name} transferred {$candidateName} to you for {$jobTitle}."
+                    .($transferReason !== '' ? " Note: {$transferReason}" : ''),
+                'candidate_transferred',
+                route('jobs.show', $transferred->job_requirement_id)
+            );
+        }
+
+        return back()
+            ->with('success', "{$candidateName} transferred to {$targetUser->name}.")
+            ->with('selected_app_id', $transferred->id);
     }
 }
