@@ -687,7 +687,7 @@ class RecruitmentOperationController extends Controller
             if ($wasRemoved) {
                 $candidateName = $updated->candidate?->full_name ?? 'Candidate';
 
-                return back()->with('success', "{$candidateName} rejected and removed from this job (still saved in ATS Talent Pool).");
+                return back()->with('success', "{$candidateName} rejected and removed from active job board (still in ATS & viewable in Date Filter to restore anytime).");
             }
 
             return back()
@@ -856,5 +856,36 @@ class RecruitmentOperationController extends Controller
         return back()
             ->with('success', "{$candidateName} transferred to {$targetUser->name}.")
             ->with('selected_app_id', $transferred->id);
+    }
+
+    public function restoreApplication(Request $request, CandidateApplication $application)
+    {
+        $effectiveUser = RecruitmentAccess::effectiveUser() ?? Auth::user();
+        if (! $effectiveUser || ! $effectiveUser->canMovePipelineStages()) {
+            abort(403, 'You do not have permission to restore candidates into this job.');
+        }
+
+        $authorized = RecruitmentAccess::scope(CandidateApplication::withTrashed())
+            ->whereKey($application->id)
+            ->exists();
+
+        if (! $authorized) {
+            abort(403, 'This candidate application is outside your assigned workspace.');
+        }
+
+        $data = $request->validate([
+            'target_stage' => ['nullable', 'string'],
+            'reason' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $restored = $this->pipelineService->restoreRejectedApplication(
+            $application,
+            $data['target_stage'] ?? null,
+            $data['reason'] ?? null
+        );
+
+        return back()
+            ->with('success', "{$restored->candidate?->full_name} restored to [{$restored->stageLabel()}].")
+            ->with('selected_app_id', $restored->id);
     }
 }

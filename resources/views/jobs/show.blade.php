@@ -97,8 +97,12 @@
         ];
     };
 
-    $appCards = $job->applications->map(function ($app) use ($buildCandidateEditPayload, $stageColumns, $inactiveStages, $job) {
+    $allTrackedApplications = $job->applications->concat($rejectedHistoryApps ?? collect());
+
+    $appCards = $allTrackedApplications->map(function ($app) use ($buildCandidateEditPayload, $stageColumns, $inactiveStages, $job) {
         $cand = $app->candidate;
+        $isTrashed = method_exists($app, 'trashed') && $app->trashed();
+        $isRejected = $isTrashed || in_array($app->pipeline_stage, ['rejected', 'internal_rejected', 'client_rejected'], true);
         $col = collect($stageColumns)->first(fn ($c) => in_array($app->pipeline_stage, $c['stages'], true));
         $pipelineColumn = $col['key'] ?? 'leads';
         $joining = $app->joiningRecord;
@@ -139,7 +143,7 @@
             'notes' => $app->offer?->negotiation_notes,
         ], $app->job_status_details ?? []);
 
-        $isActiveCard = ! in_array($app->pipeline_stage, $inactiveStages, true);
+        $isActiveCard = ! $isTrashed && ! in_array($app->pipeline_stage, $inactiveStages, true);
         $prevStage = $col['prev'] ?? null;
         $prevLabel = $col['prev_label'] ?? null;
 
@@ -150,7 +154,12 @@
             $restoreCol = collect($stageColumns)->first(fn ($c) => in_array($restoreStage, $c['stages'], true));
             $prevStage = $restoreStage;
             $prevLabel = $restoreCol['label'] ?? (\App\Models\CandidateApplication::allStages()[$restoreStage] ?? 'Candidate Leads');
+            if ($isRejected && $restoreCol) {
+                $pipelineColumn = $restoreCol['key'];
+            }
         }
+
+        $activityTime = $app->deleted_at ?? $app->stage_updated_at ?? $app->updated_at ?? $app->created_at;
 
         return [
             'app_id' => $app->id,
@@ -160,9 +169,17 @@
             'next_stage' => $col['next'] ?? 'screened',
             'prev_stage' => $prevStage,
             'prev_label' => $prevLabel,
-            'column' => $jobStatus['in_column'] ? 'job-status' : $pipelineColumn,
+            'column' => (! $isRejected && $jobStatus['in_column']) ? 'job-status' : $pipelineColumn,
             'pipeline_column' => $pipelineColumn,
             'is_active' => $isActiveCard,
+            'is_rejected' => $isRejected,
+            'is_trashed' => $isTrashed,
+            'rejected_label' => $isRejected ? ($activityTime?->timezone('Asia/Kolkata')->format('jS M') ?? '') : '',
+            'rejected_full' => $isRejected ? ($activityTime?->timezone('Asia/Kolkata')->format('j M Y, g:i A') ?? '') : '',
+            'rejection_reason' => $app->rejection_reason ?? '',
+            'restore_url' => route('applications.restore', $app),
+            'created_timestamp' => $app->created_at?->getTimestampMs() ?? 0,
+            'activity_timestamp' => $activityTime?->getTimestampMs() ?? 0,
             'job_status' => $jobStatus,
             'job_status_url' => route('applications.job-status.update', $app),
             'joining_completed' => $joiningCompleted,
@@ -220,6 +237,7 @@
     showDroppedPanel: false,
     onlyActive: true,
     filterRecruiter: '',
+    dateFilter: @js(in_array(request()->query('date_filter'), ['7d', '14d', '1m', '12m'], true) ? request()->query('date_filter') : ''),
     editCandidate: null,
     resumeModal: null,
     deleteCandidateTarget: null,
@@ -316,8 +334,8 @@
                 return;
             }
         }
-        const firstActive = this.apps.find(a => a.is_active) || this.apps[0] || null;
-        const targetCard = this.apps.find(a => a.app_id === this.selectedApplicationId) || firstActive;
+        const firstActive = this.apps.find(a => a.is_active && !a.is_trashed) || this.apps.find(a => !a.is_trashed) || null;
+        const targetCard = this.apps.find(a => a.app_id === this.selectedApplicationId && (!a.is_trashed || this.dateFilter !== '')) || firstActive;
         if (targetCard) {
             this.selectCard(targetCard);
         }
@@ -389,18 +407,49 @@
         this.jobStatusFormAppId = null;
     },
 
+    dateFilterCutoffMs() {
+        const dayMs = 24 * 60 * 60 * 1000;
+        const daysMap = { '7d': 7, '14d': 14, '1m': 30, '12m': 365 };
+        const days = daysMap[this.dateFilter] || null;
+        return days ? (Date.now() - (days * dayMs)) : null;
+    },
+
+    matchesDateFilter(card) {
+        const cutoff = this.dateFilterCutoffMs();
+        if (cutoff === null) {
+            return !card.is_trashed;
+        }
+        const ts = Math.max(Number(card.created_timestamp || 0), Number(card.activity_timestamp || 0));
+        return ts >= cutoff;
+    },
+
     filteredByCol(colKey) {
+        const usingDateFilter = this.dateFilter !== '';
         return this.apps.filter(a => {
             if (a.column !== colKey) return false;
-            if (this.onlyActive && !a.is_active && colKey !== 'job-status') return false;
             if (this.filterRecruiter && String(a.recruiter_id) !== String(this.filterRecruiter)) return false;
+            if (!this.matchesDateFilter(a)) return false;
+            if (!usingDateFilter && this.onlyActive && !a.is_active && colKey !== 'job-status') return false;
             return true;
         });
     },
 
+    dateFilterStats() {
+        const matching = this.apps.filter(a => {
+            if (this.filterRecruiter && String(a.recruiter_id) !== String(this.filterRecruiter)) return false;
+            return this.matchesDateFilter(a);
+        });
+        const rejected = matching.filter(a => a.is_rejected).length;
+        return {
+            total: matching.length,
+            active: matching.length - rejected,
+            rejected: rejected,
+        };
+    },
+
     inactiveCards() {
         return this.apps.filter(a => {
-            if (a.is_active || a.column === 'job-status') return false;
+            if (a.is_trashed || a.is_active || a.column === 'job-status') return false;
             if (this.filterRecruiter && String(a.recruiter_id) !== String(this.filterRecruiter)) return false;
             return true;
         });
@@ -502,6 +551,22 @@
                         @endif
                     @endforeach
                 </select>
+                <select x-model="dateFilter"
+                        aria-label="Filter candidates by time period"
+                        class="rounded border border-violet-200 bg-violet-50 px-2.5 py-0.5 text-[11px] font-semibold text-violet-800">
+                    <option value="">📅 Current Job Candidates</option>
+                    <option value="7d">📅 Past 7 Days (Active + Rejected)</option>
+                    <option value="14d">📅 Past 2 Weeks (Active + Rejected)</option>
+                    <option value="1m">📅 Past 1 Month (Active + Rejected)</option>
+                    <option value="12m">📅 Past 12 Months (Active + Rejected)</option>
+                </select>
+                <span x-show="dateFilter !== ''" x-cloak class="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-2.5 py-0.5 text-[10px] font-bold text-violet-800">
+                    <span x-text="'Total: ' + dateFilterStats().total"></span>
+                    <span class="text-slate-300">·</span>
+                    <span class="text-emerald-700" x-text="'Active: ' + dateFilterStats().active"></span>
+                    <span class="text-slate-300">·</span>
+                    <span class="text-rose-700" x-text="'Rejected: ' + dateFilterStats().rejected"></span>
+                </span>
             </div>
         </div>
 
@@ -698,20 +763,25 @@
                         <div class="border-b border-slate-100 px-4 py-3 text-center">
                             <div class="truncate text-xs font-bold text-slate-800">{{ $col['label'] }}</div>
                             <span class="mt-1 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600"
-                                  x-text="filteredByCol('{{ $col['key'] }}').length">{{ $appCards->where('column', $col['key'])->filter(fn ($card) => $card['is_active'] || $col['key'] === 'job-status')->count() }}</span>
+                                  x-text="filteredByCol('{{ $col['key'] }}').length">{{ $appCards->where('column', $col['key'])->filter(fn ($card) => ! $card['is_trashed'] && ($card['is_active'] || $col['key'] === 'job-status'))->count() }}</span>
                         </div>
 
                         <div class="min-h-[420px] space-y-3 p-3">
                             <template x-for="card in filteredByCol('{{ $col['key'] }}')" :key="card.app_id">
                                 <div draggable="false"
                                      @click="handleCardClick(card)"
-                                     class="w-full cursor-pointer rounded-lg border-t-2 bg-white p-3.5 text-left text-xs shadow-xs transition hover:shadow-md"
+                                     class="w-full cursor-pointer rounded-lg border-t-2 p-3.5 text-left text-xs shadow-xs transition hover:shadow-md"
                                      :class="[
-                                        card.is_resigned ? 'border-t-rose-500' : 'border-t-emerald-500',
+                                        (card.is_rejected || card.is_resigned) ? 'border-t-rose-500' : 'border-t-emerald-500',
+                                        card.is_rejected ? 'bg-rose-50/40' : 'bg-white',
                                         selectedApp && selectedApp.app_id === card.app_id
                                             ? 'border-x border-b border-violet-400 bg-violet-50/40 ring-1 ring-violet-300'
-                                            : 'border-x border-b border-slate-200'
+                                            : (card.is_rejected ? 'border-x border-b border-rose-200' : 'border-x border-b border-slate-200')
                                      ]">
+                                    <div x-show="card.is_rejected" x-cloak class="mb-2 inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-100 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-rose-700">
+                                        <span>✕ REJECTED</span>
+                                        <span x-show="card.rejected_label" x-text="'· ' + card.rejected_label" class="font-semibold"></span>
+                                    </div>
                                     <div class="flex items-center justify-between gap-1.5">
                                         <div class="min-w-0 truncate select-text font-bold text-slate-900"
                                              x-text="card.full_name"
@@ -815,6 +885,7 @@
                             <a :href="selectedApp.profile_url" class="text-sky-600 hover:underline">FULL PROFILE</a>
                             @if($canTransferCandidate)
                                 <button type="button"
+                                        x-show="!selectedApp.is_rejected"
                                         @click="openTransferModal(selectedApp)"
                                         class="text-indigo-600 hover:underline">
                                     ⇄ TRANSFER
@@ -823,7 +894,7 @@
                         </div>
                         <div class="flex items-center gap-2.5">
                             @if($canMoveStage)
-                                <form method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
+                                <form x-show="!selectedApp.is_rejected" method="POST" :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'">
                                     @csrf
                                     <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
                                     <input type="hidden" name="target_stage" value="on_hold">
@@ -924,9 +995,35 @@
                         </div>
                     </template>
 
+                    {{-- Rejected Candidate Banner & 1-Click Restore (Visible when viewing rejected history via Date Filter) --}}
+                    <div x-show="selectedApp.is_rejected" x-cloak class="space-y-3 rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 text-xs">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-bold uppercase text-white">✕ Rejected</span>
+                            <span x-show="selectedApp.rejected_full" class="text-[11px] font-medium text-rose-700" x-text="selectedApp.rejected_full"></span>
+                        </div>
+                        <p class="text-[11px] text-rose-800">
+                            This candidate was rejected from this job and stays saved in the ATS Talent Pool. You can restore them back into this job anytime.
+                        </p>
+                        <div x-show="selectedApp.rejection_reason" class="rounded-lg border border-rose-200 bg-white/80 px-2.5 py-2 text-[11px] text-slate-700">
+                            <span class="font-bold text-rose-700">Reason:</span>
+                            <span x-text="selectedApp.rejection_reason"></span>
+                        </div>
+                        @if($canMoveStage)
+                            <form method="POST" :action="selectedApp.restore_url" class="flex flex-wrap items-center gap-2">
+                                @csrf
+                                <input type="hidden" name="target_stage" :value="selectedApp.prev_stage || 'sourced'">
+                                <button type="submit"
+                                        class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700">
+                                    <span>↺ Restore Candidate to Job</span>
+                                    <span x-show="selectedApp.prev_label" class="font-medium opacity-90" x-text="'(' + selectedApp.prev_label + ')'"></span>
+                                </button>
+                            </form>
+                        @endif
+                    </div>
+
                     {{-- Screening Feedback 1-Click Buttons (Leads / Internal / Client Screening / Round 1 / Round 2) --}}
                     @if($canMoveStage)
-                        <div x-show="selectedApp.column !== 'job-status' && selectedApp.column !== 'joined' && !selectedApp.is_resigned" class="space-y-2">
+                        <div x-show="selectedApp.column !== 'job-status' && selectedApp.column !== 'joined' && !selectedApp.is_resigned && !selectedApp.is_rejected" class="space-y-2">
                             <div class="text-xs font-bold text-slate-800">Screening Feedback</div>
                             <div class="flex flex-wrap items-center gap-2">
                                 <template x-if="selectedApp.column === 'round_2'">
@@ -949,7 +1046,7 @@
 
                                 <form method="POST"
                                       :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'"
-                                      onsubmit="return confirm('Reject this candidate from this job? All data for this job will be removed, while the candidate profile stays in ATS Talent Pool.');">
+                                      onsubmit="return confirm('Reject this candidate from this job? They will be removed from the active job board, while remaining in ATS Talent Pool and restorable via Date Filters.');">
                                     @csrf
                                     <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
                                     <input type="hidden" name="target_stage" value="rejected">

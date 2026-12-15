@@ -197,7 +197,11 @@ class RecruitmentAccess
 
     public static function authorize(Model $record): void
     {
-        if (self::query($record::class)->whereKey($record->getKey())->exists()) {
+        $query = (method_exists($record, 'trashed') && $record->trashed())
+            ? self::scope($record::withTrashed())
+            : self::query($record::class);
+
+        if ($query->whereKey($record->getKey())->exists()) {
             return;
         }
 

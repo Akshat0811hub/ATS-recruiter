@@ -3,11 +3,8 @@
 namespace App\Services;
 
 use App\Models\AtsNotification;
-use App\Models\CallLog;
 use App\Models\CandidateApplication;
-use App\Models\CandidateNote;
-use App\Models\CommunicationRecord;
-use App\Models\StatusHistory;
+use App\Models\ScheduledWhatsAppMessage;
 use App\Models\Task;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -132,8 +129,9 @@ class PipelineService
     }
 
     /**
-     * Permanently remove a rejected candidate's data for a specific job while preserving
-     * the candidate's ATS Talent Pool profile and all applications on other jobs.
+     * Soft-remove a rejected candidate from a specific job while preserving:
+     * - the candidate's ATS Talent Pool profile and all applications on other jobs, and
+     * - the soft-deleted application record so it can be viewed in job date filters or restored/re-added cleanly.
      */
     public function removeRejectedApplicationFromJob(
         CandidateApplication $lockedApp,
@@ -156,36 +154,46 @@ class PipelineService
             $candidate->update(['assigned_recruiter_id' => $recruiterId]);
         }
 
-        // Remove all job-scoped records linked to this candidate application (never touches candidate profile/resumes/other jobs)
-        StatusHistory::where('trackable_type', CandidateApplication::class)
-            ->where('trackable_id', $appId)
-            ->delete();
+        // Cancel any pending scheduled WhatsApp messages for this rejected job application
+        ScheduledWhatsAppMessage::where('candidate_application_id', $appId)
+            ->where('status', 'pending')
+            ->update(['status' => 'cancelled']);
 
-        CallLog::where('candidate_application_id', $appId)
-            ->orWhere(function ($query) use ($candidateId, $jobId): void {
-                $query->where('candidate_id', $candidateId)
-                    ->where('job_requirement_id', $jobId);
-            })
-            ->delete();
+        // Cancel/uncount joining if previously counted towards vacancies
+        if ($hadCountedJoining && $lockedApp->joiningRecord) {
+            $lockedApp->joiningRecord->update([
+                'status' => 'joining_pending',
+                'vacancy_counted' => false,
+            ]);
+        }
 
-        Task::where('candidate_application_id', $appId)
-            ->orWhere(function ($query) use ($candidateId, $jobId): void {
-                $query->where('candidate_id', $candidateId)
-                    ->where('job_requirement_id', $jobId);
-            })
-            ->delete();
+        $jobStatus = $lockedApp->job_status_details;
+        if (is_array($jobStatus)) {
+            $jobStatus['in_column'] = false;
+        }
 
-        CandidateNote::where('candidate_id', $candidateId)
-            ->where('job_requirement_id', $jobId)
-            ->delete();
+        $lockedApp->update([
+            'job_status_details' => $jobStatus,
+            'pipeline_stage' => 'rejected',
+            'stage_updated_at' => now(),
+            'is_active' => false,
+            'rejection_reason' => $reason ?? $lockedApp->rejection_reason,
+            'stage_remarks' => $reason ?? $lockedApp->stage_remarks,
+            'lock_version' => $lockedApp->lock_version + 1,
+        ]);
 
-        CommunicationRecord::where('candidate_id', $candidateId)
-            ->where('job_requirement_id', $jobId)
-            ->delete();
+        AuditService::recordStatusTransition(
+            $lockedApp,
+            $previousStage,
+            'rejected',
+            $reason ?? "Rejected from job (previous stage: {$previousStage})"
+        );
 
-        // Force-delete the application row so FK cascades clean up screening_records, client_submissions,
-        // interview_records, offers, joining_records, placements, and scheduled_whatsapp_messages for this job only
-        $lockedApp->forceDelete();
+        // Soft-delete so it disappears from normal job board/table/share/counts, while remaining
+        // viewable in Job Date History Filters (7d / 14d / 1m / 12m) and restorable/re-addable anytime.
+        if (! $lockedApp->trashed()) {
+            $lockedApp->delete();
+        }
 
         if ($candidate) {
             $highestActiveStage = $this->resolveHighestCandidateStage($candidateId, 'sourced');
@@ -198,7 +206,7 @@ class PipelineService
                 $candidate,
                 'rejected_from_job',
                 "Rejected and removed from {$jobLabel}",
-                $reason ?? "Application {$appCode} rejected and deleted from job while keeping candidate in ATS."
+                $reason ?? "Application {$appCode} rejected and archived from job while keeping candidate in ATS."
             );
         }
 
@@ -219,6 +227,7 @@ class PipelineService
             [
                 'pipeline_stage' => 'rejected',
                 'removed_from_job' => true,
+                'soft_deleted' => true,
             ],
             $reason
         );
@@ -233,10 +242,77 @@ class PipelineService
             );
         }
 
-        $lockedApp->pipeline_stage = 'rejected';
         $lockedApp->setAttribute('removed_from_job', true);
 
         return $lockedApp;
+    }
+
+    /**
+     * Restore a previously rejected (soft-deleted) candidate application back into the job pipeline.
+     */
+    public function restoreRejectedApplication(
+        CandidateApplication $application,
+        ?string $targetStage = null,
+        ?string $reason = null
+    ): CandidateApplication {
+        return DB::transaction(function () use ($application, $targetStage, $reason): CandidateApplication {
+            $lockedApp = CandidateApplication::withTrashed()
+                ->with(['candidate', 'jobRequirement', 'statusHistory'])
+                ->lockForUpdate()
+                ->findOrFail($application->id);
+
+            $inactiveStages = array_merge(array_keys(CandidateApplication::ALTERNATIVE_STATES), [
+                'internal_rejected', 'client_rejected', 'interview_failed', 'offer_declined', 'candidate_dropped',
+            ]);
+
+            $restoreStage = $targetStage;
+            if (! $restoreStage || ! array_key_exists($restoreStage, CandidateApplication::MAIN_STAGES)) {
+                $lastActive = $lockedApp->statusHistory
+                    ->first(fn ($sh) => $sh->from_status && ! in_array($sh->from_status, $inactiveStages, true));
+                $restoreStage = $lastActive?->from_status;
+                if (! $restoreStage || ! array_key_exists($restoreStage, CandidateApplication::MAIN_STAGES)) {
+                    $restoreStage = 'sourced';
+                }
+            }
+
+            if ($lockedApp->trashed()) {
+                $lockedApp->restore();
+            }
+
+            $previousStage = $lockedApp->pipeline_stage;
+            $lockedApp->update([
+                'pipeline_stage' => $restoreStage,
+                'stage_updated_at' => now(),
+                'is_active' => true,
+                'stage_remarks' => $reason ?? 'Restored to job from rejected history',
+                'lock_version' => $lockedApp->lock_version + 1,
+            ]);
+
+            if ($lockedApp->candidate) {
+                $highestActiveStage = $this->resolveHighestCandidateStage($lockedApp->candidate_id, $restoreStage);
+                $lockedApp->candidate->update([
+                    'current_stage' => $highestActiveStage,
+                ]);
+            }
+
+            AuditService::recordStatusTransition(
+                $lockedApp,
+                $previousStage,
+                $restoreStage,
+                $reason ?? 'Restored to job from rejected history'
+            );
+
+            AuditService::log(
+                'pipeline.application_restored',
+                $lockedApp,
+                $lockedApp->id,
+                ['pipeline_stage' => $previousStage, 'trashed' => true],
+                ['pipeline_stage' => $restoreStage, 'trashed' => false],
+                $reason
+            );
+
+            return $lockedApp->fresh();
+        });
     }
 
     /**

@@ -2,21 +2,14 @@
 
 namespace Tests\Feature;
 
-use App\Models\CallLog;
 use App\Models\Candidate;
 use App\Models\CandidateApplication;
-use App\Models\CandidateNote;
 use App\Models\CandidateSkill;
 use App\Models\Client;
 use App\Models\ClientSubmission;
-use App\Models\CommunicationRecord;
-use App\Models\InterviewRecord;
 use App\Models\JobAssignment;
 use App\Models\JobRequirement;
 use App\Models\Role;
-use App\Models\ScreeningRecord;
-use App\Models\StatusHistory;
-use App\Models\Task;
 use App\Models\User;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -31,6 +24,8 @@ class RejectedCandidateRemovalTest extends TestCase
     protected User $superAdmin;
 
     protected User $recruiter;
+
+    protected User $otherRecruiter;
 
     protected Client $client;
 
@@ -58,6 +53,15 @@ class RejectedCandidateRemovalTest extends TestCase
             'role_id' => $recruiterRole->id,
             'name' => 'Recruiter Reject Test',
             'email' => 'rec501@orbitouch-hr.com',
+            'password' => Hash::make('OrbiTouch@2026!'),
+            'is_active' => true,
+        ]);
+
+        $this->otherRecruiter = User::create([
+            'employee_code' => 'ORB-REC-502',
+            'role_id' => $recruiterRole->id,
+            'name' => 'Other Recruiter',
+            'email' => 'rec502@orbitouch-hr.com',
             'password' => Hash::make('OrbiTouch@2026!'),
             'is_active' => true,
         ]);
@@ -99,6 +103,13 @@ class RejectedCandidateRemovalTest extends TestCase
                 'is_primary' => true,
                 'status' => 'active',
             ]);
+            JobAssignment::create([
+                'job_requirement_id' => $job->id,
+                'recruiter_id' => $this->otherRecruiter->id,
+                'assigned_by' => $this->superAdmin->id,
+                'is_primary' => false,
+                'status' => 'active',
+            ]);
         }
 
         $this->candidate = Candidate::create([
@@ -134,129 +145,33 @@ class RejectedCandidateRemovalTest extends TestCase
         ]);
     }
 
-    public function test_rejecting_candidate_deletes_all_data_for_that_job_but_preserves_candidate_in_ats_and_other_jobs(): void
+    public function test_rejecting_candidate_soft_removes_from_active_job_shows_in_date_filters_and_can_be_restored(): void
     {
-        ScreeningRecord::create([
-            'candidate_application_id' => $this->appA->id,
-            'candidate_id' => $this->candidate->id,
-            'job_requirement_id' => $this->jobA->id,
-            'recruiter_id' => $this->recruiter->id,
-            'communication_rating' => 4,
-            'screening_status' => 'passed',
-            'assessment_summary' => 'Passed initial screening for Job A',
-        ]);
-
-        ClientSubmission::create([
-            'submission_code' => 'SUB-REJ-001',
-            'candidate_application_id' => $this->appA->id,
-            'candidate_id' => $this->candidate->id,
-            'job_requirement_id' => $this->jobA->id,
-            'client_id' => $this->client->id,
-            'recruiter_id' => $this->recruiter->id,
-            'snapshot_candidate_name' => $this->candidate->full_name,
-            'screening_summary' => 'Submitted to client for Job A',
-            'client_decision' => 'pending',
-        ]);
-
-        InterviewRecord::create([
-            'candidate_application_id' => $this->appA->id,
-            'job_requirement_id' => $this->jobA->id,
-            'client_id' => $this->client->id,
-            'candidate_id' => $this->candidate->id,
-            'round_number' => 1,
-            'round_name' => 'Round - 1',
-            'interviewer_name' => 'Tech Lead',
-            'interview_date' => now()->addDay()->toDateString(),
-            'interview_time' => '11:00',
-            'scheduled_at' => now()->addDay()->setTime(11, 0),
-            'mode' => 'video',
-            'status' => 'scheduled',
-            'scheduled_by' => $this->recruiter->id,
-        ]);
-
-        CallLog::create([
-            'candidate_id' => $this->candidate->id,
-            'job_requirement_id' => $this->jobA->id,
-            'candidate_application_id' => $this->appA->id,
-            'recruiter_id' => $this->recruiter->id,
-            'called_at' => now(),
-            'outcome' => 'connected',
-            'discussion_summary' => 'Discussed Job A role',
-        ]);
-
-        Task::create([
-            'title' => 'Follow up for Job A',
-            'assigned_to' => $this->recruiter->id,
-            'created_by' => $this->recruiter->id,
-            'candidate_id' => $this->candidate->id,
-            'job_requirement_id' => $this->jobA->id,
-            'candidate_application_id' => $this->appA->id,
-            'due_date' => now()->addDay()->toDateString(),
-            'status' => 'pending',
-        ]);
-
-        $jobANote = CandidateNote::create([
-            'candidate_id' => $this->candidate->id,
-            'job_requirement_id' => $this->jobA->id,
-            'user_id' => $this->recruiter->id,
-            'note' => 'Job A specific note',
-        ]);
-
-        $generalNote = CandidateNote::create([
-            'candidate_id' => $this->candidate->id,
-            'job_requirement_id' => null,
-            'user_id' => $this->recruiter->id,
-            'note' => 'General ATS profile note',
-        ]);
-
-        CommunicationRecord::create([
-            'channel' => 'email',
-            'candidate_id' => $this->candidate->id,
-            'client_id' => $this->client->id,
-            'job_requirement_id' => $this->jobA->id,
-            'user_id' => $this->recruiter->id,
-            'subject' => 'Job A invite',
-            'summary' => 'Sent interview invite for Job A',
-        ]);
-
-        StatusHistory::create([
-            'trackable_type' => CandidateApplication::class,
-            'trackable_id' => $this->appA->id,
-            'from_status' => 'screened',
-            'to_status' => 'interview_scheduled',
-            'changed_by' => $this->recruiter->id,
-            'reason' => 'Shortlisted to Round 1',
-            'created_at' => now(),
-        ]);
-
-        // Reject candidate from Job A
         $this->actingAs($this->recruiter)
             ->post(route('applications.transition', $this->appA), [
                 'lock_version' => $this->appA->lock_version,
                 'target_stage' => 'rejected',
+                'reason' => 'Notice period too long',
             ])
             ->assertRedirect()
             ->assertSessionHas('success');
 
-        // All Job A data for this candidate is completely deleted
-        $this->assertDatabaseMissing('candidate_applications', ['id' => $this->appA->id]);
-        $this->assertDatabaseMissing('screening_records', ['candidate_application_id' => $this->appA->id]);
-        $this->assertDatabaseMissing('client_submissions', ['candidate_application_id' => $this->appA->id]);
-        $this->assertDatabaseMissing('interview_records', ['candidate_application_id' => $this->appA->id]);
-        $this->assertDatabaseMissing('call_logs', ['candidate_id' => $this->candidate->id, 'job_requirement_id' => $this->jobA->id]);
-        $this->assertDatabaseMissing('tasks', ['candidate_id' => $this->candidate->id, 'job_requirement_id' => $this->jobA->id]);
-        $this->assertDatabaseMissing('candidate_notes', ['id' => $jobANote->id]);
-        $this->assertDatabaseMissing('communication_records', ['candidate_id' => $this->candidate->id, 'job_requirement_id' => $this->jobA->id]);
-        $this->assertDatabaseMissing('status_history', ['trackable_type' => CandidateApplication::class, 'trackable_id' => $this->appA->id]);
+        // Soft-deleted (not permanently destroyed) so history & restore work seamlessly
+        $this->assertSoftDeleted('candidate_applications', ['id' => $this->appA->id]);
 
-        // Candidate is NO LONGER present in Job A views (tracker, table, share)
+        // Hidden from default active job board, table, and Share with Client
         $jobAResponse = $this->actingAs($this->recruiter)->get(route('jobs.show', $this->jobA))->assertOk();
         $this->assertCount(0, $jobAResponse->viewData('job')->applications);
+        $this->assertCount(1, $jobAResponse->viewData('rejectedHistoryApps'));
+        $jobAResponse->assertSee('Past 7 Days (Active + Rejected)');
+        $jobAResponse->assertSee('Past 2 Weeks (Active + Rejected)');
+        $jobAResponse->assertSee('Past 1 Month (Active + Rejected)');
+        $jobAResponse->assertSee('Past 12 Months (Active + Rejected)');
+        $jobAResponse->assertSee('✕ REJECTED', false);
 
-        // Fresh load without the one-time flash banner contains zero mention of the rejected candidate
-        $this->actingAs($this->recruiter)->get(route('jobs.show', $this->jobA))
-            ->assertOk()
-            ->assertDontSee('Neha Rejectable');
+        // Other recruiter does NOT see this recruiter's rejected candidate history
+        $otherResponse = $this->actingAs($this->otherRecruiter)->get(route('jobs.show', $this->jobA))->assertOk();
+        $this->assertCount(0, $otherResponse->viewData('rejectedHistoryApps'));
 
         $this->actingAs($this->recruiter)->get(route('jobs.table', $this->jobA))
             ->assertOk()
@@ -266,28 +181,60 @@ class RejectedCandidateRemovalTest extends TestCase
             ->assertOk()
             ->assertDontSee('Neha Rejectable');
 
-        // Candidate IS STILL present in ATS Talent Pool with skills & general notes intact
+        // Candidate remains fully present in ATS Talent Pool & untouched on Job B
         $this->assertDatabaseHas('candidates', ['id' => $this->candidate->id, 'full_name' => 'Neha Rejectable']);
-        $this->assertDatabaseHas('candidate_skills', ['candidate_id' => $this->candidate->id, 'skill_name' => 'Laravel']);
-        $this->assertDatabaseHas('candidate_notes', ['id' => $generalNote->id]);
         $this->assertSame('screened', $this->candidate->fresh()->current_stage);
+        $this->assertDatabaseHas('candidate_applications', ['id' => $this->appB->id, 'deleted_at' => null]);
 
         $this->actingAs($this->recruiter)->get(route('candidates.index'))
             ->assertOk()
             ->assertSee('Neha Rejectable');
 
-        $this->actingAs($this->recruiter)->get(route('candidates.show', $this->candidate))
-            ->assertOk()
-            ->assertSee('Neha Rejectable');
+        // Unauthorized recruiter cannot restore someone else's rejected application
+        $this->actingAs($this->otherRecruiter)
+            ->post(route('applications.restore', $this->appA))
+            ->assertForbidden();
 
-        // Candidate's application on Job B is 100% untouched
-        $this->assertDatabaseHas('candidate_applications', ['id' => $this->appB->id, 'pipeline_stage' => 'screened']);
-        $this->actingAs($this->recruiter)->get(route('jobs.show', $this->jobB))
-            ->assertOk()
-            ->assertSee('Neha Rejectable');
+        // Authorized recruiter can restore candidate right back to their previous stage (Round 1 / interview_scheduled)
+        $this->actingAs($this->recruiter)
+            ->post(route('applications.restore', $this->appA))
+            ->assertRedirect()
+            ->assertSessionHas('success')
+            ->assertSessionHas('selected_app_id', $this->appA->id);
+
+        $restored = CandidateApplication::findOrFail($this->appA->id);
+        $this->assertNull($restored->deleted_at);
+        $this->assertSame('interview_scheduled', $restored->pipeline_stage);
+        $this->assertTrue((bool) $restored->is_active);
     }
 
-    public function test_client_rejection_on_submission_removes_candidate_from_that_job_but_keeps_candidate_in_ats(): void
+    public function test_rejected_candidate_can_be_re_added_to_same_job_without_conflict(): void
+    {
+        $this->actingAs($this->recruiter)
+            ->post(route('applications.transition', $this->appA), [
+                'lock_version' => $this->appA->lock_version,
+                'target_stage' => 'rejected',
+            ])
+            ->assertRedirect();
+
+        $this->assertSoftDeleted('candidate_applications', ['id' => $this->appA->id]);
+
+        // Re-adding via /applications restores cleanly with zero duplicate constraint error
+        $this->actingAs($this->recruiter)
+            ->post(route('applications.store'), [
+                'candidate_id' => $this->candidate->id,
+                'job_requirement_id' => $this->jobA->id,
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        $readded = CandidateApplication::findOrFail($this->appA->id);
+        $this->assertNull($readded->deleted_at);
+        $this->assertSame('sourced', $readded->pipeline_stage);
+        $this->assertTrue((bool) $readded->is_active);
+    }
+
+    public function test_client_rejection_soft_removes_from_job_while_keeping_candidate_in_ats(): void
     {
         $submission = ClientSubmission::create([
             'submission_code' => 'SUB-REJ-002',
@@ -308,21 +255,20 @@ class RejectedCandidateRemovalTest extends TestCase
             ])
             ->assertRedirect();
 
-        $this->assertDatabaseMissing('candidate_applications', ['id' => $this->appA->id]);
-        $this->assertDatabaseMissing('client_submissions', ['id' => $submission->id]);
+        $this->assertSoftDeleted('candidate_applications', ['id' => $this->appA->id]);
         $this->assertDatabaseHas('candidates', ['id' => $this->candidate->id, 'full_name' => 'Neha Rejectable']);
-        $this->assertDatabaseHas('candidate_applications', ['id' => $this->appB->id]);
+        $this->assertDatabaseHas('candidate_applications', ['id' => $this->appB->id, 'deleted_at' => null]);
     }
 
-    public function test_cleanup_migration_removes_existing_rejected_applications_while_keeping_candidates_in_ats(): void
+    public function test_cleanup_migration_soft_deletes_existing_rejected_applications_while_keeping_candidates_in_ats(): void
     {
         $this->appA->update(['pipeline_stage' => 'rejected', 'is_active' => false]);
 
         $migration = require database_path('migrations/2026_12_15_120147_remove_existing_rejected_job_applications.php');
         $migration->up();
 
-        $this->assertDatabaseMissing('candidate_applications', ['id' => $this->appA->id]);
+        $this->assertSoftDeleted('candidate_applications', ['id' => $this->appA->id]);
         $this->assertDatabaseHas('candidates', ['id' => $this->candidate->id, 'full_name' => 'Neha Rejectable']);
-        $this->assertDatabaseHas('candidate_applications', ['id' => $this->appB->id]);
+        $this->assertDatabaseHas('candidate_applications', ['id' => $this->appB->id, 'deleted_at' => null]);
     }
 }

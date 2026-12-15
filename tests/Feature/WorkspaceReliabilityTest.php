@@ -577,31 +577,22 @@ class WorkspaceReliabilityTest extends TestCase
             'pipeline_stage' => 'screened',
         ]);
 
-        // Rejecting on Job B removes Job B application while preserving Candidate in ATS and active offer_accepted stage on Job A
+        // Rejecting on Job B soft-removes Job B application while preserving Candidate in ATS and active offer_accepted stage on Job A
         $this->actingAs($this->superAdmin);
         app(PipelineService::class)->transitionStage($appB, 'rejected', 'Client paused hiring');
 
-        $this->assertDatabaseMissing('candidate_applications', ['id' => $appB->id]);
+        $this->assertSoftDeleted('candidate_applications', ['id' => $appB->id]);
         $this->assertSame('offer_accepted', $cand->fresh()->current_stage);
         $notif = AtsNotification::where('notifiable_id', $this->recruiter1->id)->where('category', 'pipeline_update')->latest()->firstOrFail();
         $this->assertSame("/candidates/{$cand->id}", $notif->action_url);
         $this->actingAs($this->recruiter1)->get($notif->action_url)->assertOk();
 
-        // Candidate can be cleanly re-associated to Job B, and a soft-deleted application is cleanly restored without unique constraint error
+        // Soft-deleted rejected application is cleanly restored when re-associated instead of throwing unique constraint error
         $this->actingAs($this->recruiter1)->post('/applications', [
             'candidate_id' => $cand->id,
             'job_requirement_id' => $jobB->id,
         ])->assertSessionHasNoErrors();
-        $readdedAppB = CandidateApplication::where('candidate_id', $cand->id)
-            ->where('job_requirement_id', $jobB->id)
-            ->firstOrFail();
-
-        $readdedAppB->delete();
-        $this->actingAs($this->recruiter1)->post('/applications', [
-            'candidate_id' => $cand->id,
-            'job_requirement_id' => $jobB->id,
-        ])->assertSessionHasNoErrors();
-        $this->assertNull($readdedAppB->fresh()->deleted_at);
+        $this->assertNull($appB->fresh()->deleted_at);
 
         // Replacement guardrail: cannot open replacement on unjoined joining_pending record
         $pendingJoining = JoiningRecord::create([

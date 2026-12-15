@@ -148,6 +148,9 @@ Route::middleware(['auth'])->group(function () {
         Route::post('/applications/{application}/transfer', [RecruitmentOperationController::class, 'transferCandidate'])
             ->middleware('role_or_permission:super_admin,team_leader')
             ->name('applications.transfer');
+        Route::post('/applications/{application}/restore', [RecruitmentOperationController::class, 'restoreApplication'])
+            ->withTrashed()
+            ->name('applications.restore');
 
         // Interviews & Unlimited Rounds
         Route::get('/interviews', [InterviewController::class, 'index'])->name('interviews.index');

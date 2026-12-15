@@ -503,7 +503,27 @@ class JobRequirementController extends Controller
                 ->get(['id', 'name', 'email', 'role_id', 'designation'])
             : collect();
 
-        return view('jobs.show', compact('job', 'recruiters', 'transferTargets'));
+        $historyCutoff = now()->subMonths(12);
+        $rejectedHistoryApps = RecruitmentAccess::scope(
+            CandidateApplication::onlyTrashed()
+                ->where('job_requirement_id', $job->id)
+                ->whereIn('pipeline_stage', ['rejected', 'internal_rejected', 'client_rejected'])
+                ->where(function ($query) use ($historyCutoff): void {
+                    $query->where('deleted_at', '>=', $historyCutoff)
+                        ->orWhere('stage_updated_at', '>=', $historyCutoff)
+                        ->orWhere('created_at', '>=', $historyCutoff);
+                })
+        )->with([
+            'candidate.primaryResume',
+            'candidate.skills',
+            'candidate.assignedRecruiter',
+            'recruiter',
+            'joiningRecord',
+            'offer',
+            'statusHistory.changer',
+        ])->get();
+
+        return view('jobs.show', compact('job', 'recruiters', 'transferTargets', 'rejectedHistoryApps'));
     }
 
     public function update(Request $request, JobRequirement $job)

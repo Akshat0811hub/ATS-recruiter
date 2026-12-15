@@ -15,7 +15,7 @@ return new class extends Migration
 
         $pipelineService = app(PipelineService::class);
 
-        $rejectedApps = CandidateApplication::withTrashed()
+        $rejectedApps = CandidateApplication::query()
             ->with(['candidate', 'jobRequirement', 'joiningRecord'])
             ->whereIn('pipeline_stage', ['rejected', 'internal_rejected', 'client_rejected'])
             ->get();
