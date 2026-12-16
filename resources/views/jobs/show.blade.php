@@ -53,11 +53,12 @@
             ? array_map(fn ($e) => [
                 'company' => $e['company'] ?? '',
                 'title' => $e['title'] ?? '',
+                'location' => $e['location'] ?? '',
                 'from' => $normalizeMonth($e['from'] ?? ''),
                 'until' => $normalizeMonth($e['until'] ?? ''),
             ], $custom['experiences'])
             : [
-                ['company' => $cand->current_employer ?? '', 'title' => $cand->current_designation ?? '', 'from' => '', 'until' => ''],
+                ['company' => $cand->current_employer ?? '', 'title' => $cand->current_designation ?? '', 'location' => $cand->current_location ?? '', 'from' => '', 'until' => ''],
             ];
         $academics = ! empty($custom['academics']) ? $custom['academics'] : [
             ['education' => $cand->qualifications ?? '', 'college' => '', 'passing_year' => ''],

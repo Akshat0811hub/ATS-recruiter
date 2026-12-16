@@ -29,6 +29,14 @@
                       editLastParsed: null,
                       editParseMessage: '',
                       editParseNotice: '',
+                      init() {
+                          if (!Array.isArray(editCandidate.experiences) || editCandidate.experiences.length === 0) {
+                              editCandidate.experiences = [{ company: '', title: '', location: '', from: '', until: '' }];
+                          }
+                          if (!Array.isArray(editCandidate.academics) || editCandidate.academics.length === 0) {
+                              editCandidate.academics = [{ education: '', college: '', passing_year: '' }];
+                          }
+                      },
                       destroy() {
                           this.editResumeRequest++;
                       },
@@ -219,55 +227,55 @@
                             <input type="tel" name="mobile_number" x-model="editCandidate.mobile_number" required class="field text-xs">
                         </div>
                         <div>
-                            <label class="mb-1 block font-semibold text-slate-700">Email</label>
-                            <input type="email" name="email" x-model="editCandidate.email" class="field text-xs">
+                            <label class="mb-1 block font-semibold text-slate-700">Email <span class="text-rose-600">*</span></label>
+                            <input type="email" name="email" x-model="editCandidate.email" required class="field text-xs">
                         </div>
                     </div>
 
-                    {{-- Row 2: Current City, Looking for Jobs In, Total Experience, Notice Period --}}
-                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-4">
+                    {{-- Row 2: Current City, Looking for Jobs In, Total Experience, Relevant Experience, Notice Period --}}
+                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-5">
                         <div>
-                            <label class="mb-1 block font-semibold text-slate-700">Current city</label>
-                            <x-india-location-input name="current_location" model="editCandidate.current_location" placeholder="Type city/state (e.g. Delhi, Dehradun)..." />
+                            <label class="mb-1 block font-semibold text-slate-700">Current city <span class="text-rose-600">*</span></label>
+                            <x-india-location-input name="current_location" model="editCandidate.current_location" :required="true" placeholder="Type city/state (e.g. Delhi, Dehradun)..." />
                         </div>
                         <div>
-                            <label class="mb-1 block font-semibold text-slate-700">Looking for jobs in</label>
-                            <x-india-location-input name="preferred_location" model="editCandidate.preferred_location" placeholder="Preferred city/state..." />
+                            <label class="mb-1 block font-semibold text-slate-700">Looking for jobs in <span class="text-rose-600">*</span></label>
+                            <x-india-location-input name="preferred_location" model="editCandidate.preferred_location" :required="true" placeholder="Preferred city/state..." />
                         </div>
                         <div>
-                            <label class="mb-1 block font-semibold text-slate-700">Total experience (in yrs)</label>
-                            <input type="number" step="0.1" min="0" max="60" name="total_experience" x-model="editCandidate.total_experience" placeholder="e.g. 2.5" class="field text-xs">
+                            <label class="mb-1 block font-semibold text-slate-700">Total experience (in yrs) <span class="text-rose-600">*</span></label>
+                            <input type="number" step="0.1" min="0" max="60" name="total_experience" x-model="editCandidate.total_experience" required placeholder="e.g. 2.5" class="field text-xs">
                         </div>
                         <div>
-                            <label class="mb-1 block font-semibold text-slate-700">Relevant experience (years)</label>
-                            <input type="number" step="0.1" min="0" max="60" name="relevant_experience" x-model="editCandidate.relevant_experience" class="field text-xs">
+                            <label class="mb-1 block font-semibold text-slate-700">Relevant experience (yrs) <span class="text-rose-600">*</span></label>
+                            <input type="number" step="0.1" min="0" max="60" name="relevant_experience" x-model="editCandidate.relevant_experience" required placeholder="e.g. 2.0" class="field text-xs">
                         </div>
                         <div>
-                            <label class="mb-1 block font-semibold text-slate-700">Notice period (in days)</label>
-                            <input type="number" min="0" max="365" name="notice_period_days" x-model="editCandidate.notice_period_days" placeholder="e.g. 30" class="field text-xs">
+                            <label class="mb-1 block font-semibold text-slate-700">Notice period (in days) <span class="text-rose-600">*</span></label>
+                            <input type="number" min="0" max="365" name="notice_period_days" x-model="editCandidate.notice_period_days" required placeholder="e.g. 30" class="field text-xs">
                         </div>
                     </div>
 
                     {{-- Row 3: Currency, Pay Duration, Current Salary (Lacs), Hike %, Expected Salary (Lacs) --}}
                     <div class="grid grid-cols-2 gap-4 sm:grid-cols-5">
                         <div>
-                            <label class="mb-1 block font-semibold text-slate-700">Currency</label>
-                            <select name="currency" x-model="editCandidate.currency" class="field text-xs">
+                            <label class="mb-1 block font-semibold text-slate-700">Currency <span class="text-rose-600">*</span></label>
+                            <select name="currency" x-model="editCandidate.currency" required class="field text-xs">
                                 <option value="INR">INR (Lacs)</option>
                                 <option value="USD">USD</option>
                                 <option value="AED">AED</option>
                             </select>
                         </div>
                         <div>
-                            <label class="mb-1 block font-semibold text-slate-700">Pay Duration</label>
-                            <select name="pay_duration" x-model="editCandidate.pay_duration" class="field text-xs">
+                            <label class="mb-1 block font-semibold text-slate-700">Pay Duration <span class="text-rose-600">*</span></label>
+                            <select name="pay_duration" x-model="editCandidate.pay_duration" required class="field text-xs">
                                 <option value="Yearly">Yearly</option>
                                 <option value="Monthly">Monthly</option>
                             </select>
                         </div>
                         <div>
-                            <label class="mb-1 block font-semibold text-slate-700">Current Salary (Lacs)</label>
-                            <input type="text" inputmode="decimal" name="current_ctc_lakhs" x-model="editCandidate.current_ctc_lakhs"
+                            <label class="mb-1 block font-semibold text-slate-700">Current Salary (Lacs) <span class="text-rose-600">*</span></label>
+                            <input type="text" inputmode="decimal" name="current_ctc_lakhs" x-model="editCandidate.current_ctc_lakhs" required
                                    @input="
                                        editCandidate.current_ctc_lakhs = $event.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
                                        const cur = parseFloat(editCandidate.current_ctc_lakhs);
@@ -280,8 +288,8 @@
                             <div class="mt-0.5 text-[10px] text-slate-400" x-show="editCandidate.current_ctc_lakhs !== '' && !isNaN(Number(editCandidate.current_ctc_lakhs))" x-text="'~₹' + Number(editCandidate.current_ctc_lakhs).toFixed(2) + ' L/Year'"></div>
                         </div>
                         <div>
-                            <label class="mb-1 block font-semibold text-slate-700">Hike (%)</label>
-                            <input type="text" inputmode="decimal" name="hike_percent" x-model="editCandidate.hike_percent"
+                            <label class="mb-1 block font-semibold text-slate-700">Hike (%) <span class="text-rose-600">*</span></label>
+                            <input type="text" inputmode="decimal" name="hike_percent" x-model="editCandidate.hike_percent" required
                                    @input="
                                        editCandidate.hike_percent = $event.target.value.replace(/[^0-9.-]/g, '').replace(/(?!^)-/g, '').replace(/(\..*)\./g, '$1');
                                        const cur = parseFloat(editCandidate.current_ctc_lakhs);
@@ -296,8 +304,8 @@
                                  x-text="(() => { const cur = parseFloat(editCandidate.current_ctc_lakhs); const h = parseFloat(editCandidate.hike_percent); const inc = Number((cur * h / 100).toFixed(2)); return (inc >= 0 ? '+' : '') + inc + ' L → ₹' + Number((cur + inc).toFixed(2)) + ' L'; })()"></div>
                         </div>
                         <div>
-                            <label class="mb-1 block font-semibold text-slate-700">Expected Salary (Lacs)</label>
-                            <input type="text" inputmode="decimal" name="expected_ctc_lakhs" x-model="editCandidate.expected_ctc_lakhs"
+                            <label class="mb-1 block font-semibold text-slate-700">Expected Salary (Lacs) <span class="text-rose-600">*</span></label>
+                            <input type="text" inputmode="decimal" name="expected_ctc_lakhs" x-model="editCandidate.expected_ctc_lakhs" required
                                    @input="
                                        editCandidate.expected_ctc_lakhs = $event.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
                                        const cur = parseFloat(editCandidate.current_ctc_lakhs);
@@ -327,10 +335,10 @@
                         </div>
                     </div>
 
-                    {{-- Experiences Section --}}
+                    {{-- Experiences Section (All columns mandatory) --}}
                     <div class="space-y-2.5 border-t border-slate-100 pt-4">
                         <div class="flex items-center justify-between">
-                            <h3 class="text-sm font-bold text-slate-800">Experiences</h3>
+                            <h3 class="text-sm font-bold text-slate-800">Experiences <span class="text-rose-600">*</span></h3>
                             <button type="button"
                                     @click="editCandidate.experiences.push({ company: '', title: '', location: '', from: '', until: '' })"
                                     class="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white">
@@ -340,38 +348,44 @@
                         <template x-for="(exp, eIdx) in editCandidate.experiences" :key="eIdx">
                             <div class="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-12">
                                 <div class="sm:col-span-4">
-                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Company</label>
-                                    <input type="text" :name="'experiences[' + eIdx + '][company]'" x-model="exp.company" placeholder="Company name" class="field text-xs">
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Company <span class="text-rose-600">*</span></label>
+                                    <input type="text" :name="'experiences[' + eIdx + '][company]'" x-model="exp.company" required placeholder="Company name" class="field text-xs">
                                 </div>
                                 <div class="sm:col-span-3">
-                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Title</label>
-                                    <input type="text" :name="'experiences[' + eIdx + '][title]'" x-model="exp.title" placeholder="Role / Designation" class="field text-xs">
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Title <span class="text-rose-600">*</span></label>
+                                    <input type="text" :name="'experiences[' + eIdx + '][title]'" x-model="exp.title" required placeholder="Role / Designation" class="field text-xs">
                                 </div>
                                 <div class="sm:col-span-2">
-                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">From (Month/Year)</label>
-                                    <input type="month" :name="'experiences[' + eIdx + '][from]'" x-model="exp.from" class="field text-xs">
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">From (Month/Year) <span class="text-rose-600">*</span></label>
+                                    <input type="month" :name="'experiences[' + eIdx + '][from]'" x-model="exp.from" required class="field text-xs">
                                 </div>
                                 <div class="sm:col-span-2">
-                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Until <span class="font-normal text-slate-400">(blank = current)</span></label>
-                                    <input type="month" :name="'experiences[' + eIdx + '][until]'" x-model="exp.until" class="field text-xs">
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Until <span class="text-rose-600">*</span></label>
+                                    <input type="month" :name="'experiences[' + eIdx + '][until]'" x-model="exp.until" required class="field text-xs">
                                 </div>
                                 <div class="sm:col-span-1">
-                                    <button type="button" @click="editCandidate.experiences.splice(eIdx, 1)" class="w-full rounded-lg bg-rose-600 px-2 py-2 text-[11px] font-bold text-white hover:bg-rose-700">
+                                    <button type="button"
+                                            x-show="editCandidate.experiences.length > 1"
+                                            @click="editCandidate.experiences.splice(eIdx, 1)"
+                                            class="w-full rounded-lg bg-rose-600 px-2 py-2 text-[11px] font-bold text-white hover:bg-rose-700">
                                         Remove ✕
                                     </button>
                                 </div>
                                 <div class="sm:col-span-12">
-                                    <label class="mb-1 block text-xs font-semibold text-slate-600">Work location</label>
-                                    <input type="text" :name="'experiences[' + eIdx + '][location]'" x-model="exp.location" placeholder="City or work location" class="field text-xs">
+                                    <label class="mb-1 block text-xs font-semibold text-slate-600">Work location <span class="text-rose-600">*</span></label>
+                                    <input type="text" :name="'experiences[' + eIdx + '][location]'" x-model="exp.location" required placeholder="City or work location" class="field text-xs">
                                 </div>
                             </div>
                         </template>
                     </div>
 
-                    {{-- Academic Details Section --}}
+                    {{-- Academic Details Section (First entry mandatory; unlimited optional add-ons) --}}
                     <div class="space-y-2.5 border-t border-slate-100 pt-4">
                         <div class="flex items-center justify-between">
-                            <h3 class="text-sm font-bold text-slate-800">Academic Details</h3>
+                            <div>
+                                <h3 class="text-sm font-bold text-slate-800">Academic Details <span class="text-rose-600">*</span></h3>
+                                <p class="text-[11px] text-slate-500">At least 1 academic detail is mandatory; you can add more anytime.</p>
+                            </div>
                             <button type="button"
                                     @click="editCandidate.academics.push({ education: '', college: '', passing_year: '' })"
                                     class="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white">
@@ -381,19 +395,22 @@
                         <template x-for="(acad, aIdx) in editCandidate.academics" :key="aIdx">
                             <div class="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-12">
                                 <div class="sm:col-span-4">
-                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Education</label>
-                                    <input type="text" :name="'academics[' + aIdx + '][education]'" x-model="acad.education" placeholder="e.g. B.Tech / Diploma / 12th" class="field text-xs">
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Education <span x-show="aIdx === 0" class="text-rose-600">*</span></label>
+                                    <input type="text" :name="'academics[' + aIdx + '][education]'" x-model="acad.education" :required="aIdx === 0" placeholder="e.g. B.Tech / Diploma / 12th" class="field text-xs">
                                 </div>
                                 <div class="sm:col-span-5">
-                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">College / School</label>
-                                    <input type="text" :name="'academics[' + aIdx + '][college]'" x-model="acad.college" placeholder="Institution name" class="field text-xs">
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">College / School <span x-show="aIdx === 0" class="text-rose-600">*</span></label>
+                                    <input type="text" :name="'academics[' + aIdx + '][college]'" x-model="acad.college" :required="aIdx === 0" placeholder="Institution name" class="field text-xs">
                                 </div>
                                 <div class="sm:col-span-2">
-                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Passing year</label>
-                                    <input type="text" :name="'academics[' + aIdx + '][passing_year]'" x-model="acad.passing_year" placeholder="2023" class="field text-xs">
+                                    <label class="mb-1 block text-[11px] font-semibold text-slate-600">Passing year <span x-show="aIdx === 0" class="text-rose-600">*</span></label>
+                                    <input type="text" :name="'academics[' + aIdx + '][passing_year]'" x-model="acad.passing_year" :required="aIdx === 0" placeholder="2023" class="field text-xs">
                                 </div>
                                 <div class="sm:col-span-1">
-                                    <button type="button" @click="editCandidate.academics.splice(aIdx, 1)" class="w-full rounded-lg bg-rose-600 px-2 py-2 text-[11px] font-bold text-white hover:bg-rose-700">
+                                    <button type="button"
+                                            x-show="editCandidate.academics.length > 1"
+                                            @click="editCandidate.academics.splice(aIdx, 1)"
+                                            class="w-full rounded-lg bg-rose-600 px-2 py-2 text-[11px] font-bold text-white hover:bg-rose-700">
                                         Remove ✕
                                     </button>
                                 </div>

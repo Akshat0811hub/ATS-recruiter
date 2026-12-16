@@ -661,27 +661,30 @@ class CandidateController extends Controller
             }
         }
 
-        $data = $request->validate([
+        $isEditModal = $request->input('_form') === 'candidate_update';
+        $reqOrNull = $isEditModal ? 'required' : 'nullable';
+
+        $rules = [
             'full_name' => ['required', 'string', 'max:180'],
             'mobile_number' => ['required', 'string', 'min:7', 'max:40'],
             'alternate_number' => ['nullable', 'string', 'max:40'],
-            'email' => ['nullable', 'email', 'max:180'],
-            'current_location' => ['nullable', 'string', 'max:150'],
-            'preferred_location' => ['nullable', 'string', 'max:180'],
+            'email' => [$reqOrNull, 'email', 'max:180'],
+            'current_location' => [$reqOrNull, 'string', 'max:150'],
+            'preferred_location' => [$reqOrNull, 'string', 'max:180'],
             'current_employer' => ['nullable', 'string', 'max:180'],
             'current_designation' => ['nullable', 'string', 'max:160'],
-            'total_experience' => ['nullable', 'numeric', 'min:0', 'max:60'],
-            'relevant_experience' => ['nullable', 'numeric', 'min:0', 'max:60'],
+            'total_experience' => [$reqOrNull, 'numeric', 'min:0', 'max:60'],
+            'relevant_experience' => [$reqOrNull, 'numeric', 'min:0', 'max:60'],
             'qualifications' => ['nullable', 'string', 'max:255'],
             'current_ctc' => ['nullable', 'numeric', 'min:0'],
             'expected_ctc' => ['nullable', 'numeric', 'min:0'],
-            'current_ctc_lakhs' => ['nullable', 'numeric', 'min:0'],
-            'expected_ctc_lakhs' => ['nullable', 'numeric', 'min:0'],
-            'hike_percent' => ['nullable', 'numeric', 'min:-100', 'max:1000'],
+            'current_ctc_lakhs' => [$reqOrNull, 'numeric', 'min:0'],
+            'expected_ctc_lakhs' => [$reqOrNull, 'numeric', 'min:0'],
+            'hike_percent' => [$reqOrNull, 'numeric', 'min:-100', 'max:1000'],
             'resume_display_name' => ['nullable', 'string', 'max:180'],
-            'currency' => ['nullable', 'string', 'max:20'],
-            'pay_duration' => ['nullable', 'string', 'max:20'],
-            'notice_period_days' => ['nullable', 'integer', 'min:0', 'max:365'],
+            'currency' => [$reqOrNull, 'string', 'max:20'],
+            'pay_duration' => [$reqOrNull, 'string', 'max:20'],
+            'notice_period_days' => [$reqOrNull, 'integer', 'min:0', 'max:365'],
             'is_serving_notice' => ['nullable', 'boolean'],
             'last_working_date' => ['nullable', 'date'],
             'source' => ['nullable', 'string', 'max:80'],
@@ -697,21 +700,50 @@ class CandidateController extends Controller
             'portfolio_url' => ['nullable', 'string', 'max:255'],
             'gender' => ['nullable', 'string', 'max:30'],
             'age' => ['nullable', 'integer', 'min:16', 'max:80'],
-            'experiences' => ['nullable', 'array'],
-            'experiences.*.company' => ['nullable', 'string', 'max:180'],
-            'experiences.*.title' => ['nullable', 'string', 'max:160'],
-            'experiences.*.location' => ['nullable', 'string', 'max:150'],
-            'experiences.*.from' => ['nullable', 'string', 'max:30'],
-            'experiences.*.until' => ['nullable', 'string', 'max:30'],
-            'academics' => ['nullable', 'array'],
+            'experiences' => $isEditModal ? ['required', 'array', 'min:1'] : ['nullable', 'array'],
+            'experiences.*.company' => [$reqOrNull, 'string', 'max:180'],
+            'experiences.*.title' => [$reqOrNull, 'string', 'max:160'],
+            'experiences.*.location' => [$reqOrNull, 'string', 'max:150'],
+            'experiences.*.from' => [$reqOrNull, 'string', 'max:30'],
+            'experiences.*.until' => [$reqOrNull, 'string', 'max:30'],
+            'academics' => $isEditModal ? ['required', 'array', 'min:1'] : ['nullable', 'array'],
             'academics.*.education' => ['nullable', 'string', 'max:160'],
             'academics.*.college' => ['nullable', 'string', 'max:200'],
             'academics.*.passing_year' => ['nullable', 'string', 'max:20'],
             'resume_file' => ['nullable', 'file', 'mimes:pdf,doc,docx,rtf,txt', 'max:10240'],
-        ], [
+        ];
+
+        if ($isEditModal) {
+            $rules['academics.0.education'] = ['required', 'string', 'max:160'];
+            $rules['academics.0.college'] = ['required', 'string', 'max:200'];
+            $rules['academics.0.passing_year'] = ['required', 'string', 'max:20'];
+        }
+
+        $data = $request->validate($rules, [
             'full_name.required' => 'Enter the candidate\'s full name.',
             'mobile_number.required' => 'Enter a mobile number for the candidate.',
+            'email.required' => 'Enter the candidate\'s email address.',
             'email.email' => 'Enter a valid email address.',
+            'current_location.required' => 'Enter the candidate\'s current city.',
+            'preferred_location.required' => 'Enter the city the candidate is looking for jobs in.',
+            'total_experience.required' => 'Enter total experience (in years).',
+            'relevant_experience.required' => 'Enter relevant experience (in years).',
+            'notice_period_days.required' => 'Enter the notice period (in days).',
+            'currency.required' => 'Select a currency.',
+            'pay_duration.required' => 'Select a pay duration.',
+            'current_ctc_lakhs.required' => 'Enter the current salary.',
+            'hike_percent.required' => 'Enter the hike percentage.',
+            'expected_ctc_lakhs.required' => 'Enter the expected salary.',
+            'experiences.required' => 'Add at least one experience record.',
+            'experiences.*.company.required' => 'Enter the company name for every experience.',
+            'experiences.*.title.required' => 'Enter the title for every experience.',
+            'experiences.*.from.required' => 'Enter the start month/year for every experience.',
+            'experiences.*.until.required' => 'Enter the end month/year for every experience.',
+            'experiences.*.location.required' => 'Enter the work location for every experience.',
+            'academics.required' => 'Add at least one academic detail.',
+            'academics.0.education.required' => 'Enter the education degree for the first academic detail.',
+            'academics.0.college.required' => 'Enter the college or school name for the first academic detail.',
+            'academics.0.passing_year.required' => 'Enter the passing year for the first academic detail.',
         ]);
 
         $old = $candidate->only(['full_name', 'mobile_number', 'email', 'current_ctc', 'expected_ctc', 'notice_period_days', 'consent_status']);

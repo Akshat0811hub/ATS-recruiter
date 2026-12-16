@@ -8,9 +8,17 @@
     $curLacs = $candidate->current_ctc ? round(((float) $candidate->current_ctc) / 100000, 2) : '';
     $expLacs = $candidate->expected_ctc ? round(((float) $candidate->expected_ctc) / 100000, 2) : '';
     $hike = $custom['hike_percent'] ?? (($curLacs > 0 && $expLacs > 0) ? round((($expLacs - $curLacs) / $curLacs) * 100) : '');
-    $experiences = ! empty($custom['experiences']) ? $custom['experiences'] : [
-        ['company' => $candidate->current_employer ?? '', 'title' => $candidate->current_designation ?? '', 'from' => '', 'until' => ''],
-    ];
+    $experiences = ! empty($custom['experiences'])
+        ? array_map(fn ($e) => [
+            'company' => $e['company'] ?? '',
+            'title' => $e['title'] ?? '',
+            'location' => $e['location'] ?? '',
+            'from' => $e['from'] ?? '',
+            'until' => $e['until'] ?? '',
+        ], $custom['experiences'])
+        : [
+            ['company' => $candidate->current_employer ?? '', 'title' => $candidate->current_designation ?? '', 'location' => $candidate->current_location ?? '', 'from' => '', 'until' => ''],
+        ];
     $academics = ! empty($custom['academics']) ? $custom['academics'] : [
         ['education' => $candidate->qualifications ?? '', 'college' => '', 'passing_year' => ''],
     ];

@@ -1819,4 +1819,100 @@ class WorkspaceReliabilityTest extends TestCase
         $this->assertStringContainsString('shriparna@orbitouch-hr.com', $csv);
         $this->assertStringContainsString('Shriparna@1234', $csv);
     }
+
+    public function test_edit_profile_modal_enforces_all_mandatory_fields_experiences_and_first_academic_entry(): void
+    {
+        $candidate = Candidate::create([
+            'full_name' => 'Test Candidate',
+            'mobile_number' => '9876543210',
+            'assigned_recruiter_id' => $this->superAdmin->id,
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        // Submitting Edit Profile modal with missing mandatory fields fails validation
+        $this->actingAs($this->superAdmin)
+            ->put(route('candidates.update', $candidate), [
+                '_form' => 'candidate_update',
+                'full_name' => 'Test Candidate',
+                'mobile_number' => '9876543210',
+                'experiences' => [
+                    ['company' => 'Acme Corp', 'title' => '', 'from' => '', 'until' => '', 'location' => ''],
+                ],
+                'academics' => [
+                    ['education' => '', 'college' => '', 'passing_year' => ''],
+                ],
+            ])
+            ->assertSessionHasErrors([
+                'email',
+                'current_location',
+                'preferred_location',
+                'total_experience',
+                'relevant_experience',
+                'notice_period_days',
+                'currency',
+                'pay_duration',
+                'current_ctc_lakhs',
+                'hike_percent',
+                'expected_ctc_lakhs',
+                'experiences.0.title',
+                'experiences.0.from',
+                'experiences.0.until',
+                'experiences.0.location',
+                'academics.0.education',
+                'academics.0.college',
+                'academics.0.passing_year',
+            ]);
+
+        // Submitting complete mandatory fields + 1 mandatory academic + 2nd optional/blank academic succeeds
+        $this->actingAs($this->superAdmin)
+            ->put(route('candidates.update', $candidate), [
+                '_form' => 'candidate_update',
+                'full_name' => 'Sushil Kumar',
+                'mobile_number' => '9015447767',
+                'email' => 'skbanuj2000@gmail.com',
+                'current_location' => 'New Delhi',
+                'preferred_location' => 'Noida',
+                'total_experience' => 2.5,
+                'relevant_experience' => 2.0,
+                'notice_period_days' => 30,
+                'currency' => 'INR',
+                'pay_duration' => 'Yearly',
+                'current_ctc_lakhs' => 5.5,
+                'hike_percent' => 25,
+                'expected_ctc_lakhs' => 6.88,
+                'experiences' => [
+                    [
+                        'company' => 'Ingsol LLP',
+                        'title' => 'Pre-Sales Executive',
+                        'from' => '2025-08',
+                        'until' => '2026-12',
+                        'location' => 'New Delhi',
+                    ],
+                ],
+                'academics' => [
+                    [
+                        'education' => 'B.Tech',
+                        'college' => 'Galgotias College of Engineering and Technology',
+                        'passing_year' => '2024',
+                    ],
+                    [
+                        'education' => '',
+                        'college' => '',
+                        'passing_year' => '',
+                    ],
+                ],
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        $candidate->refresh();
+        $this->assertSame('Sushil Kumar', $candidate->full_name);
+        $this->assertSame('New Delhi', $candidate->current_location);
+        $this->assertSame('Noida', $candidate->preferred_location);
+        $this->assertEquals(2.5, (float) $candidate->total_experience);
+        $this->assertEquals(2.0, (float) $candidate->relevant_experience);
+        $this->assertCount(1, $candidate->custom_fields_data['experiences'] ?? []);
+        $this->assertSame('New Delhi', $candidate->custom_fields_data['experiences'][0]['location']);
+        $this->assertCount(1, $candidate->custom_fields_data['academics'] ?? []);
+    }
 }
