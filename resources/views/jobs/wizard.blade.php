@@ -230,6 +230,7 @@
             <input type="hidden" name="sync_team_from_wizard" value="1">
         @endif
         <input type="hidden" name="redirect_to_index" value="1">
+        <input type="hidden" name="return_to" value="{{ old('return_to', $returnTo ?? request()->query('return_to', '')) }}">
         <input type="hidden" name="client_mode" :value="clientMode">
         <input type="hidden" name="assign_mode" :value="assignMode">
         <input type="hidden" name="status" :value="publishStatus">
@@ -261,6 +262,16 @@
             <!-- Right Wizard Canvas -->
             <div class="flex flex-col justify-between p-6 sm:p-8 lg:col-span-9">
                 <div>
+                    @if($errors->any())
+                        <div role="alert" class="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+                            <div class="font-bold">Please fix the following before saving:</div>
+                            <ul class="mt-1 list-disc pl-4 space-y-0.5">
+                                @foreach($errors->all() as $err)
+                                    <li>{{ $err }}</li>
+                                @endforeach
+                            </ul>
+                        </div>
+                    @endif
                     <div x-show="stepAlert" x-cloak class="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900" x-text="stepAlert"></div>
 
                     <!-- STEP 1: SELECT / CREATE CLIENT (Exact Screenshot 5) -->
@@ -384,8 +395,16 @@
                                 <input type="number" step="0.1" min="0" name="max_ctc_lakhs" x-model="maxLakhs" placeholder="e.g. 8.0" class="field text-xs">
                             </div>
                             <div>
-                                <label class="mb-1 block font-semibold text-slate-700">Attach JD File (PDF/DOCX)</label>
-                                <input type="file" name="jd_file" class="field py-1.5 text-xs">
+                                <label class="mb-1 block font-semibold text-slate-700">Attach JD File (PDF / DOCX)</label>
+                                <input type="file" name="jd_file" accept=".pdf,.doc,.docx,application/pdf" class="field py-1.5 text-xs">
+                                @if($isEdit && $job->jdStorage)
+                                    <div class="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-violet-200 bg-violet-50/70 px-2.5 py-1.5 text-[11px]">
+                                        <span class="truncate font-semibold text-violet-900" title="{{ $job->jdStorage->original_name }}">📄 {{ $job->jdStorage->original_name }}</span>
+                                        <a href="{{ route('documents.preview', $job->jdStorage->id) }}" target="_blank" class="font-bold text-violet-700 hover:underline">View</a>
+                                        <span class="text-slate-300">·</span>
+                                        <a href="{{ route('documents.download', $job->jdStorage->id) }}" class="font-bold text-emerald-700 hover:underline">Download</a>
+                                    </div>
+                                @endif
                             </div>
                         </div>
 

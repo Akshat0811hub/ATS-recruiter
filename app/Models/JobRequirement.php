@@ -187,16 +187,8 @@ class JobRequirement extends Model
             }
         }
 
-        // Strip redundant leading inline header block ("Company Name- ... Location- ... Profile- ... Experience- ... Ctc- ... Website- ...")
-        $body = preg_replace(
-            '/^(?:Company\s*Name|Location|Profile|Experience|Ctc|Salary|Working\s*days|Website)\s*[-:].*?(?=\b(?:About\s+[A-Z]|Role\s+Overview|Job\s+Summary|Job\s+Description|Key\s+Responsibilities|Responsibilities|Preferred\s+Profile)\b)/is',
-            '',
-            $clean
-        ) ?? $clean;
-        $body = trim($body);
-        if ($body === '') {
-            $body = $clean;
-        }
+        // Keep the full user-entered JD text intact so edits at the top of the JD always show in Job Info
+        $body = trim($clean);
 
         // Insert section markers before standard JD headings
         $headingPattern = '/(?<!\w)(About\s+(?:the\s+)?[A-Za-z0-9 &\/]{2,35}|Company\s+Overview|Job\s+Summary|Role\s+Overview|Job\s+Description|Key\s+Responsibilities|Roles?\s*(?:&|and)\s*Responsibilities|Responsibilities|Preferred\s+Profile|Candidate\s+Profile|Required\s+Skills|Skills\s*(?:&|and)\s*Qualifications|Qualifications|Requirements|Eligibility|What\s+We\s+Offer|Perks\s*(?:&|and)\s*Benefits|Benefits)\s*[:\-]?\s+/i';

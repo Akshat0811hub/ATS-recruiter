@@ -187,9 +187,9 @@ class JobRequirementController extends Controller
         ]);
     }
 
-    public function edit(JobRequirement $job)
+    public function edit(Request $request, JobRequirement $job)
     {
-        $job->load(['client', 'screeningQuestions', 'interviewRoundDefinitions', 'activeAssignments']);
+        $job->load(['client', 'jdStorage', 'screeningQuestions', 'interviewRoundDefinitions', 'activeAssignments']);
 
         $clients = RecruitmentAccess::query(Client::class)->orderBy('company_name')->get();
         $teams = RecruitmentAccess::query(Team::class)->where('is_active', true)->orderBy('name')->get();
@@ -211,6 +211,7 @@ class JobRequirementController extends Controller
             'recruiters' => $recruiters,
             'accountManagers' => $accountManagers,
             'selectedClientId' => $job->client_id,
+            'returnTo' => $request->query('return_to'),
         ]);
     }
 
@@ -252,7 +253,7 @@ class JobRequirementController extends Controller
             'status' => ['nullable', 'string'],
             'assigned_team_id' => ['nullable', 'exists:teams,id'],
             'account_manager_id' => ['nullable', 'exists:users,id'],
-            'jd_file' => ['nullable', 'file', 'max:10240'],
+            'jd_file' => ['nullable', 'file', 'mimes:pdf,doc,docx,rtf,txt,png,jpg,jpeg', 'max:10240'],
             'interview_rounds' => ['nullable', 'array'],
             'interview_rounds.*.name' => ['required_with:interview_rounds', 'string', 'max:150'],
             'interview_rounds.*.mode' => ['nullable', 'string', 'max:40'],
@@ -299,12 +300,16 @@ class JobRequirementController extends Controller
 
             $jdStorageId = null;
             if ($request->hasFile('jd_file')) {
-                $rec = $this->storageService->storePrivateFile(
-                    $request->file('jd_file'),
-                    'jd',
-                    JobRequirement::class
-                );
-                $jdStorageId = $rec->id;
+                try {
+                    $rec = $this->storageService->storePrivateFile(
+                        $request->file('jd_file'),
+                        'jd',
+                        JobRequirement::class
+                    );
+                    $jdStorageId = $rec->id;
+                } catch (\Throwable $e) {
+                    return back()->withInput()->withErrors(['jd_file' => $e->getMessage()]);
+                }
             }
 
             $minSalary = $data['min_salary'] ?? (isset($data['min_ctc_lakhs']) && $data['min_ctc_lakhs'] !== null ? round(((float) $data['min_ctc_lakhs']) * 100000, 2) : null);
@@ -523,7 +528,9 @@ class JobRequirementController extends Controller
             'statusHistory.changer',
         ])->get();
 
-        return view('jobs.show', compact('job', 'recruiters', 'transferTargets', 'rejectedHistoryApps'));
+        return response()
+            ->view('jobs.show', compact('job', 'recruiters', 'transferTargets', 'rejectedHistoryApps'))
+            ->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
 
     public function update(Request $request, JobRequirement $job)
@@ -531,31 +538,31 @@ class JobRequirementController extends Controller
         $data = $request->validate([
             'client_id' => ['nullable', 'exists:clients,id'],
             'title' => ['required', 'string', 'max:200'],
-            'openings_count' => ['required', 'integer', 'min:1', 'max:500'],
+            'openings_count' => ['nullable', 'integer', 'min:1', 'max:500'],
             'department' => ['nullable', 'string', 'max:120'],
             'industry' => ['nullable', 'string', 'max:120'],
             'description' => ['nullable', 'string'],
             'required_education' => ['nullable', 'string', 'max:255'],
             'required_skills_csv' => ['nullable', 'string'],
             'preferred_skills_csv' => ['nullable', 'string'],
-            'min_experience' => ['required', 'numeric', 'min:0'],
+            'min_experience' => ['nullable', 'numeric', 'min:0'],
             'max_experience' => ['nullable', 'numeric', 'min:0', 'gte:min_experience'],
             'min_salary' => ['nullable', 'numeric', 'min:0'],
             'max_salary' => ['nullable', 'numeric', 'min:0', 'gte:min_salary'],
             'min_ctc_lakhs' => ['nullable', 'numeric', 'min:0'],
             'max_ctc_lakhs' => ['nullable', 'numeric', 'min:0', 'gte:min_ctc_lakhs'],
-            'location' => ['required', 'string', 'max:180'],
+            'location' => ['nullable', 'string', 'max:180'],
             'country' => ['nullable', 'string', 'max:100'],
-            'work_mode' => ['required', 'in:onsite,hybrid,remote'],
+            'work_mode' => ['nullable', 'in:onsite,hybrid,remote'],
             'employment_type' => ['nullable', 'in:full_time,contract,part_time,consultant'],
             'notice_period_preference' => ['nullable', 'string', 'max:60'],
             'gender_preference' => ['nullable', 'string', 'max:40'],
-            'priority' => ['required', 'in:critical,high,medium,low'],
+            'priority' => ['nullable', 'in:critical,high,medium,low'],
             'expected_closure_date' => ['nullable', 'date'],
-            'status' => ['required', 'string'],
+            'status' => ['nullable', 'string'],
             'client_instructions' => ['nullable', 'string'],
             'internal_instructions' => ['nullable', 'string'],
-            'jd_file' => ['nullable', 'file', 'max:10240'],
+            'jd_file' => ['nullable', 'file', 'mimes:pdf,doc,docx,rtf,txt,png,jpg,jpeg', 'max:10240'],
             'interview_rounds' => ['nullable', 'array'],
             'interview_rounds.*.name' => ['required_with:interview_rounds', 'string', 'max:150'],
             'interview_rounds.*.mode' => ['nullable', 'string', 'max:40'],
@@ -576,17 +583,22 @@ class JobRequirementController extends Controller
             'replacement_period_days' => ['nullable', 'integer', 'min:0', 'max:365'],
             'payment_terms_days' => ['nullable', 'integer', 'min:0', 'max:365'],
             'commercial_notes' => ['nullable', 'string', 'max:500'],
+            'return_to' => ['nullable', 'in:show,index'],
         ]);
 
         return DB::transaction(function () use ($request, $job, $data) {
             if ($request->hasFile('jd_file')) {
-                $rec = $this->storageService->storePrivateFile(
-                    $request->file('jd_file'),
-                    'jd',
-                    JobRequirement::class,
-                    $job->id
-                );
-                $job->jd_storage_id = $rec->id;
+                try {
+                    $rec = $this->storageService->storePrivateFile(
+                        $request->file('jd_file'),
+                        'jd',
+                        JobRequirement::class,
+                        $job->id
+                    );
+                    $job->jd_storage_id = $rec->id;
+                } catch (\Throwable $e) {
+                    return back()->withInput()->withErrors(['jd_file' => $e->getMessage()]);
+                }
             }
 
             if (array_key_exists('required_skills_csv', $data)) {
@@ -626,25 +638,25 @@ class JobRequirementController extends Controller
             $job->fill([
                 'client_id' => $data['client_id'] ?? $job->client_id,
                 'title' => $data['title'],
-                'openings_count' => (int) $data['openings_count'],
+                'openings_count' => (int) ($data['openings_count'] ?? $job->openings_count ?? 1),
                 'department' => $data['department'] ?? $job->department,
                 'industry' => $data['industry'] ?? $job->industry,
-                'description' => $data['description'] ?? $job->description,
+                'description' => array_key_exists('description', $data) ? $data['description'] : $job->description,
                 'required_education' => $data['required_education'] ?? $job->required_education,
-                'min_experience' => $data['min_experience'],
-                'max_experience' => $data['max_experience'] ?? null,
+                'min_experience' => $data['min_experience'] ?? $job->min_experience ?? 0,
+                'max_experience' => array_key_exists('max_experience', $data) ? $data['max_experience'] : $job->max_experience,
                 'min_salary' => $minSalary,
                 'max_salary' => $maxSalary,
-                'location' => $data['location'],
+                'location' => $data['location'] ?? $job->location ?? 'India',
                 'country' => $data['country'] ?? $job->country,
-                'work_mode' => $data['work_mode'],
+                'work_mode' => $data['work_mode'] ?? $job->work_mode ?? 'onsite',
                 'employment_type' => $data['employment_type'] ?? $job->employment_type,
                 'notice_period_preference' => $data['notice_period_preference'] ?? $job->notice_period_preference,
-                'priority' => $data['priority'],
-                'expected_closure_date' => $data['expected_closure_date'] ?? null,
-                'status' => $data['status'],
-                'client_instructions' => $data['client_instructions'] ?? $job->client_instructions,
-                'internal_instructions' => $data['internal_instructions'] ?? $job->internal_instructions,
+                'priority' => $data['priority'] ?? $job->priority ?? 'high',
+                'expected_closure_date' => array_key_exists('expected_closure_date', $data) ? $data['expected_closure_date'] : $job->expected_closure_date,
+                'status' => $data['status'] ?? $job->status ?? 'approved',
+                'client_instructions' => array_key_exists('client_instructions', $data) ? $data['client_instructions'] : $job->client_instructions,
+                'internal_instructions' => array_key_exists('internal_instructions', $data) ? $data['internal_instructions'] : $job->internal_instructions,
                 'custom_fields_data' => $customData,
             ]);
             $job->remaining_count = max(0, (int) $job->openings_count - (int) $job->joined_count);
@@ -684,6 +696,13 @@ class JobRequirementController extends Controller
                 AuditService::recordStatusTransition($job, $oldStatus, $job->status, 'Updated job status');
             }
             AuditService::log('job.updated', $job, $job->id, ['status' => $oldStatus], ['status' => $job->status, 'openings_count' => $job->openings_count]);
+
+            if (($data['return_to'] ?? null) === 'show') {
+                return redirect()
+                    ->route('jobs.show', $job)
+                    ->with('success', "Job Opening [{$job->job_code}] updated.")
+                    ->with('open_job_info', true);
+            }
 
             if ($request->boolean('redirect_to_index')) {
                 return redirect()->route('jobs.index')->with('success', "Job Opening [{$job->job_code}] updated.");

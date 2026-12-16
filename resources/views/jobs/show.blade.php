@@ -233,7 +233,7 @@
     selectedApplicationId: @js($selectedApplicationId),
     jobStatusBusy: false,
     showAddDrawer: @js((bool) old('quick_attach_existing') && (int) old('job_requirement_id') === $job->id && ($errors->any() || session()->has('duplicate_warning'))),
-    showJobSpec: false,
+    showJobSpec: @js((bool) session('open_job_info', request()->boolean('open_job_info'))),
     showDroppedPanel: false,
     onlyActive: true,
     filterRecruiter: '',
@@ -593,7 +593,7 @@
                 <span x-text="showJobSpec ? 'Hide Job Info' : 'Job Info'"></span>
             </button>
             @if($effUser->isSuperAdmin() || $effUser->hasPermission('jobs.update'))
-                <a href="{{ route('jobs.edit', $job) }}" class="btn-secondary text-xs">Edit Job</a>
+                <a href="{{ route('jobs.edit', ['job' => $job, 'return_to' => 'show']) }}" class="btn-secondary text-xs">Edit Job</a>
             @endif
         </div>
     </div>
@@ -705,6 +705,48 @@
             </div>
         @endif
 
+        {{-- Attached JD PDF / Document Bar (View Inline or Download) + Latest Update Timestamp --}}
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-white px-5 py-3">
+            @if($job->jdStorage)
+                <div class="flex min-w-0 flex-wrap items-center gap-2.5">
+                    <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-rose-50 text-base text-rose-600 ring-1 ring-rose-200">📄</span>
+                    <div class="min-w-0">
+                        <div class="text-[10px] font-bold uppercase tracking-wide text-slate-400">Attached JD Document</div>
+                        <div class="truncate text-xs font-bold text-slate-900" title="{{ $job->jdStorage->original_name }}">
+                            {{ $job->jdStorage->original_name }}
+                            @if($job->jdStorage->size_bytes)
+                                <span class="ml-1 font-normal text-slate-400">({{ number_format($job->jdStorage->size_bytes / 1024, 1) }} KB)</span>
+                            @endif
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button"
+                                @click="resumeModal = { title: @js('Job Description — ' . $job->title), filename: @js($job->jdStorage->original_name), preview_url: @js(route('documents.preview', $job->jdStorage->id)), download_url: @js(route('documents.download', $job->jdStorage->id)) }"
+                                class="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-violet-50 px-3 py-1.5 text-[11px] font-bold text-violet-800 transition hover:bg-violet-600 hover:text-white">
+                            <span>👁</span>
+                            <span>View PDF</span>
+                        </button>
+                        <a href="{{ route('documents.download', $job->jdStorage->id) }}"
+                           class="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-[11px] font-bold text-emerald-700 transition hover:bg-emerald-600 hover:text-white">
+                            <span>⬇</span>
+                            <span>Download</span>
+                        </a>
+                    </div>
+                </div>
+            @else
+                <div class="text-[11px] text-slate-500">
+                    <span class="font-semibold text-slate-600">JD PDF:</span> Not attached yet.
+                    @if($effUser->isSuperAdmin() || $effUser->hasPermission('jobs.update'))
+                        <a href="{{ route('jobs.edit', ['job' => $job, 'return_to' => 'show']) }}" class="ml-1 font-bold text-violet-700 hover:underline">+ Attach JD PDF</a>
+                    @endif
+                </div>
+            @endif
+
+            <div class="text-[10px] font-medium text-slate-400">
+                Last updated: <strong class="text-slate-600">{{ $job->updated_at?->timezone('Asia/Kolkata')->format('j M Y, g:i A') }} IST</strong>
+            </div>
+        </div>
+
         {{-- Structured Job Description Sections (Headings + Clean Bullet Points) --}}
         @if(!empty($formattedJd['sections']))
             <div class="space-y-4 p-5">
@@ -730,6 +772,8 @@
                     </div>
                 @endforeach
             </div>
+        @elseif(!$job->jdStorage)
+            <div class="p-5 text-center text-xs text-slate-400">No job description text added yet.</div>
         @endif
 
         {{-- Interview Rounds Footer Strip --}}
