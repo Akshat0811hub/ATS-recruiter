@@ -781,7 +781,7 @@ class PdfTextExtractor
     }
 
     /**
-     * Coordinate-aware PDF text extraction with automatic two-column layout handling.
+     * Coordinate-aware PDF text extraction with CTM/Tm matrix tracking and automatic two-column layout handling.
      *
      * @param  array<string, array<string, string>>  $fontMaps
      */
@@ -791,21 +791,25 @@ class PdfTextExtractor
         \((?:\\[\s\S]|[^\\()])*\)|<[0-9A-Fa-f\s]+>
         REGEX;
         $number = '[-+]?(?:\d+(?:\.\d*)?|\.\d+)';
-        $pattern = '~(?<font>/[^\s/<>\[\]()]+)\s+(?<fsize>'.$number.')\s+Tf\b'
+        $pattern = '~(?<gstate>\b[qQ]\b)'
+            .'|(?<cma>'.$number.')\s+(?<cmb>'.$number.')\s+(?<cmc>'.$number.')\s+(?<cmd>'.$number.')\s+(?<cme>'.$number.')\s+(?<cmf>'.$number.')\s+cm\b'
+            .'|(?<font>/[^\s/<>\[\]()]+)\s+(?<fsize>'.$number.')\s+Tf\b'
             .'|(?<leading>'.$number.')\s+TL\b'
             .'|(?<tstar>T\*)'
             .'|(?<tdx>'.$number.')\s+(?<tdy>'.$number.')\s+(?<tdop>T[Dd])\b'
-            .'|(?:'.$number.'\s+){4}(?<tmx>'.$number.')\s+(?<tmy>'.$number.')\s+Tm\b'
+            .'|(?<tma>'.$number.')\s+(?<tmb>'.$number.')\s+(?<tmc>'.$number.')\s+(?<tmd>'.$number.')\s+(?<tmx>'.$number.')\s+(?<tmy>'.$number.')\s+Tm\b'
             .'|(?<block>\b(?:BT|ET)\b)'
             .'|(?<single>'.$glyph.')\s*(?<show>Tj\b|\'|\x22)'
             .'|\[(?<array>(?:(?:'.$glyph.'|'.$number.')\s*)+)\]\s*TJ\b~';
 
+        $ctm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        /** @var list<array{0: float, 1: float, 2: float, 3: float, 4: float, 5: float}> $ctmStack */
+        $ctmStack = [];
+        $tlm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         $font = '';
         $fontSize = 11.0;
         $leading = 14.0;
-        $lineX = 0.0;
-        $lineY = 0.0;
-        $cursorX = 0.0;
+        $cursorOffsetX = 0.0;
         $hasPosition = false;
         $insideText = false;
         $offset = 0;
@@ -817,12 +821,37 @@ class PdfTextExtractor
         while (preg_match($pattern, $stream, $token, PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL, $offset)) {
             $offset = $token[0][1] + strlen($token[0][0]);
 
+            if ($token['gstate'][0] !== null) {
+                if ($token['gstate'][0] === 'q') {
+                    if (count($ctmStack) < 64) {
+                        $ctmStack[] = $ctm;
+                    }
+                } elseif ($ctmStack !== []) {
+                    $ctm = array_pop($ctmStack);
+                }
+
+                continue;
+            }
+
+            if ($token['cma'][0] !== null) {
+                $m = [
+                    (float) $token['cma'][0],
+                    (float) $token['cmb'][0],
+                    (float) $token['cmc'][0],
+                    (float) $token['cmd'][0],
+                    (float) $token['cme'][0],
+                    (float) $token['cmf'][0],
+                ];
+                $ctm = $this->multiplyMatrix($m, $ctm);
+
+                continue;
+            }
+
             if ($token['block'][0] !== null) {
                 $insideText = $token['block'][0] === 'BT';
                 if ($insideText) {
-                    $lineX = 0.0;
-                    $lineY = 0.0;
-                    $cursorX = 0.0;
+                    $tlm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+                    $cursorOffsetX = 0.0;
                 }
 
                 continue;
@@ -847,9 +876,15 @@ class PdfTextExtractor
             }
 
             if ($token['tmx'][0] !== null) {
-                $lineX = (float) $token['tmx'][0];
-                $lineY = (float) $token['tmy'][0];
-                $cursorX = $lineX;
+                $tlm = [
+                    (float) $token['tma'][0],
+                    (float) $token['tmb'][0],
+                    (float) $token['tmc'][0],
+                    (float) $token['tmd'][0],
+                    (float) $token['tmx'][0],
+                    (float) $token['tmy'][0],
+                ];
+                $cursorOffsetX = 0.0;
                 $hasPosition = true;
 
                 continue;
@@ -861,17 +896,18 @@ class PdfTextExtractor
                 if ($token['tdop'][0] === 'TD') {
                     $leading = abs($dy) ?: $leading;
                 }
-                $lineX += $dx;
-                $lineY += $dy;
-                $cursorX = $lineX;
+                $tlm[4] = $tlm[0] * $dx + $tlm[2] * $dy + $tlm[4];
+                $tlm[5] = $tlm[1] * $dx + $tlm[3] * $dy + $tlm[5];
+                $cursorOffsetX = 0.0;
                 $hasPosition = true;
 
                 continue;
             }
 
             if ($token['tstar'][0] !== null) {
-                $lineY -= $leading;
-                $cursorX = $lineX;
+                $tlm[4] = $tlm[2] * (-$leading) + $tlm[4];
+                $tlm[5] = $tlm[3] * (-$leading) + $tlm[5];
+                $cursorOffsetX = 0.0;
 
                 continue;
             }
@@ -879,29 +915,34 @@ class PdfTextExtractor
             $chunk = '';
             if ($token['single'][0] !== null) {
                 if ($token['show'][0] !== 'Tj') {
-                    $lineY -= $leading;
-                    $cursorX = $lineX;
+                    $tlm[4] = $tlm[2] * (-$leading) + $tlm[4];
+                    $tlm[5] = $tlm[3] * (-$leading) + $tlm[5];
+                    $cursorOffsetX = 0.0;
                 }
                 $chunk = $this->decodeGlyphs($token['single'][0], $fontMaps[$font] ?? []);
             } elseif ($token['array'][0] !== null) {
                 preg_match_all('~'.$glyph.'|'.$number.'~', $token['array'][0], $parts);
                 foreach ($parts[0] as $part) {
                     $chunk .= is_numeric($part)
-                        ? ((float) $part <= -120 ? ' ' : '')
+                        ? ((float) $part <= -200 ? ' ' : '')
                         : $this->decodeGlyphs($part, $fontMaps[$font] ?? []);
                 }
             }
 
             if ($chunk !== '') {
+                $combined = $this->multiplyMatrix($tlm, $ctm);
+                $effectiveSize = max(4.0, $fontSize * hypot($combined[2], $combined[3]));
+                $pageX = $combined[4] + $cursorOffsetX;
+                $pageY = $combined[5];
+
                 $runs[] = [
-                    'x' => $cursorX,
-                    'y' => $lineY,
+                    'x' => $pageX,
+                    'y' => $pageY,
                     'text' => $chunk,
-                    'size' => $fontSize,
+                    'size' => $effectiveSize,
                     'seq' => $seq++,
                 ];
-                // Advance cursorX along the current line without shifting lineX (PDF Tlm vs Tm semantics).
-                $cursorX += max(1.0, mb_strlen($chunk) * ($fontSize * 0.45));
+                $cursorOffsetX += $this->estimateRunWidth($chunk, $effectiveSize);
             }
         }
 
@@ -914,6 +955,40 @@ class PdfTextExtractor
         }
 
         return $this->assembleLayoutText($runs);
+    }
+
+    /**
+     * Multiply two 2D PDF affine matrices (row-vector convention: p' = p * A * B).
+     *
+     * @param  array{0: float, 1: float, 2: float, 3: float, 4: float, 5: float}  $a
+     * @param  array{0: float, 1: float, 2: float, 3: float, 4: float, 5: float}  $b
+     * @return array{0: float, 1: float, 2: float, 3: float, 4: float, 5: float}
+     */
+    private function multiplyMatrix(array $a, array $b): array
+    {
+        return [
+            $a[0] * $b[0] + $a[1] * $b[2],
+            $a[0] * $b[1] + $a[1] * $b[3],
+            $a[2] * $b[0] + $a[3] * $b[2],
+            $a[2] * $b[1] + $a[3] * $b[3],
+            $a[4] * $b[0] + $a[5] * $b[2] + $b[4],
+            $a[4] * $b[1] + $a[5] * $b[3] + $b[5],
+        ];
+    }
+
+    private function estimateRunWidth(string $text, float $fontSize): float
+    {
+        $len = mb_strlen($text);
+        if ($len === 0) {
+            return 0.0;
+        }
+
+        // Estimate average glyph width accounting for uppercase/wide vs narrow characters.
+        $upper = preg_match_all('/[A-ZMW@%]/', $text);
+        $narrow = preg_match_all('/[ijlItf1.,;:\'|!\(\)\[\]\s]/', $text);
+        $regular = max(0, $len - $upper - $narrow);
+
+        return max(1.0, ($upper * 0.66 + $regular * 0.54 + $narrow * 0.30) * $fontSize);
     }
 
     /**
@@ -1013,7 +1088,7 @@ class PdfTextExtractor
             for ($i = 0; $i + 1 < count($rowRuns); $i++) {
                 $left = $rowRuns[$i];
                 $right = $rowRuns[$i + 1];
-                $leftEnd = $left['x'] + mb_strlen($left['text']) * ($left['size'] * 0.45);
+                $leftEnd = $left['x'] + $this->estimateRunWidth($left['text'], $left['size']);
                 $gap = $right['x'] - $leftEnd;
                 // A true column gutter is wide and starts well into the page (e.g., x >= 150pt).
                 if ($gap >= 36.0 && $right['x'] >= 150.0 && $left['x'] <= 260.0) {
@@ -1074,18 +1149,18 @@ class PdfTextExtractor
                 }
                 $currentLine = $run['text'];
                 $currentY = $run['y'];
-                $prevEndX = $run['x'] + mb_strlen($run['text']) * ($run['size'] * 0.45);
+                $prevEndX = $run['x'] + $this->estimateRunWidth($run['text'], $run['size']);
 
                 continue;
             }
 
             $gap = $prevEndX !== null ? ($run['x'] - $prevEndX) : 0.0;
-            $needsSpace = $gap > max(2.0, $run['size'] * 0.22)
+            $needsSpace = $gap > max(2.2, $run['size'] * 0.25)
                 && ! str_ends_with($currentLine, ' ')
                 && ! str_starts_with($run['text'], ' ');
 
             $currentLine .= ($needsSpace ? ' ' : '').$run['text'];
-            $prevEndX = max($prevEndX ?? 0.0, $run['x'] + mb_strlen($run['text']) * ($run['size'] * 0.45));
+            $prevEndX = max($prevEndX ?? 0.0, $run['x'] + $this->estimateRunWidth($run['text'], $run['size']));
         }
 
         if ($currentLine !== '') {

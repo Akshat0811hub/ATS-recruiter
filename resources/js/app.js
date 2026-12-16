@@ -130,12 +130,42 @@ function createResumeAutofill() {
     let pendingRequest;
     const autofilled = new Map();
     const edited = new Set();
+    let expManuallyEdited = false;
+    let acadManuallyEdited = false;
+    let lastParsedData = null;
+
+    const flashField = (field) => {
+        if (!field || !field.classList) return;
+        field.classList.add('ring-2', 'ring-emerald-400/70', 'bg-emerald-50/40', 'transition-colors');
+        setTimeout(() => {
+            field.classList.remove('ring-2', 'ring-emerald-400/70', 'bg-emerald-50/40');
+        }, 1600);
+    };
+
+    const normalizeExperienceRow = (exp) => ({
+        company: String(exp?.company ?? ''),
+        title: String(exp?.title ?? ''),
+        from: String(exp?.from ?? ''),
+        until: String(exp?.until ?? ''),
+    });
+
+    const normalizeAcademicRow = (acad) => ({
+        education: String(acad?.education ?? ''),
+        college: String(acad?.college ?? ''),
+        passing_year: String(acad?.passing_year ?? ''),
+    });
 
     return {
         parsingResume: false,
+        dragActive: false,
+        selectedFileName: '',
+        parseDurationMs: 0,
+        detectedBadges: [],
         parseMessage: '',
         parseNotice: '',
         parseError: '',
+        experiences: [{ company: '', title: '', from: '', until: '' }],
+        academics: [{ education: '', college: '', passing_year: '' }],
         init() {
             this.$el.addEventListener('input', this.trackEdit);
             this.$el.addEventListener('manual-edit', this.trackManualEvent);
@@ -145,10 +175,39 @@ function createResumeAutofill() {
             this.$el.removeEventListener('input', this.trackEdit);
             this.$el.removeEventListener('manual-edit', this.trackManualEvent);
         },
+        addExperience() {
+            expManuallyEdited = true;
+            this.experiences.push({ company: '', title: '', from: '', until: '' });
+        },
+        removeExperience(index) {
+            expManuallyEdited = true;
+            this.experiences.splice(index, 1);
+            if (this.experiences.length === 0) {
+                this.experiences.push({ company: '', title: '', from: '', until: '' });
+            }
+        },
+        addAcademic() {
+            acadManuallyEdited = true;
+            this.academics.push({ education: '', college: '', passing_year: '' });
+        },
+        removeAcademic(index) {
+            acadManuallyEdited = true;
+            this.academics.splice(index, 1);
+            if (this.academics.length === 0) {
+                this.academics.push({ education: '', college: '', passing_year: '' });
+            }
+        },
         trackEdit(event) {
             if (event.isTrusted && event.target.type !== 'file') {
-                edited.add(event.target);
-                autofilled.delete(event.target);
+                const name = event.target.name || '';
+                if (name.startsWith('experiences[')) {
+                    expManuallyEdited = true;
+                } else if (name.startsWith('academics[')) {
+                    acadManuallyEdited = true;
+                } else {
+                    edited.add(event.target);
+                    autofilled.delete(event.target);
+                }
             }
         },
         trackManualEvent(event) {
@@ -157,16 +216,101 @@ function createResumeAutofill() {
                 autofilled.delete(event.target);
             }
         },
+        handleDrop(event) {
+            this.dragActive = false;
+            const file = event.dataTransfer?.files?.[0];
+            if (!file) return;
+            const form = this.$el.tagName === 'FORM' ? this.$el : this.$el.closest('form');
+            const input = form?.querySelector('input[type="file"][name="resume_file"]');
+            if (input && typeof DataTransfer !== 'undefined') {
+                const dt = new DataTransfer();
+                dt.items.add(file);
+                input.files = dt.files;
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+                return;
+            }
+            if (form) {
+                this.parseResumeFile(file, form);
+            }
+        },
+        refillAllFromLastParse() {
+            if (!lastParsedData) return;
+            const form = this.$el.tagName === 'FORM' ? this.$el : this.$el.closest('form');
+            if (!form) return;
+            edited.clear();
+            expManuallyEdited = false;
+            acadManuallyEdited = false;
+            this.applyParsedFields(form, lastParsedData, true);
+        },
+        applyParsedFields(form, data, forceOverwrite = false) {
+            const {
+                detected_fields: detected,
+                text_status: status,
+                is_image_only: isImageOnly,
+                is_encrypted: isEncrypted,
+                ocr_available: ocrAvailable,
+                used_ocr: usedOcr,
+                parse_notice: parseNotice,
+                latest_experience: latestExp,
+                experiences: parsedExperiences,
+                academics: parsedAcademics,
+                ...fields
+            } = data;
+
+            let keptManualCount = 0;
+            for (const [name, value] of Object.entries(fields)) {
+                if (value === null || value === '' || typeof value === 'object') continue;
+                const field = form.elements.namedItem(name);
+                if (!field) continue;
+                if (!forceOverwrite && (edited.has(field) || field.value !== '')) {
+                    keptManualCount++;
+                    continue;
+                }
+
+                field.value = String(value);
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+                autofilled.set(field, field.value);
+                flashField(field);
+                const details = field.closest('details');
+                if (details) details.open = true;
+            }
+
+            // Auto-fill ONLY the 1 latest previous company into Experiences (Total Experience already sums all companies)
+            const chosenLatest = latestExp || (Array.isArray(parsedExperiences) && parsedExperiences.length > 0 ? parsedExperiences[0] : null);
+            const hasManualExp = !forceOverwrite && expManuallyEdited && this.experiences.some((e) => (e.company || '').trim() !== '' || (e.title || '').trim() !== '');
+            if (chosenLatest && !hasManualExp) {
+                this.experiences = [normalizeExperienceRow(chosenLatest)];
+            } else if (chosenLatest && hasManualExp) {
+                keptManualCount++;
+            }
+
+            // Auto-fill Academic Details
+            const hasManualAcad = !forceOverwrite && acadManuallyEdited && this.academics.some((a) => (a.education || '').trim() !== '' || (a.college || '').trim() !== '');
+            if (Array.isArray(parsedAcademics) && parsedAcademics.length > 0 && !hasManualAcad) {
+                this.academics = parsedAcademics.map(normalizeAcademicRow);
+            } else if (Array.isArray(parsedAcademics) && parsedAcademics.length > 0 && hasManualAcad) {
+                keptManualCount++;
+            }
+
+            return { keptManualCount, detected, status, isImageOnly, isEncrypted, ocrAvailable, usedOcr, parseNotice, fields };
+        },
         async parseResume(event) {
-            pendingRequest?.abort();
             const form = event.currentTarget.form;
+            const file = event.target.files?.[0] || null;
+            await this.parseResumeFile(file, form);
+        },
+        async parseResumeFile(file, form) {
+            pendingRequest?.abort();
             const reviewed = form.elements.resume_autofilled;
-            reviewed.value = '0';
+            if (reviewed) reviewed.value = '0';
             this.parseMessage = '';
             this.parseNotice = '';
             this.parseError = '';
+            this.detectedBadges = [];
+            this.parseDurationMs = 0;
+            lastParsedData = null;
 
-            // Clear only values that came from the previous PDF; preserve all manually entered/edited values.
+            // Clear only values that came from the previous resume; preserve manually entered/edited values.
             for (const [field, value] of autofilled) {
                 if (!edited.has(field) && field.value === value) {
                     field.value = '';
@@ -174,17 +318,25 @@ function createResumeAutofill() {
                 }
             }
             autofilled.clear();
+            if (!expManuallyEdited) {
+                this.experiences = [{ company: '', title: '', from: '', until: '' }];
+            }
+            if (!acadManuallyEdited) {
+                this.academics = [{ education: '', college: '', passing_year: '' }];
+            }
 
-            const file = event.target.files[0];
             if (!file) {
+                this.selectedFileName = '';
                 pendingRequest = null;
                 this.parsingResume = false;
                 return;
             }
 
+            this.selectedFileName = file.name;
             const controller = new AbortController();
             pendingRequest = controller;
             this.parsingResume = true;
+            const startedAt = performance.now();
             const body = new FormData();
             body.append('resume_file', file);
             body.append('_token', form.elements._token.value);
@@ -204,42 +356,30 @@ function createResumeAutofill() {
                 }
                 if (pendingRequest !== controller) return;
 
+                this.parseDurationMs = Math.max(1, Math.round(performance.now() - startedAt));
+                lastParsedData = result.data;
+
                 const {
-                    detected_fields: detected,
-                    text_status: status,
-                    is_image_only: isImageOnly,
-                    is_encrypted: isEncrypted,
-                    ocr_available: ocrAvailable,
-                    used_ocr: usedOcr,
-                    parse_notice: parseNotice,
-                    ...fields
-                } = result.data;
+                    keptManualCount,
+                    detected,
+                    status,
+                    isImageOnly,
+                    ocrAvailable,
+                    usedOcr,
+                    parseNotice,
+                    fields,
+                } = this.applyParsedFields(form, result.data, false);
 
-                let keptManualCount = 0;
-                for (const [name, value] of Object.entries(fields)) {
-                    if (value === null || value === '' || typeof value === 'object') continue;
-                    const field = form.elements.namedItem(name);
-                    if (!field) continue;
-                    if (edited.has(field) || field.value !== '') {
-                        keptManualCount++;
-                        continue;
-                    }
-
-                    field.value = String(value);
-                    field.dispatchEvent(new Event('input', { bubbles: true }));
-                    autofilled.set(field, field.value);
-                    const details = field.closest('details');
-                    if (details) details.open = true;
-                }
-                reviewed.value = '1';
+                if (reviewed) reviewed.value = '1';
+                this.detectedBadges = Array.isArray(detected) ? detected : [];
 
                 const nameField = form.elements.namedItem('full_name');
                 const missingName = (!fields.full_name || fields.full_name === '') && (!nameField || nameField.value.trim() === '');
 
-                if (detected?.length) {
+                if (this.detectedBadges.length) {
                     const ocrSuffix = usedOcr ? ' (via local OCR)' : '';
                     const keptSuffix = keptManualCount > 0 ? ' Existing manual entries were kept.' : '';
-                    this.parseMessage = `Found ${detected.join(', ')} in the resume${ocrSuffix}.${keptSuffix} Review and edit before saving.`;
+                    this.parseMessage = `Auto-filled ${this.detectedBadges.length} fields in ${this.parseDurationMs}ms${ocrSuffix}.${keptSuffix}`;
                     if (missingName) {
                         this.parseNotice = "Please enter the candidate's name.";
                     }

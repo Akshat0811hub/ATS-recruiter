@@ -177,8 +177,8 @@
 
 
     <div x-show="showCreateModal" x-cloak role="dialog" aria-modal="true" aria-labelledby="add-candidate-title" @click.self="showCreateModal = false" @keydown.escape.window="showCreateModal = false" class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/35 p-4 pt-[4vh]">
-        <section class="w-full max-w-2xl max-h-[92dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
-            <div class="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-6 py-4"><div><h2 id="add-candidate-title" class="text-lg font-bold text-slate-900">Add Candidate (Auto-Fill from Resume)</h2><p class="mt-0.5 text-xs text-slate-500">Upload a resume first to automatically fetch Name, Phone, Email, Current CTC, Expected CTC & Skills.</p></div><button type="button" @click="showCreateModal = false" class="icon-button" aria-label="Close candidate form"><x-icon name="close" /></button></div>
+        <section class="w-full max-w-3xl max-h-[92dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
+            <div class="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-6 py-4"><div><h2 id="add-candidate-title" class="text-lg font-bold text-slate-900">Add Candidate (Auto-Fill from Resume)</h2><p class="mt-0.5 text-xs text-slate-500">Drop or upload any resume to automatically fetch Name, Phone, Email, Current City, Total Experience, Latest Role &amp; Academic Details.</p></div><button type="button" @click="showCreateModal = false" class="icon-button" aria-label="Close candidate form"><x-icon name="close" /></button></div>
             <form method="POST" action="{{ route('candidates.store') }}" enctype="multipart/form-data" x-data="resumeAutofill" data-resume-parse-url="{{ route('candidates.parse-resume') }}" @submit="if (parsingResume) $event.preventDefault()" class="space-y-5 p-6">
                 @csrf
                 <input type="hidden" name="_form" value="candidate_create">
@@ -193,35 +193,122 @@
                     </div>
                 @endif
 
-                <!-- Smart Resume Auto-Parse Dropzone -->
-                <div class="rounded-xl border-2 border-dashed border-violet-300 bg-gradient-to-r from-violet-50/70 to-emerald-50/40 p-4">
-                    <label class="block text-xs font-bold text-violet-950">
-                        ⚡ Upload Resume to Auto-Fetch Details <span class="font-normal text-slate-500">(PDF, DOC, DOCX, RTF, TXT)</span>
-                        <input type="file" name="resume_file" accept=".pdf,.doc,.docx,.rtf,.txt" @change="parseResume($event)" class="mt-2 block w-full rounded-lg border border-violet-200 bg-white p-2.5 text-xs">
+                {{-- Smart Resume Auto-Fetch Dropzone --}}
+                <div @dragover.prevent="dragActive = true"
+                     @dragleave.prevent="dragActive = false"
+                     @drop.prevent="handleDrop($event)"
+                     :class="dragActive ? 'border-emerald-500 bg-emerald-50/80 ring-2 ring-emerald-300/60' : 'border-violet-300 bg-gradient-to-r from-violet-50/70 via-white to-emerald-50/50 hover:border-emerald-400'"
+                     class="rounded-xl border-2 border-dashed p-4 transition-all">
+                    <label class="flex cursor-pointer flex-col items-center justify-center gap-2 text-center sm:flex-row sm:justify-between sm:text-left">
+                        <div>
+                            <span class="block text-xs font-bold text-slate-900">⚡ Drop or Upload Resume to Auto-Fetch All Details</span>
+                            <span class="mt-0.5 block text-[11px] text-slate-500" x-show="!selectedFileName">PDF, DOCX, DOC, RTF, TXT · Instant extraction across all resume styles &amp; fonts</span>
+                            <span class="mt-1 inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800" x-show="selectedFileName" x-cloak x-text="'📄 ' + selectedFileName"></span>
+                        </div>
+                        <span class="inline-flex shrink-0 items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700">
+                            <span x-show="!parsingResume">Choose Resume</span>
+                            <span x-show="parsingResume" x-cloak class="inline-flex items-center gap-1.5">
+                                <span class="h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white"></span>
+                                Scanning…
+                            </span>
+                        </span>
+                        <input type="file" name="resume_file" accept=".pdf,.doc,.docx,.rtf,.txt" @change="parseResume($event)" class="hidden">
                     </label>
-                    <p x-show="parsingResume" x-cloak class="mt-2 text-xs font-semibold text-violet-700">Reading resume…</p>
-                    <p role="status" x-show="parseMessage" x-cloak x-text="parseMessage" class="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800"></p>
+                    <div role="status" x-show="parseMessage" x-cloak class="mt-3 space-y-1.5 rounded-lg border border-emerald-200 bg-emerald-50/90 px-3 py-2 text-xs text-emerald-900">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <span class="font-bold text-emerald-800" x-text="parseMessage"></span>
+                            <button type="button" @click="refillAllFromLastParse()" class="rounded-md border border-emerald-300 bg-white px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-600 hover:text-white">↻ Refill All</button>
+                        </div>
+                        <div class="flex flex-wrap gap-1.5" x-show="detectedBadges.length">
+                            <template x-for="badge in detectedBadges" :key="badge">
+                                <span class="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200" x-text="'✓ ' + badge"></span>
+                            </template>
+                        </div>
+                    </div>
                     <p role="status" x-show="parseNotice" x-cloak x-text="parseNotice" class="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800"></p>
                     <p role="alert" x-show="parseError" x-cloak x-text="parseError" class="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700"></p>
                 </div>
 
-                <div class="grid gap-4 sm:grid-cols-2">
+                <div class="grid gap-4 sm:grid-cols-3">
                     <label class="text-sm font-medium">Full name *<input type="text" name="full_name" value="{{ old('full_name') }}" autocomplete="name" required class="field mt-1"></label>
                     <label class="text-sm font-medium">Mobile number *<input type="tel" name="mobile_number" value="{{ old('mobile_number') }}" autocomplete="tel" required class="field mt-1" placeholder="e.g. +91 98765 43210"></label>
                     <label class="text-sm font-medium">Email<input type="email" name="email" value="{{ old('email') }}" autocomplete="email" class="field mt-1"></label>
                     <div class="text-sm font-medium">
-                        <label class="block">Current location</label>
+                        <label class="block">Current city</label>
                         <div class="mt-1">
-                            <x-india-location-input name="current_location" :value="old('current_location', '')" placeholder="Type city or state (e.g. D for Delhi, Dehradun)..." inputClass="field" />
+                            <x-india-location-input name="current_location" :value="old('current_location', '')" placeholder="Type city or state (e.g. Delhi, Hyderabad)..." inputClass="field" />
                         </div>
                     </div>
+                    <label class="text-sm font-medium">Total experience (yrs)<input type="number" name="total_experience" value="{{ old('total_experience') }}" min="0" max="60" step="0.1" placeholder="Sum of all companies" class="field mt-1"></label>
                     <label class="text-sm font-medium">Source<select name="source" class="field mt-1">@foreach((array) $sources as $source)<option value="{{ $source }}" @selected(old('source') === $source)>{{ $source }}</option>@endforeach</select></label>
-                    <label class="text-sm font-medium">Add to a job<select name="job_requirement_id" class="field mt-1"><option value="">Choose later</option>@foreach($activeJobs as $job)<option value="{{ $job->id }}" @selected(old('job_requirement_id') == $job->id)>{{ $job->title }} · {{ $job->client?->company_name }}</option>@endforeach</select></label>
                 </div>
-                <label class="block text-sm font-medium">Candidate consent<select name="consent_status" class="field mt-1"><option value="pending" @selected(old('consent_status', 'pending') === 'pending')>Consent pending</option><option value="granted" @selected(old('consent_status') === 'granted')>Candidate has given consent</option></select><span class="mt-1 block text-xs font-normal text-slate-500">Record consent only after the candidate has agreed.</span></label>
-                <details class="rounded-lg border border-slate-200" @if($errors->any()) open @endif><summary class="p-4 text-sm font-semibold text-slate-700">Experience, salary & other details <span class="font-normal text-slate-500">(auto-filled if present in resume)</span></summary><div class="grid gap-4 border-t border-slate-200 p-4 sm:grid-cols-2">
+
+                <div class="grid gap-4 sm:grid-cols-2">
+                    <label class="text-sm font-medium">Add to a job<select name="job_requirement_id" class="field mt-1"><option value="">Choose later</option>@foreach($activeJobs as $job)<option value="{{ $job->id }}" @selected(old('job_requirement_id') == $job->id)>{{ $job->title }} · {{ $job->client?->company_name }}</option>@endforeach</select></label>
+                    <label class="text-sm font-medium">Candidate consent<select name="consent_status" class="field mt-1"><option value="pending" @selected(old('consent_status', 'pending') === 'pending')>Consent pending</option><option value="granted" @selected(old('consent_status') === 'granted')>Candidate has given consent</option></select></label>
+                </div>
+
+                {{-- Latest Experience (Auto-fetched from latest company only) --}}
+                <div class="space-y-2.5 border-t border-slate-100 pt-4">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-slate-800">Latest Experience</h3>
+                        <button type="button" @click="addExperience()" class="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white">+ Add experience</button>
+                    </div>
+                    <template x-for="(exp, eIdx) in experiences" :key="eIdx">
+                        <div class="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-12">
+                            <div class="sm:col-span-4">
+                                <label class="mb-1 block text-xs font-semibold text-slate-600">Company</label>
+                                <input type="text" :name="'experiences[' + eIdx + '][company]'" x-model="exp.company" placeholder="Latest company name" class="field text-xs">
+                            </div>
+                            <div class="sm:col-span-3">
+                                <label class="mb-1 block text-xs font-semibold text-slate-600">Title</label>
+                                <input type="text" :name="'experiences[' + eIdx + '][title]'" x-model="exp.title" placeholder="Role / Designation" class="field text-xs">
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label class="mb-1 block text-xs font-semibold text-slate-600">From</label>
+                                <input type="month" :name="'experiences[' + eIdx + '][from]'" x-model="exp.from" class="field text-xs">
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label class="mb-1 block text-xs font-semibold text-slate-600">Until</label>
+                                <input type="month" :name="'experiences[' + eIdx + '][until]'" x-model="exp.until" class="field text-xs">
+                            </div>
+                            <div class="sm:col-span-1">
+                                <button type="button" x-show="experiences.length > 1" @click="removeExperience(eIdx)" class="w-full rounded-lg bg-rose-600 px-2 py-2 text-xs font-bold text-white hover:bg-rose-700" title="Remove">✕</button>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+
+                {{-- Academic Details (Auto-fetched) --}}
+                <div class="space-y-2.5 border-t border-slate-100 pt-4">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-slate-800">Academic Details</h3>
+                        <button type="button" @click="addAcademic()" class="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white">+ Add education</button>
+                    </div>
+                    <template x-for="(acad, aIdx) in academics" :key="aIdx">
+                        <div class="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-12">
+                            <div class="sm:col-span-4">
+                                <label class="mb-1 block text-xs font-semibold text-slate-600">Education</label>
+                                <input type="text" :name="'academics[' + aIdx + '][education]'" x-model="acad.education" placeholder="e.g. B.Tech / MBA / 12th" class="field text-xs">
+                            </div>
+                            <div class="sm:col-span-5">
+                                <label class="mb-1 block text-xs font-semibold text-slate-600">College / School</label>
+                                <input type="text" :name="'academics[' + aIdx + '][college]'" x-model="acad.college" placeholder="Institution name" class="field text-xs">
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label class="mb-1 block text-xs font-semibold text-slate-600">Passing year</label>
+                                <input type="text" :name="'academics[' + aIdx + '][passing_year]'" x-model="acad.passing_year" placeholder="e.g. 2022" class="field text-xs">
+                            </div>
+                            <div class="sm:col-span-1">
+                                <button type="button" x-show="academics.length > 1" @click="removeAcademic(aIdx)" class="w-full rounded-lg bg-rose-600 px-2 py-2 text-xs font-bold text-white hover:bg-rose-700" title="Remove">✕</button>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+
+                <details class="rounded-lg border border-slate-200" @if($errors->any()) open @endif><summary class="p-4 text-sm font-semibold text-slate-700">Salary, Skills &amp; other details <span class="font-normal text-slate-500">(auto-filled if present in resume)</span></summary><div class="grid gap-4 border-t border-slate-200 p-4 sm:grid-cols-2">
                     @foreach([
-                        ['alternate_number', 'Alternate phone', 'tel'], ['preferred_location', 'Preferred location', 'text'], ['current_employer', 'Current employer', 'text'], ['current_designation', 'Current role', 'text'], ['qualifications', 'Qualifications', 'text'], ['total_experience', 'Total experience (years)', 'number'], ['relevant_experience', 'Relevant experience (years)', 'number'], ['notice_period_days', 'Notice period (days)', 'number'], ['current_ctc', 'Current annual CTC (INR)', 'number'], ['expected_ctc', 'Expected annual CTC (INR)', 'number'],
+                        ['alternate_number', 'Alternate phone', 'tel'], ['preferred_location', 'Preferred location', 'text'], ['relevant_experience', 'Relevant experience (years)', 'number'], ['notice_period_days', 'Notice period (days)', 'number'], ['current_ctc', 'Current annual CTC (INR)', 'number'], ['expected_ctc', 'Expected annual CTC (INR)', 'number'],
                     ] as [$field, $label, $type])
                     <label class="text-sm font-medium">{{ $label }}<input type="{{ $type }}" name="{{ $field }}" value="{{ old($field) }}" @if($type === 'number') min="0" step="{{ str_contains($field, 'experience') || str_contains($field, 'ctc') ? 'any' : '1' }}" @endif class="field mt-1"></label>
                     @endforeach

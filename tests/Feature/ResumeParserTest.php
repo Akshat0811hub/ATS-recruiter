@@ -799,6 +799,135 @@ class ResumeParserTest extends TestCase
             ->assertJsonPath('data.current_ctc', 550000);
     }
 
+    public function test_parser_sums_all_companies_experience_returns_latest_company_and_clean_academics(): void
+    {
+        $user = $this->resumeRecruiter();
+
+        // Chronological (oldest first), letter-spaced name, PUA icon glyphs, DD Mon YYYY dates,
+        // overlapping/sequential companies, and lowercase "be"/"me"/"ca" in summary that must NOT false-match academics.
+        $text = implode("\n", [
+            'S A S I K A N T H   K O T I P A L L I',
+            "\u{F095} +91 6281668056 | \u{F0E0} sashikotipalli@gmail.com | Hyderabad, Telangana",
+            'P R O F I L E   S U M M A R Y',
+            'Driven professional eager to be part of growth teams where me and my peers can scale docs.',
+            'Work Experience',
+            'Content Associate | Vertex Media Pvt. Ltd.',
+            '01 Jan 2022 - 31 Dec 2023',
+            'Technical Content Writer | Loginsoft Consulting Services Pvt Ltd',
+            '01 Jan 2024 - 31 Dec 2025',
+            'Education',
+            'B.Tech (Computer Science) - JNTU Hyderabad (2017 - 2021)',
+        ]);
+
+        $resume = UploadedFile::fake()->createWithContent('sasi_resume.txt', $text);
+
+        $response = $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume]);
+
+        // Jan 2022..Dec 2023 (24m) + Jan 2024..Dec 2025 (24m) = 48 months = 4.0 years total!
+        // Latest experience must be Loginsoft (2024-01..2025-12), NOT the older Vertex Media entry.
+        $response->assertOk()
+            ->assertJsonPath('data.full_name', 'Sasikanth Kotipalli')
+            ->assertJsonPath('data.mobile_number', '6281668056')
+            ->assertJsonPath('data.email', 'sashikotipalli@gmail.com')
+            ->assertJsonPath('data.current_location', 'Hyderabad')
+            ->assertJsonPath('data.total_experience', 4)
+            ->assertJsonPath('data.latest_experience.company', 'Loginsoft Consulting Services Pvt Ltd')
+            ->assertJsonPath('data.latest_experience.title', 'Technical Content Writer')
+            ->assertJsonPath('data.latest_experience.from', '2024-01')
+            ->assertJsonPath('data.latest_experience.until', '2025-12')
+            ->assertJsonPath('data.academics.0.education', 'B.Tech (Computer Science)')
+            ->assertJsonPath('data.academics.0.college', 'JNTU Hyderabad')
+            ->assertJsonPath('data.academics.0.passing_year', '2021');
+
+        $this->assertCount(1, $response->json('data.academics'));
+    }
+
+    public function test_inverted_y_ctm_pdf_extracts_top_to_bottom_reading_order_accurately(): void
+    {
+        $user = $this->resumeRecruiter();
+
+        // Chrome / Canva / Skia style inverted-Y CTM (1 0 0 -1 0 842 cm) where visual top is y=60 and bottom is y=400.
+        $resume = $this->pdfResume(<<<'PDF'
+        q
+        1 0 0 -1 0 842 cm
+        BT
+        /F1 18 Tf
+        1 0 0 -1 40 60 Tm
+        (SUNAINA BAJPAI) Tj
+        /F1 11 Tf
+        1 0 0 -1 40 82 Tm
+        (Gurgaon, Haryana | +91 6388515446 | sunainabajpai@gmail.com) Tj
+        1 0 0 -1 40 130 Tm
+        (Work Experience) Tj
+        1 0 0 -1 40 150 Tm
+        (HR Executive | Katoosh Interiors Pvt Ltd) Tj
+        1 0 0 -1 40 168 Tm
+        (Jun 2023 - Jun 2025) Tj
+        1 0 0 -1 40 240 Tm
+        (Education) Tj
+        1 0 0 -1 40 260 Tm
+        (MBA | Lucknow University | 2023) Tj
+        ET
+        Q
+        PDF);
+
+        $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', 'Sunaina Bajpai')
+            ->assertJsonPath('data.mobile_number', '6388515446')
+            ->assertJsonPath('data.email', 'sunainabajpai@gmail.com')
+            ->assertJsonPath('data.current_location', 'Gurgaon')
+            ->assertJsonPath('data.latest_experience.company', 'Katoosh Interiors Pvt Ltd')
+            ->assertJsonPath('data.latest_experience.title', 'HR Executive')
+            ->assertJsonPath('data.latest_experience.from', '2023-06')
+            ->assertJsonPath('data.latest_experience.until', '2025-06')
+            ->assertJsonPath('data.academics.0.education', 'MBA')
+            ->assertJsonPath('data.academics.0.college', 'Lucknow University')
+            ->assertJsonPath('data.academics.0.passing_year', '2023');
+    }
+
+    public function test_candidate_store_saves_reviewed_latest_experience_and_academic_details(): void
+    {
+        $user = $this->resumeRecruiter();
+
+        $this->actingAs($user)->post(route('candidates.store'), [
+            'full_name' => 'Sasikanth Kotipalli',
+            'mobile_number' => '6281668056',
+            'email' => 'sashikotipalli@gmail.com',
+            'current_location' => 'Hyderabad',
+            'total_experience' => '4.0',
+            'resume_autofilled' => '1',
+            'experiences' => [
+                [
+                    'company' => 'Loginsoft',
+                    'title' => 'Technical Content Writer',
+                    'from' => '2025-11',
+                    'until' => '2026-03',
+                ],
+            ],
+            'academics' => [
+                [
+                    'education' => 'B.Tech (ECE)',
+                    'college' => 'JNTU Hyderabad',
+                    'passing_year' => '2021',
+                ],
+            ],
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $candidate = Candidate::where('mobile_number', '6281668056')->firstOrFail();
+        $this->assertSame('Hyderabad', $candidate->current_location);
+        $this->assertEquals(4.0, (float) $candidate->total_experience);
+        $this->assertSame('Loginsoft', $candidate->current_employer);
+        $this->assertSame('Technical Content Writer', $candidate->current_designation);
+        $this->assertSame('B.Tech (ECE) — JNTU Hyderabad', $candidate->qualifications);
+        $this->assertCount(1, $candidate->custom_fields_data['experiences'] ?? []);
+        $this->assertSame('Loginsoft', $candidate->custom_fields_data['experiences'][0]['company']);
+        $this->assertSame('2025-11', $candidate->custom_fields_data['experiences'][0]['from']);
+        $this->assertCount(1, $candidate->custom_fields_data['academics'] ?? []);
+        $this->assertSame('JNTU Hyderabad', $candidate->custom_fields_data['academics'][0]['college']);
+        $this->assertSame('2021', $candidate->custom_fields_data['academics'][0]['passing_year']);
+    }
+
     private function resumeRecruiter(): User
     {
         (new DatabaseSeeder)->seedCoreFoundation();

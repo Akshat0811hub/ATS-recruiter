@@ -198,6 +198,15 @@ class CandidateController extends Controller
             'whatsapp_messages' => ['nullable', 'array', 'max:10'],
             'whatsapp_messages.*.template' => ['required_with:whatsapp_messages', 'string', 'in:'.implode(',', array_keys(WhatsAppSchedulingService::TEMPLATES))],
             'whatsapp_messages.*.send_at' => ['required_with:whatsapp_messages', 'date_format:Y-m-d\TH:i'],
+            'experiences' => ['nullable', 'array', 'max:10'],
+            'experiences.*.company' => ['nullable', 'string', 'max:180'],
+            'experiences.*.title' => ['nullable', 'string', 'max:160'],
+            'experiences.*.from' => ['nullable', 'string', 'max:20'],
+            'experiences.*.until' => ['nullable', 'string', 'max:20'],
+            'academics' => ['nullable', 'array', 'max:10'],
+            'academics.*.education' => ['nullable', 'string', 'max:160'],
+            'academics.*.college' => ['nullable', 'string', 'max:200'],
+            'academics.*.passing_year' => ['nullable', 'string', 'max:30'],
         ], [
             'full_name.required' => 'Enter the candidate\'s full name.',
             'mobile_number.required' => 'Enter a mobile number so recruiters can reach the candidate.',
@@ -349,19 +358,54 @@ class CandidateController extends Controller
             $relevantExp = isset($data['relevant_experience']) && $data['relevant_experience'] !== null ? (float) $data['relevant_experience'] : $totalExp;
 
             $customFieldsData = [];
+            $submittedExperiences = collect($request->input('experiences', []))
+                ->map(fn ($e): array => [
+                    'company' => trim((string) ($e['company'] ?? '')),
+                    'title' => trim((string) ($e['title'] ?? '')),
+                    'from' => trim((string) ($e['from'] ?? '')),
+                    'until' => trim((string) ($e['until'] ?? '')),
+                ])
+                ->filter(fn (array $e): bool => $e['company'] !== '' || $e['title'] !== '')
+                ->values()
+                ->all();
+
+            $submittedAcademics = collect($request->input('academics', []))
+                ->map(fn ($a): array => [
+                    'education' => trim((string) ($a['education'] ?? '')),
+                    'college' => trim((string) ($a['college'] ?? '')),
+                    'passing_year' => trim((string) ($a['passing_year'] ?? '')),
+                ])
+                ->filter(fn (array $a): bool => $a['education'] !== '' || $a['college'] !== '')
+                ->values()
+                ->all();
+
+            if ($submittedExperiences !== []) {
+                $customFieldsData['experiences'] = $submittedExperiences;
+            } elseif (is_array($parsedResume) && ! empty($parsedResume['experiences']) && is_array($parsedResume['experiences'])) {
+                $customFieldsData['experiences'] = $parsedResume['experiences'];
+            }
+
+            if ($submittedAcademics !== []) {
+                $customFieldsData['academics'] = $submittedAcademics;
+            } elseif (is_array($parsedResume) && ! empty($parsedResume['academics']) && is_array($parsedResume['academics'])) {
+                $customFieldsData['academics'] = $parsedResume['academics'];
+            }
+
             if (is_array($parsedResume)) {
-                if (! empty($parsedResume['experiences']) && is_array($parsedResume['experiences'])) {
-                    $customFieldsData['experiences'] = $parsedResume['experiences'];
-                }
-                if (! empty($parsedResume['academics']) && is_array($parsedResume['academics'])) {
-                    $customFieldsData['academics'] = $parsedResume['academics'];
-                }
                 foreach (['linkedin_url', 'naukri_url', 'portfolio_url', 'gender'] as $metaKey) {
                     if (! empty($parsedResume[$metaKey])) {
                         $customFieldsData[$metaKey] = $parsedResume[$metaKey];
                     }
                 }
             }
+
+            $currentEmployer = $data['current_employer'] ?? ($customFieldsData['experiences'][0]['company'] ?? null);
+            $currentDesignation = $data['current_designation'] ?? ($customFieldsData['experiences'][0]['title'] ?? null);
+            $qualifications = $data['qualifications'] ?? (
+                ! empty($customFieldsData['academics'][0]['education'])
+                    ? trim($customFieldsData['academics'][0]['education'].(! empty($customFieldsData['academics'][0]['college']) ? ' — '.$customFieldsData['academics'][0]['college'] : ''))
+                    : null
+            );
 
             $candidate = Candidate::create([
                 'full_name' => $data['full_name'],
@@ -372,11 +416,11 @@ class CandidateController extends Controller
                 'current_location' => $data['current_location'] ?? null,
                 'preferred_location' => $data['preferred_location'] ?? null,
                 'country' => $data['country'] ?? 'India',
-                'current_employer' => $data['current_employer'] ?? null,
-                'current_designation' => $data['current_designation'] ?? null,
+                'current_employer' => $currentEmployer ?: null,
+                'current_designation' => $currentDesignation ?: null,
                 'total_experience' => $totalExp,
                 'relevant_experience' => $relevantExp,
-                'qualifications' => $data['qualifications'] ?? null,
+                'qualifications' => $qualifications ?: null,
                 'industry' => $data['industry'] ?? null,
                 'current_ctc' => $data['current_ctc'] ?? null,
                 'expected_ctc' => $data['expected_ctc'] ?? null,

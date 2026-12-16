@@ -21,16 +21,88 @@
                   enctype="multipart/form-data"
                   x-data="{
                       editParsingResume: false,
+                      editDragActive: false,
+                      editParseMs: 0,
+                      editDetectedBadges: [],
+                      editLastParsed: null,
                       editParseMessage: '',
                       editParseNotice: '',
+                      applyEditParsed(d, overwrite = false) {
+                          if (!d) return;
+                          const setField = (key, val) => {
+                              if (val === null || val === undefined || val === '') return;
+                              const isBlank = editCandidate[key] === null || editCandidate[key] === undefined || String(editCandidate[key]).trim() === '' || String(editCandidate[key]).trim() === '0' || String(editCandidate[key]).trim() === '0.0';
+                              if (overwrite || isBlank) {
+                                  editCandidate[key] = String(val);
+                              }
+                          };
+                          setField('full_name', d.full_name);
+                          setField('mobile_number', d.mobile_number);
+                          setField('email', d.email);
+                          setField('current_location', d.current_location);
+                          setField('preferred_location', d.preferred_location);
+                          setField('total_experience', d.total_experience);
+                          if (d.notice_period_days !== null && d.notice_period_days !== undefined && d.notice_period_days !== '') {
+                              const nBlank = editCandidate.notice_period_days === null || editCandidate.notice_period_days === undefined || String(editCandidate.notice_period_days).trim() === '';
+                              if (overwrite || nBlank) editCandidate.notice_period_days = String(d.notice_period_days);
+                          }
+                          setField('skills_csv', d.skills_csv);
+                          setField('linkedin_url', d.linkedin_url);
+                          setField('naukri_url', d.naukri_url);
+                          setField('portfolio_url', d.portfolio_url);
+                          setField('gender', d.gender);
+                          if (d.current_ctc && (overwrite || !editCandidate.current_ctc_lakhs)) {
+                              editCandidate.current_ctc_lakhs = String(Number((Number(d.current_ctc) / 100000).toFixed(2)));
+                          }
+                          if (d.expected_ctc && (overwrite || !editCandidate.expected_ctc_lakhs)) {
+                              editCandidate.expected_ctc_lakhs = String(Number((Number(d.expected_ctc) / 100000).toFixed(2)));
+                          }
+                          // Fill ONLY the 1 latest previous company (Total Experience already sums all companies)
+                          const latestExp = d.latest_experience || (Array.isArray(d.experiences) && d.experiences.length > 0 ? d.experiences[0] : null);
+                          const hasFilledExp = Array.isArray(editCandidate.experiences) && editCandidate.experiences.some(e => (e.company || '').trim() !== '' || (e.title || '').trim() !== '');
+                          if (latestExp && (overwrite || !hasFilledExp)) {
+                              editCandidate.experiences = [{
+                                  company: String(latestExp.company || ''),
+                                  title: String(latestExp.title || ''),
+                                  from: String(latestExp.from || ''),
+                                  until: String(latestExp.until || ''),
+                              }];
+                          }
+                          const hasFilledAcad = Array.isArray(editCandidate.academics) && editCandidate.academics.some(a => (a.education || '').trim() !== '' || (a.college || '').trim() !== '');
+                          if (Array.isArray(d.academics) && d.academics.length > 0 && (overwrite || !hasFilledAcad)) {
+                              editCandidate.academics = d.academics.map(a => ({
+                                  education: String(a.education || ''),
+                                  college: String(a.college || ''),
+                                  passing_year: String(a.passing_year || ''),
+                              }));
+                          }
+                      },
+                      handleEditDrop(event) {
+                          this.editDragActive = false;
+                          const file = event.dataTransfer?.files?.[0];
+                          if (!file) return;
+                          const input = this.$refs.editResumeInput;
+                          if (input && typeof DataTransfer !== 'undefined') {
+                              const dt = new DataTransfer();
+                              dt.items.add(file);
+                              input.files = dt.files;
+                          }
+                          this.parseEditResumeFile(file);
+                      },
                       async parseEditResume(event) {
                           const file = event.target.files?.[0];
                           if (!file) return;
+                          await this.parseEditResumeFile(file);
+                      },
+                      async parseEditResumeFile(file) {
                           editCandidate.new_resume_name = file.name;
                           editCandidate.resume_filename = file.name;
                           this.editParsingResume = true;
                           this.editParseMessage = '';
                           this.editParseNotice = '';
+                          this.editDetectedBadges = [];
+                          this.editLastParsed = null;
+                          const startedAt = performance.now();
                           const fd = new FormData();
                           fd.append('resume_file', file);
                           fd.append('_token', document.querySelector('meta[name=csrf-token]')?.content || '');
@@ -42,39 +114,12 @@
                                   this.editParseNotice = 'Resume attached. Review or edit details below.';
                                   return;
                               }
-                              const fillIfBlank = (key, val) => {
-                                  if (val !== null && val !== undefined && val !== '' && (editCandidate[key] === null || editCandidate[key] === undefined || String(editCandidate[key]).trim() === '')) {
-                                      editCandidate[key] = String(val);
-                                  }
-                              };
-                              fillIfBlank('full_name', d.full_name);
-                              fillIfBlank('mobile_number', d.mobile_number);
-                              fillIfBlank('email', d.email);
-                              fillIfBlank('current_location', d.current_location);
-                              fillIfBlank('preferred_location', d.preferred_location);
-                              fillIfBlank('total_experience', d.total_experience);
-                              fillIfBlank('notice_period_days', d.notice_period_days);
-                              fillIfBlank('skills_csv', d.skills_csv);
-                              fillIfBlank('linkedin_url', d.linkedin_url);
-                              fillIfBlank('naukri_url', d.naukri_url);
-                              fillIfBlank('portfolio_url', d.portfolio_url);
-                              fillIfBlank('gender', d.gender);
-                              if (d.current_ctc && !editCandidate.current_ctc_lakhs) {
-                                  editCandidate.current_ctc_lakhs = String(Number((Number(d.current_ctc) / 100000).toFixed(2)));
-                              }
-                              if (d.expected_ctc && !editCandidate.expected_ctc_lakhs) {
-                                  editCandidate.expected_ctc_lakhs = String(Number((Number(d.expected_ctc) / 100000).toFixed(2)));
-                              }
-                              const hasFilledExp = Array.isArray(editCandidate.experiences) && editCandidate.experiences.some(e => (e.company || '').trim() !== '' || (e.title || '').trim() !== '');
-                              if (!hasFilledExp && Array.isArray(d.experiences) && d.experiences.length > 0) {
-                                  editCandidate.experiences = d.experiences;
-                              }
-                              const hasFilledAcad = Array.isArray(editCandidate.academics) && editCandidate.academics.some(a => (a.education || '').trim() !== '' || (a.college || '').trim() !== '');
-                              if (!hasFilledAcad && Array.isArray(d.academics) && d.academics.length > 0) {
-                                  editCandidate.academics = d.academics;
-                              }
-                              if (d.detected_fields?.length) {
-                                  this.editParseMessage = 'Auto-fetched from resume: ' + d.detected_fields.join(', ') + '. Review and click Save.';
+                              this.editParseMs = Math.max(1, Math.round(performance.now() - startedAt));
+                              this.editLastParsed = d;
+                              this.editDetectedBadges = Array.isArray(d.detected_fields) ? d.detected_fields : [];
+                              this.applyEditParsed(d, false);
+                              if (this.editDetectedBadges.length) {
+                                  this.editParseMessage = 'Auto-fetched ' + this.editDetectedBadges.length + ' fields in ' + this.editParseMs + 'ms. Review and click Save.';
                               } else if (d.parse_notice) {
                                   this.editParseNotice = d.parse_notice;
                               }
@@ -91,17 +136,24 @@
                 <input type="hidden" name="_form" value="candidate_update">
 
                 <div class="flex-1 space-y-5 overflow-y-auto px-6 py-5">
-                    {{-- Top Resume Upload & Rename Strip --}}
-                    <div class="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                    {{-- Top Smart Resume Auto-Fetch Dropzone & Rename Strip --}}
+                    <div @dragover.prevent="editDragActive = true"
+                         @dragleave.prevent="editDragActive = false"
+                         @drop.prevent="handleEditDrop($event)"
+                         :class="editDragActive ? 'border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-300/60' : 'border-slate-200 bg-gradient-to-r from-slate-50 via-white to-emerald-50/40'"
+                         class="space-y-2.5 rounded-xl border-2 border-dashed p-3.5 transition-all">
                         <div class="flex flex-wrap items-center gap-3">
-                            <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-emerald-700">
-                                <span x-show="!editParsingResume">⬆ Upload Resume (Auto-Fill)</span>
-                                <span x-show="editParsingResume" x-cloak>⏳ Reading Resume...</span>
-                                <input type="file" name="resume_file" accept=".pdf,.doc,.docx,.rtf,.txt" class="hidden"
+                            <label class="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700">
+                                <span x-show="!editParsingResume">⚡ Upload or Drop Resume (Auto-Fill)</span>
+                                <span x-show="editParsingResume" x-cloak class="inline-flex items-center gap-1.5">
+                                    <span class="h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white"></span>
+                                    Scanning Resume…
+                                </span>
+                                <input type="file" x-ref="editResumeInput" name="resume_file" accept=".pdf,.doc,.docx,.rtf,.txt" class="hidden"
                                        @change="parseEditResume($event)">
                             </label>
                             <template x-if="editCandidate.new_resume_name">
-                                <span class="font-semibold text-emerald-700" x-text="'Selected: ' + editCandidate.new_resume_name"></span>
+                                <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800" x-text="'✓ ' + editCandidate.new_resume_name"></span>
                             </template>
                             <template x-if="!editCandidate.new_resume_name && editCandidate.resume_url">
                                 <a :href="editCandidate.resume_url" target="_blank" class="inline-flex items-center gap-1.5 font-semibold text-sky-600 hover:underline">
@@ -120,7 +172,20 @@
                                 </div>
                             </template>
                         </div>
-                        <p x-show="editParseMessage" x-cloak x-text="editParseMessage" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-800"></p>
+                        <div x-show="editParseMessage" x-cloak class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/90 px-3 py-2 text-[11px] text-emerald-900">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="font-bold text-emerald-800" x-text="editParseMessage"></span>
+                                <template x-for="badge in editDetectedBadges" :key="badge">
+                                    <span class="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200" x-text="'✓ ' + badge"></span>
+                                </template>
+                            </div>
+                            <button type="button"
+                                    x-show="editLastParsed"
+                                    @click="applyEditParsed(editLastParsed, true); editParseMessage = 'Replaced all fields from uploaded resume. Review and click Save.'"
+                                    class="shrink-0 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[10px] font-bold text-emerald-800 transition hover:bg-emerald-600 hover:text-white">
+                                ↻ Overwrite All Fields
+                            </button>
+                        </div>
                         <p x-show="editParseNotice" x-cloak x-text="editParseNotice" class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800"></p>
                     </div>
 
