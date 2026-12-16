@@ -19,62 +19,77 @@
             <form method="POST"
                   :action="'{{ url('/candidates') }}/' + editCandidate.id"
                   enctype="multipart/form-data"
+                  @submit="if (editParsingResume) $event.preventDefault()"
                   x-data="{
                       editParsingResume: false,
+                      editResumeRequest: 0,
+                      editAutofilled: {},
                       editDragActive: false,
-                      editParseMs: 0,
                       editDetectedBadges: [],
                       editLastParsed: null,
                       editParseMessage: '',
                       editParseNotice: '',
+                      destroy() {
+                          this.editResumeRequest++;
+                      },
+                      setEditResumeField(key, value) {
+                          const previous = editCandidate[key];
+                          this.editAutofilled[key] = {
+                              previous: this.editAutofilled[key] && JSON.stringify(previous) === this.editAutofilled[key].applied
+                                  ? this.editAutofilled[key].previous : previous,
+                              applied: JSON.stringify(value),
+                          };
+                          editCandidate[key] = value;
+                      },
+                      restoreEditResumeFields() {
+                          for (const [key, values] of Object.entries(this.editAutofilled)) {
+                              if (JSON.stringify(editCandidate[key]) === values.applied) {
+                                  editCandidate[key] = values.previous;
+                              }
+                          }
+                          this.editAutofilled = {};
+                      },
                       applyEditParsed(d, overwrite = false) {
                           if (!d) return;
                           const setField = (key, val) => {
                               if (val === null || val === undefined || val === '') return;
-                              const isBlank = editCandidate[key] === null || editCandidate[key] === undefined || String(editCandidate[key]).trim() === '' || String(editCandidate[key]).trim() === '0' || String(editCandidate[key]).trim() === '0.0';
-                              if (overwrite || isBlank) {
-                                  editCandidate[key] = String(val);
+                              if (overwrite || String(editCandidate[key] ?? '').trim() === '') {
+                                  this.setEditResumeField(key, String(val));
                               }
                           };
                           setField('full_name', d.full_name);
                           setField('mobile_number', d.mobile_number);
+                          setField('alternate_number', d.alternate_number);
                           setField('email', d.email);
                           setField('current_location', d.current_location);
                           setField('preferred_location', d.preferred_location);
                           setField('total_experience', d.total_experience);
-                          if (d.notice_period_days !== null && d.notice_period_days !== undefined && d.notice_period_days !== '') {
-                              const nBlank = editCandidate.notice_period_days === null || editCandidate.notice_period_days === undefined || String(editCandidate.notice_period_days).trim() === '';
-                              if (overwrite || nBlank) editCandidate.notice_period_days = String(d.notice_period_days);
-                          }
+                          setField('relevant_experience', d.relevant_experience);
+                          setField('notice_period_days', d.notice_period_days);
                           setField('skills_csv', d.skills_csv);
                           setField('linkedin_url', d.linkedin_url);
                           setField('naukri_url', d.naukri_url);
                           setField('portfolio_url', d.portfolio_url);
                           setField('gender', d.gender);
-                          if (d.current_ctc && (overwrite || !editCandidate.current_ctc_lakhs)) {
-                              editCandidate.current_ctc_lakhs = String(Number((Number(d.current_ctc) / 100000).toFixed(2)));
-                          }
-                          if (d.expected_ctc && (overwrite || !editCandidate.expected_ctc_lakhs)) {
-                              editCandidate.expected_ctc_lakhs = String(Number((Number(d.expected_ctc) / 100000).toFixed(2)));
-                          }
-                          // Fill ONLY the 1 latest previous company (Total Experience already sums all companies)
-                          const latestExp = d.latest_experience || (Array.isArray(d.experiences) && d.experiences.length > 0 ? d.experiences[0] : null);
+                          if (d.current_ctc != null) setField('current_ctc_lakhs', Number((Number(d.current_ctc) / 100000).toFixed(2)));
+                          if (d.expected_ctc != null) setField('expected_ctc_lakhs', Number((Number(d.expected_ctc) / 100000).toFixed(2)));
                           const hasFilledExp = Array.isArray(editCandidate.experiences) && editCandidate.experiences.some(e => (e.company || '').trim() !== '' || (e.title || '').trim() !== '');
-                          if (latestExp && (overwrite || !hasFilledExp)) {
-                              editCandidate.experiences = [{
-                                  company: String(latestExp.company || ''),
-                                  title: String(latestExp.title || ''),
-                                  from: String(latestExp.from || ''),
-                                  until: String(latestExp.until || ''),
-                              }];
+                          if (Array.isArray(d.experiences) && d.experiences.length > 0 && (overwrite || !hasFilledExp)) {
+                              this.setEditResumeField('experiences', d.experiences.map(exp => ({
+                                  company: String(exp.company || ''),
+                                  title: String(exp.title || ''),
+                                  location: String(exp.location || ''),
+                                  from: String(exp.from || ''),
+                                  until: String(exp.until || ''),
+                              })));
                           }
                           const hasFilledAcad = Array.isArray(editCandidate.academics) && editCandidate.academics.some(a => (a.education || '').trim() !== '' || (a.college || '').trim() !== '');
                           if (Array.isArray(d.academics) && d.academics.length > 0 && (overwrite || !hasFilledAcad)) {
-                              editCandidate.academics = d.academics.map(a => ({
+                              this.setEditResumeField('academics', d.academics.map(a => ({
                                   education: String(a.education || ''),
                                   college: String(a.college || ''),
                                   passing_year: String(a.passing_year || ''),
-                              }));
+                              })));
                           }
                       },
                       handleEditDrop(event) {
@@ -91,42 +106,46 @@
                       },
                       async parseEditResume(event) {
                           const file = event.target.files?.[0];
-                          if (!file) return;
                           await this.parseEditResumeFile(file);
                       },
                       async parseEditResumeFile(file) {
-                          editCandidate.new_resume_name = file.name;
-                          editCandidate.resume_filename = file.name;
-                          this.editParsingResume = true;
+                          const request = ++this.editResumeRequest;
+                          this.restoreEditResumeFields();
+                          editCandidate.new_resume_name = file?.name ?? '';
+                          this.editParsingResume = !!file;
                           this.editParseMessage = '';
                           this.editParseNotice = '';
                           this.editDetectedBadges = [];
                           this.editLastParsed = null;
-                          const startedAt = performance.now();
+                          if (!file) return;
+                          this.setEditResumeField('resume_filename', file.name);
                           const fd = new FormData();
                           fd.append('resume_file', file);
                           fd.append('_token', document.querySelector('meta[name=csrf-token]')?.content || '');
                           try {
                               const res = await fetch('{{ route('candidates.parse-resume') }}', { method: 'POST', headers: { Accept: 'application/json' }, body: fd });
                               const json = await res.json().catch(() => ({}));
+                              if (request !== this.editResumeRequest || !editCandidate) return;
                               const d = json.data;
                               if (!res.ok || !d) {
                                   this.editParseNotice = 'Resume attached. Review or edit details below.';
                                   return;
                               }
-                              this.editParseMs = Math.max(1, Math.round(performance.now() - startedAt));
                               this.editLastParsed = d;
                               this.editDetectedBadges = Array.isArray(d.detected_fields) ? d.detected_fields : [];
                               this.applyEditParsed(d, false);
                               if (this.editDetectedBadges.length) {
-                                  this.editParseMessage = 'Auto-fetched ' + this.editDetectedBadges.length + ' fields in ' + this.editParseMs + 'ms. Review and click Save.';
-                              } else if (d.parse_notice) {
-                                  this.editParseNotice = d.parse_notice;
+                                  this.editParseMessage = 'Review the details found in the résumé before saving.';
                               }
+                              this.editParseNotice = d.parse_notice || '';
                           } catch {
-                              this.editParseNotice = 'Resume attached. Review or edit details below.';
+                              if (request === this.editResumeRequest) {
+                                  this.editParseNotice = 'Resume attached. Review or edit details below.';
+                              }
                           } finally {
-                              this.editParsingResume = false;
+                              if (request === this.editResumeRequest) {
+                                  this.editParsingResume = false;
+                              }
                           }
                       }
                   }"
@@ -174,19 +193,19 @@
                         </div>
                         <div x-show="editParseMessage" x-cloak class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/90 px-3 py-2 text-[11px] text-emerald-900">
                             <div class="flex flex-wrap items-center gap-1.5">
-                                <span class="font-bold text-emerald-800" x-text="editParseMessage"></span>
+                                <span role="status" class="font-bold text-emerald-800" x-text="editParseMessage"></span>
                                 <template x-for="badge in editDetectedBadges" :key="badge">
                                     <span class="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200" x-text="'✓ ' + badge"></span>
                                 </template>
                             </div>
                             <button type="button"
                                     x-show="editLastParsed"
-                                    @click="applyEditParsed(editLastParsed, true); editParseMessage = 'Replaced all fields from uploaded resume. Review and click Save.'"
+                                    @click="applyEditParsed(editLastParsed, true); editParseMessage = 'Applied the details found in this résumé. Review and click Save.'"
                                     class="shrink-0 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[10px] font-bold text-emerald-800 transition hover:bg-emerald-600 hover:text-white">
                                 ↻ Overwrite All Fields
                             </button>
                         </div>
-                        <p x-show="editParseNotice" x-cloak x-text="editParseNotice" class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800"></p>
+                        <p role="status" x-show="editParseNotice" x-cloak x-text="editParseNotice" class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800"></p>
                     </div>
 
                     {{-- Row 1: Name, Phone, Email --}}
@@ -218,6 +237,10 @@
                         <div>
                             <label class="mb-1 block font-semibold text-slate-700">Total experience (in yrs)</label>
                             <input type="number" step="0.1" min="0" max="60" name="total_experience" x-model="editCandidate.total_experience" placeholder="e.g. 2.5" class="field text-xs">
+                        </div>
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">Relevant experience (years)</label>
+                            <input type="number" step="0.1" min="0" max="60" name="relevant_experience" x-model="editCandidate.relevant_experience" class="field text-xs">
                         </div>
                         <div>
                             <label class="mb-1 block font-semibold text-slate-700">Notice period (in days)</label>
@@ -309,7 +332,7 @@
                         <div class="flex items-center justify-between">
                             <h3 class="text-sm font-bold text-slate-800">Experiences</h3>
                             <button type="button"
-                                    @click="editCandidate.experiences.push({ company: '', title: '', from: '', until: '' })"
+                                    @click="editCandidate.experiences.push({ company: '', title: '', location: '', from: '', until: '' })"
                                     class="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white">
                                 + Add experience
                             </button>
@@ -336,6 +359,10 @@
                                     <button type="button" @click="editCandidate.experiences.splice(eIdx, 1)" class="w-full rounded-lg bg-rose-600 px-2 py-2 text-[11px] font-bold text-white hover:bg-rose-700">
                                         Remove ✕
                                     </button>
+                                </div>
+                                <div class="sm:col-span-12">
+                                    <label class="mb-1 block text-xs font-semibold text-slate-600">Work location</label>
+                                    <input type="text" :name="'experiences[' + eIdx + '][location]'" x-model="exp.location" placeholder="City or work location" class="field text-xs">
                                 </div>
                             </div>
                         </template>
@@ -434,7 +461,7 @@
                 {{-- Sticky Footer with Save Button --}}
                 <div class="flex items-center justify-end gap-2.5 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
                     <button type="button" @click="editCandidate = null" class="btn-secondary text-xs">Cancel</button>
-                    <button type="submit" class="rounded-lg bg-emerald-600 px-6 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700">
+                    <button type="submit" :disabled="editParsingResume" class="rounded-lg bg-emerald-600 px-6 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700">
                         Save
                     </button>
                 </div>

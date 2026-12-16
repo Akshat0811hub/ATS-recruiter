@@ -23,6 +23,7 @@
         'current_location' => $candidate->current_location ?? '',
         'preferred_location' => $candidate->preferred_location ?? '',
         'total_experience' => $candidate->total_experience ?? '',
+        'relevant_experience' => $candidate->relevant_experience ?? '',
         'notice_period_days' => $candidate->notice_period_days ?? '',
         'currency' => $candidate->currency ?: 'INR',
         'pay_duration' => $custom['pay_duration'] ?? 'Yearly',
@@ -146,7 +147,7 @@
                 <div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
                     <div>
                         <div class="text-[10px] font-semibold uppercase text-slate-400">Experience</div>
-                        <div class="mt-0.5 font-bold text-slate-900">{{ $candidate->total_experience ?? 0 }} Years</div>
+                        <div class="mt-0.5 font-bold text-slate-900">{{ $candidate->total_experience !== null ? $candidate->total_experience.' Years' : '—' }}</div>
                     </div>
                     <div>
                         <div class="text-[10px] font-semibold uppercase text-slate-400">Current CTC</div>
@@ -209,6 +210,9 @@
                                     <div>
                                         <span class="font-bold text-slate-900">{{ $exp['title'] ?: 'Role' }}</span>
                                         <span class="text-slate-500"> @ {{ $exp['company'] ?: 'Company' }}</span>
+                                        @if(!empty($exp['location']))
+                                            <span class="text-slate-500"> · {{ $exp['location'] }}</span>
+                                        @endif
                                     </div>
                                     <span class="text-[11px] text-slate-500">{{ $exp['from'] ?: '—' }} → {{ $exp['until'] ?: 'Present' }}</span>
                                 </div>

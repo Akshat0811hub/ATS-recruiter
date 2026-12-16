@@ -842,6 +842,220 @@ class ResumeParserTest extends TestCase
         $this->assertCount(1, $response->json('data.academics'));
     }
 
+    public function test_resume_with_right_aligned_dates_fills_all_roles_and_pairs_latest_company_with_its_location(): void
+    {
+        $this->travelTo(now()->setDate(2025, 12, 16));
+        $resume = $this->pdfResume(<<<'PDF'
+        BT
+        /F1 14 Tf
+        1 0 0 1 45 770 Tm (APPLICATION FORM) Tj
+        /F1 10 Tf
+        1 0 0 1 45 750 Tm (Candidate Name: Priya Rao) Tj
+        1 0 0 1 45 735 Tm (Current Location: Noida) Tj
+        1 0 0 1 45 710 Tm (PROFESSIONAL EXPERIENCE) Tj
+        1 0 0 1 45 690 Tm (Maple LLP, Pune) Tj
+        1 0 0 1 425 690 Tm (July 2025 - Present) Tj
+        1 0 0 1 45 675 Tm (Designation: Analyst) Tj
+        1 0 0 1 45 655 Tm (Cedar Services - Research Associate) Tj
+        1 0 0 1 425 655 Tm (January 2024 - July 2025) Tj
+        1 0 0 1 45 610 Tm (Elm Technologies) Tj
+        1 0 0 1 45 595 Tm (Designation: Intern) Tj
+        1 0 0 1 425 595 Tm (June 2023 - July 2023) Tj
+        1 0 0 1 45 565 Tm (ACADEMIC PROJECTS Drone) Tj
+        1 0 0 1 45 550 Tm (Lab: Student Research) Tj
+        1 0 0 1 425 550 Tm (January 2020 - December 2022) Tj
+        ET
+        PDF);
+
+        $this->actingAs($this->resumeRecruiter())
+            ->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', 'Priya Rao')
+            ->assertJsonPath('data.current_location', 'Noida')
+            ->assertJsonPath('data.current_employer', 'Maple LLP')
+            ->assertJsonPath('data.current_designation', 'Analyst')
+            ->assertJsonPath('data.latest_experience.from', '2025-07')
+            ->assertJsonPath('data.latest_experience.location', 'Pune')
+            ->assertJsonPath('data.experiences.1.company', 'Cedar Services')
+            ->assertJsonPath('data.experiences.2.company', 'Elm Technologies')
+            ->assertJsonPath('data.experiences.2.title', 'Intern')
+            ->assertJsonCount(3, 'data.experiences')
+            ->assertJsonPath('data.total_experience', 2.2);
+    }
+
+    public function test_application_form_heading_and_reference_name_leave_an_unidentified_candidate_name_blank(): void
+    {
+        $resume = UploadedFile::fake()->createWithContent('form.txt', <<<'TEXT'
+        Employment Application Form
+        Applicant Name
+        Application Form
+        Reference Name: Alok Jain
+        Phone: 9812345678
+        TEXT);
+
+        $this->actingAs($this->resumeRecruiter())
+            ->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', null)
+            ->assertJsonPath('data.mobile_number', '9812345678');
+    }
+
+    public function test_resume_uses_candidate_identity_and_collects_supported_optional_details(): void
+    {
+        Storage::fake('local');
+        $resume = UploadedFile::fake()->createWithContent('application.txt', <<<'TEXT'
+        Candidate Application Form
+        Full Name: Ananya Shah
+        Mobile: 9812345678 | Alternate Phone: 9912345678
+        Personal Email: ananya.shah@example.com
+        Preferred Locations: Pune, Mumbai
+        Relevant Experience: 2 years 6 months
+        Expected CTC: 8–10 LPA
+        Portfolio: https://ananya.example.com/work
+        Work Experience
+        Analyst | Maple Services
+        Office Location: Bengaluru
+        Jan 2022 - Dec 2024
+        Technical Skills: SQL, Power BI
+        Soft Skills: Public Speaking
+        Notice Period: 30 days
+        Professional References
+        Full Name: Rajat Shah
+        Mobile: 9712345678
+        Email: rajat.shah@example.com
+        TEXT);
+        $user = $this->resumeRecruiter();
+
+        $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', 'Ananya Shah')
+            ->assertJsonPath('data.email', 'ananya.shah@example.com')
+            ->assertJsonPath('data.mobile_number', '9812345678')
+            ->assertJsonPath('data.alternate_number', '9912345678')
+            ->assertJsonPath('data.current_location', null)
+            ->assertJsonPath('data.preferred_location', 'Pune, Mumbai')
+            ->assertJsonPath('data.latest_experience.location', 'Bengaluru')
+            ->assertJsonPath('data.total_experience', 3)
+            ->assertJsonPath('data.relevant_experience', 2.5)
+            ->assertJsonPath('data.expected_ctc', null)
+            ->assertJsonPath('data.portfolio_url', 'https://ananya.example.com/work')
+            ->assertJsonPath('data.notice_period_days', 30)
+            ->assertJsonPath('data.skills_csv', 'SQL, Power BI, Public Speaking');
+
+        $this->actingAs($user)->post(route('candidates.store'), [
+            'resume_file' => $resume,
+            'portfolio_url' => 'https://ananya.example.com/reviewed',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $saved = Candidate::where('mobile_number', '9812345678')->firstOrFail();
+        $this->assertSame('9912345678', $saved->alternate_number);
+        $this->assertSame('2.5', $saved->relevant_experience);
+        $this->assertSame('https://ananya.example.com/reviewed', $saved->custom_fields_data['portfolio_url']);
+        $this->assertNull($saved->expected_ctc);
+    }
+
+    public function test_resume_leaves_conflicting_identity_and_reference_contacts_blank(): void
+    {
+        Storage::fake('local');
+        $resume = UploadedFile::fake()->createWithContent('candidate.txt', <<<'TEXT'
+        Full Name: Nitin Shah
+        Full Name: Nitin Rao
+        Mobile: 9812345678
+        Mobile: 9712345678
+        Relevant Experience: 18 months
+        References
+        Reference Name: Rajat Rao
+        Phone: 9912345678
+        Email: rajat.rao@example.com
+        TEXT);
+        $user = $this->resumeRecruiter();
+
+        $this->actingAs($user)->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', null)
+            ->assertJsonPath('data.mobile_number', null)
+            ->assertJsonPath('data.email', null)
+            ->assertJsonPath('data.total_experience', null)
+            ->assertJsonPath('data.relevant_experience', 1.5);
+
+        $this->actingAs($user)->post(route('candidates.store'), [
+            'resume_file' => $resume,
+            'full_name' => 'Nitin Rao',
+            'mobile_number' => '9712345678',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $saved = Candidate::where('mobile_number', '9712345678')->firstOrFail();
+        $this->assertNull($saved->total_experience);
+        $this->assertSame('1.5', $saved->relevant_experience);
+    }
+
+    public function test_header_word_match_cannot_override_candidate_name_or_fill_ambiguous_header(): void
+    {
+        $resume = UploadedFile::fake()->createWithContent('candidate.txt', <<<'TEXT'
+        Account Growth
+        Alina Rao
+        Alina Shah
+        Email: alina26@example.com
+        Mobile: 9812345678
+        TEXT);
+
+        $this->actingAs($this->resumeRecruiter())
+            ->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', null)
+            ->assertJsonPath('data.email', 'alina26@example.com');
+    }
+
+    public function test_role_heading_and_conflicting_compensation_and_notice_stay_blank(): void
+    {
+        $resume = UploadedFile::fake()->createWithContent('resume.txt', <<<'TEXT'
+        Technical Support
+        Email: agent25@example.com
+        Mobile: 9823112345
+        Expected CTC: 9 LPA
+        Expected CTC: 11 LPA
+        Current CTC: 8 LPA
+        Annual Salary: INR 800,000
+        Notice Period: Immediate
+        Notice Period: 30 days
+        Total Experience: 2 years
+        Total Experience: 4 years
+        TEXT);
+
+        $this->actingAs($this->resumeRecruiter())
+            ->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', null)
+            ->assertJsonPath('data.email', 'agent25@example.com')
+            ->assertJsonPath('data.mobile_number', '9823112345')
+            ->assertJsonPath('data.expected_ctc', null)
+            ->assertJsonPath('data.current_ctc', 800000)
+            ->assertJsonPath('data.notice_period_days', null)
+            ->assertJsonPath('data.total_experience', null);
+    }
+
+    public function test_legacy_word_resume_keeps_ansi_body_when_unicode_metadata_is_present(): void
+    {
+        $metadata = mb_convert_encoding(str_repeat("Microsoft Office Word 97 Document\r\n", 8), 'UTF-16LE', 'UTF-8');
+        $body = implode("\r\n", [
+            'Candidate Name: Nisha Anand',
+            'Mobile: 9817745266',
+            'Email: nisha.anand@example.com',
+            'Total Experience: 3 years',
+            'Technical Skills: SQL, Python',
+        ]);
+        $resume = UploadedFile::fake()->createWithContent('resume.doc', $metadata."\x00\x01".$body);
+
+        $this->actingAs($this->resumeRecruiter())
+            ->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', 'Nisha Anand')
+            ->assertJsonPath('data.mobile_number', '9817745266')
+            ->assertJsonPath('data.email', 'nisha.anand@example.com')
+            ->assertJsonPath('data.total_experience', 3)
+            ->assertJsonPath('data.skills_csv', 'SQL, Python');
+    }
+
     public function test_inverted_y_ctm_pdf_extracts_top_to_bottom_reading_order_accurately(): void
     {
         $user = $this->resumeRecruiter();
@@ -901,6 +1115,7 @@ class ResumeParserTest extends TestCase
                 [
                     'company' => 'Loginsoft',
                     'title' => 'Technical Content Writer',
+                    'location' => 'Secunderabad',
                     'from' => '2025-11',
                     'until' => '2026-03',
                 ],
@@ -923,6 +1138,7 @@ class ResumeParserTest extends TestCase
         $this->assertCount(1, $candidate->custom_fields_data['experiences'] ?? []);
         $this->assertSame('Loginsoft', $candidate->custom_fields_data['experiences'][0]['company']);
         $this->assertSame('2025-11', $candidate->custom_fields_data['experiences'][0]['from']);
+        $this->assertSame('Secunderabad', $candidate->custom_fields_data['experiences'][0]['location']);
         $this->assertCount(1, $candidate->custom_fields_data['academics'] ?? []);
         $this->assertSame('JNTU Hyderabad', $candidate->custom_fields_data['academics'][0]['college']);
         $this->assertSame('2021', $candidate->custom_fields_data['academics'][0]['passing_year']);

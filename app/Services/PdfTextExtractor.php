@@ -12,6 +12,10 @@ class PdfTextExtractor
 
     private const MAX_PAGES = 6;
 
+    private const MONTH_YEAR = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\h+(?:19|20)\d{2}';
+
+    private const EMPLOYMENT_DATE_RANGE = '(?:'.self::MONTH_YEAR.'|(?:19|20)\d{2})\h*(?:-|–|—|\bto\b)\h*(?:'.self::MONTH_YEAR.'|(?:19|20)\d{2}|present|current|now|ongoing)';
+
     private static bool $pdftotextChecked = false;
 
     private static ?string $pdftotextBinary = null;
@@ -65,6 +69,13 @@ class PdfTextExtractor
             $phpText = $this->extractWithPhp($rawPdf);
             if ($phpText !== '') {
                 $text = $phpText;
+            }
+        } elseif (preg_match_all('/^\h*'.self::EMPLOYMENT_DATE_RANGE.'\h*$/imu', $text) >= 2) {
+            $positionedText = $this->extractWithPhp($rawPdf);
+            // Some PDFs put right-aligned tenure cells into a separate text block.
+            $attachedDates = '/^\h*(?!'.self::EMPLOYMENT_DATE_RANGE.'\h*$)\S[^\r\n]*?\h+'.self::EMPLOYMENT_DATE_RANGE.'\h*$/imu';
+            if (preg_match_all($attachedDates, $positionedText) > preg_match_all($attachedDates, $text)) {
+                $text = $positionedText;
             }
         }
 
@@ -1080,6 +1091,7 @@ class PdfTextExtractor
         }
 
         $gapMidpoints = [];
+        $dateMarginRows = 0;
         foreach ($rows as $rowRuns) {
             if (count($rowRuns) < 2) {
                 continue;
@@ -1092,13 +1104,18 @@ class PdfTextExtractor
                 $gap = $right['x'] - $leftEnd;
                 // A true column gutter is wide and starts well into the page (e.g., x >= 150pt).
                 if ($gap >= 36.0 && $right['x'] >= 150.0 && $left['x'] <= 260.0) {
+                    $rightText = $this->assembleSingleColumn(array_slice($rowRuns, $i + 1));
+                    if (preg_match('/^'.self::EMPLOYMENT_DATE_RANGE.'$/iu', $rightText)) {
+                        $dateMarginRows++;
+                        break;
+                    }
                     $gapMidpoints[] = ($leftEnd + $right['x']) / 2.0;
                     break;
                 }
             }
         }
 
-        if (count($gapMidpoints) < 2) {
+        if (count($gapMidpoints) < 2 || $dateMarginRows >= count($gapMidpoints)) {
             return null;
         }
 

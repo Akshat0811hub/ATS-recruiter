@@ -72,6 +72,7 @@
             'current_location' => $cand->current_location ?? '',
             'preferred_location' => $cand->preferred_location ?? '',
             'total_experience' => $cand->total_experience ?? '',
+            'relevant_experience' => $cand->relevant_experience ?? '',
             'notice_period_days' => $cand->notice_period_days ?? '',
             'currency' => $cand->currency ?: 'INR',
             'pay_duration' => $custom['pay_duration'] ?? 'Yearly',
@@ -1482,17 +1483,17 @@
                     </div>
                 </div>
 
-                {{-- Latest Experience (Auto-fetched from latest company only) --}}
+                {{-- Employment History --}}
                 <div class="space-y-2 border-t border-slate-100 pt-3">
                     <div class="flex items-center justify-between">
-                        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Latest Experience</h3>
+                        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Employment History</h3>
                         <button type="button" @click="addExperience()" class="rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white">+ Add</button>
                     </div>
                     <template x-for="(exp, eIdx) in experiences" :key="eIdx">
                         <div class="grid grid-cols-1 gap-2 rounded-lg border border-slate-200/80 bg-slate-50/50 p-2.5 sm:grid-cols-2">
                             <div>
                                 <label class="mb-0.5 block text-[11px] font-semibold text-slate-600">Company</label>
-                                <input type="text" :name="'experiences[' + eIdx + '][company]'" x-model="exp.company" placeholder="Latest company name" class="field text-xs">
+                                <input type="text" :name="'experiences[' + eIdx + '][company]'" x-model="exp.company" placeholder="Company name" class="field text-xs">
                             </div>
                             <div>
                                 <label class="mb-0.5 block text-[11px] font-semibold text-slate-600">Title</label>
@@ -1508,6 +1509,10 @@
                                     <input type="month" :name="'experiences[' + eIdx + '][until]'" x-model="exp.until" class="field text-xs">
                                 </div>
                                 <button type="button" x-show="experiences.length > 1" @click="removeExperience(eIdx)" class="rounded-lg bg-rose-600 px-2 py-2 text-[11px] font-bold text-white hover:bg-rose-700" title="Remove">✕</button>
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label class="mb-1 block text-xs font-semibold text-slate-600">Work location</label>
+                                <input type="text" :name="'experiences[' + eIdx + '][location]'" x-model="exp.location" placeholder="City or work location" class="field text-xs">
                             </div>
                         </div>
                     </template>
@@ -1541,13 +1546,18 @@
                 </div>
 
                 <details class="rounded-lg border border-slate-200 p-3">
-                    <summary class="cursor-pointer font-semibold text-slate-700">Salary, Skills &amp; Notice Period</summary>
+                    <summary class="cursor-pointer font-semibold text-slate-700">Salary, Skills &amp; other details</summary>
                     <div class="mt-3 grid grid-cols-2 gap-3">
                         @foreach([
                             ['current_ctc', 'Current annual CTC (INR)', 'number', 'any'],
                             ['expected_ctc', 'Expected annual CTC (INR)', 'number', 'any'],
                             ['notice_period_days', 'Notice period (days)', 'number', '1'],
                             ['preferred_location', 'Preferred city', 'text', null],
+                            ['alternate_number', 'Alternate phone', 'tel', null],
+                            ['relevant_experience', 'Relevant experience (years)', 'number', 'any'],
+                            ['linkedin_url', 'LinkedIn profile', 'url', null],
+                            ['naukri_url', 'Naukri profile', 'url', null],
+                            ['portfolio_url', 'Portfolio', 'url', null],
                             ['skills_csv', 'Skills', 'text', null],
                         ] as [$field, $label, $type, $step])
                             <label class="{{ $field === 'skills_csv' ? 'col-span-2' : '' }}">{{ $label }}

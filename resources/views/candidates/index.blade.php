@@ -111,7 +111,7 @@
                                 @endforeach
                             </td>
                             <td class="px-4 py-3 text-right whitespace-nowrap">
-                                <div class="font-semibold">{{ $cand->total_experience ?? 0 }} Yrs</div>
+                                <div class="font-semibold">{{ $cand->total_experience !== null ? $cand->total_experience.' Yrs' : '—' }}</div>
                                 <div class="text-[11px] text-slate-500">{{ $cand->notice_period_days !== null ? $cand->notice_period_days.'d notice' : 'Notice N/A' }}</div>
                             </td>
                             <td class="px-4 py-3 text-right">
@@ -248,17 +248,17 @@
                     <label class="text-sm font-medium">Candidate consent<select name="consent_status" class="field mt-1"><option value="pending" @selected(old('consent_status', 'pending') === 'pending')>Consent pending</option><option value="granted" @selected(old('consent_status') === 'granted')>Candidate has given consent</option></select></label>
                 </div>
 
-                {{-- Latest Experience (Auto-fetched from latest company only) --}}
+                {{-- Employment History --}}
                 <div class="space-y-2.5 border-t border-slate-100 pt-4">
                     <div class="flex items-center justify-between">
-                        <h3 class="text-sm font-bold text-slate-800">Latest Experience</h3>
+                        <h3 class="text-sm font-bold text-slate-800">Employment History</h3>
                         <button type="button" @click="addExperience()" class="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white">+ Add experience</button>
                     </div>
                     <template x-for="(exp, eIdx) in experiences" :key="eIdx">
                         <div class="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-12">
                             <div class="sm:col-span-4">
                                 <label class="mb-1 block text-xs font-semibold text-slate-600">Company</label>
-                                <input type="text" :name="'experiences[' + eIdx + '][company]'" x-model="exp.company" placeholder="Latest company name" class="field text-xs">
+                                <input type="text" :name="'experiences[' + eIdx + '][company]'" x-model="exp.company" placeholder="Company name" class="field text-xs">
                             </div>
                             <div class="sm:col-span-3">
                                 <label class="mb-1 block text-xs font-semibold text-slate-600">Title</label>
@@ -274,6 +274,10 @@
                             </div>
                             <div class="sm:col-span-1">
                                 <button type="button" x-show="experiences.length > 1" @click="removeExperience(eIdx)" class="w-full rounded-lg bg-rose-600 px-2 py-2 text-xs font-bold text-white hover:bg-rose-700" title="Remove">✕</button>
+                            </div>
+                            <div class="sm:col-span-12">
+                                <label class="mb-1 block text-xs font-semibold text-slate-600">Work location</label>
+                                <input type="text" :name="'experiences[' + eIdx + '][location]'" x-model="exp.location" placeholder="City or work location" class="field text-xs">
                             </div>
                         </div>
                     </template>
@@ -309,6 +313,7 @@
                 <details class="rounded-lg border border-slate-200" @if($errors->any()) open @endif><summary class="p-4 text-sm font-semibold text-slate-700">Salary, Skills &amp; other details <span class="font-normal text-slate-500">(auto-filled if present in resume)</span></summary><div class="grid gap-4 border-t border-slate-200 p-4 sm:grid-cols-2">
                     @foreach([
                         ['alternate_number', 'Alternate phone', 'tel'], ['preferred_location', 'Preferred location', 'text'], ['relevant_experience', 'Relevant experience (years)', 'number'], ['notice_period_days', 'Notice period (days)', 'number'], ['current_ctc', 'Current annual CTC (INR)', 'number'], ['expected_ctc', 'Expected annual CTC (INR)', 'number'],
+                        ['linkedin_url', 'LinkedIn profile', 'url'], ['naukri_url', 'Naukri profile', 'url'], ['portfolio_url', 'Portfolio', 'url'],
                     ] as [$field, $label, $type])
                     <label class="text-sm font-medium">{{ $label }}<input type="{{ $type }}" name="{{ $field }}" value="{{ old($field) }}" @if($type === 'number') min="0" step="{{ str_contains($field, 'experience') || str_contains($field, 'ctc') ? 'any' : '1' }}" @endif class="field mt-1"></label>
                     @endforeach

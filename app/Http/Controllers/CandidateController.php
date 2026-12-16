@@ -143,8 +143,12 @@ class CandidateController extends Controller
             try {
                 $parsedResume = $this->resumeParserService->parseUploadedFile($request->file('resume_file'));
                 $fillKeys = $request->boolean('resume_autofilled')
-                    ? ['current_employer', 'current_designation', 'qualifications', 'preferred_location']
-                    : ['full_name', 'mobile_number', 'email', 'current_employer', 'current_designation', 'qualifications', 'preferred_location', 'current_ctc', 'expected_ctc', 'total_experience', 'notice_period_days', 'current_location', 'skills_csv'];
+                    ? ['current_employer', 'current_designation', 'qualifications']
+                    : ['full_name', 'mobile_number', 'alternate_number', 'email', 'current_employer', 'current_designation', 'qualifications', 'preferred_location', 'current_ctc', 'expected_ctc', 'total_experience', 'relevant_experience', 'notice_period_days', 'current_location', 'skills_csv'];
+                if ($request->boolean('resume_autofilled') && is_array($request->input('experiences.0'))) {
+                    $fillKeys = array_diff($fillKeys, ['current_employer', 'current_designation']);
+                }
+
                 $merge = [];
                 foreach ($fillKeys as $key) {
                     if (! $request->filled($key) && isset($parsedResume[$key]) && $parsedResume[$key] !== null && $parsedResume[$key] !== '') {
@@ -166,6 +170,9 @@ class CandidateController extends Controller
             'email' => ['nullable', 'email', 'max:180'],
             'current_location' => ['nullable', 'string', 'max:150'],
             'preferred_location' => ['nullable', 'string', 'max:180'],
+            'linkedin_url' => ['nullable', 'url:http,https', 'max:255'],
+            'naukri_url' => ['nullable', 'url:http,https', 'max:255'],
+            'portfolio_url' => ['nullable', 'url:http,https', 'max:255'],
             'country' => ['nullable', 'string', 'max:100'],
             'current_employer' => ['nullable', 'string', 'max:180'],
             'current_designation' => ['nullable', 'string', 'max:160'],
@@ -201,6 +208,7 @@ class CandidateController extends Controller
             'experiences' => ['nullable', 'array', 'max:10'],
             'experiences.*.company' => ['nullable', 'string', 'max:180'],
             'experiences.*.title' => ['nullable', 'string', 'max:160'],
+            'experiences.*.location' => ['nullable', 'string', 'max:150'],
             'experiences.*.from' => ['nullable', 'string', 'max:20'],
             'experiences.*.until' => ['nullable', 'string', 'max:20'],
             'academics' => ['nullable', 'array', 'max:10'],
@@ -354,14 +362,13 @@ class CandidateController extends Controller
                 : [];
 
             $consentStatus = $data['consent_status'] ?? 'pending';
-            $totalExp = isset($data['total_experience']) && $data['total_experience'] !== null ? (float) $data['total_experience'] : 0.0;
-            $relevantExp = isset($data['relevant_experience']) && $data['relevant_experience'] !== null ? (float) $data['relevant_experience'] : $totalExp;
 
             $customFieldsData = [];
             $submittedExperiences = collect($request->input('experiences', []))
                 ->map(fn ($e): array => [
                     'company' => trim((string) ($e['company'] ?? '')),
                     'title' => trim((string) ($e['title'] ?? '')),
+                    'location' => trim((string) ($e['location'] ?? '')),
                     'from' => trim((string) ($e['from'] ?? '')),
                     'until' => trim((string) ($e['until'] ?? '')),
                 ])
@@ -391,11 +398,10 @@ class CandidateController extends Controller
                 $customFieldsData['academics'] = $parsedResume['academics'];
             }
 
-            if (is_array($parsedResume)) {
-                foreach (['linkedin_url', 'naukri_url', 'portfolio_url', 'gender'] as $metaKey) {
-                    if (! empty($parsedResume[$metaKey])) {
-                        $customFieldsData[$metaKey] = $parsedResume[$metaKey];
-                    }
+            foreach (['linkedin_url', 'naukri_url', 'portfolio_url', 'gender'] as $metaKey) {
+                $value = array_key_exists($metaKey, $data) ? $data[$metaKey] : ($parsedResume[$metaKey] ?? null);
+                if ($value !== null && $value !== '') {
+                    $customFieldsData[$metaKey] = $value;
                 }
             }
 
@@ -418,8 +424,8 @@ class CandidateController extends Controller
                 'country' => $data['country'] ?? 'India',
                 'current_employer' => $currentEmployer ?: null,
                 'current_designation' => $currentDesignation ?: null,
-                'total_experience' => $totalExp,
-                'relevant_experience' => $relevantExp,
+                'total_experience' => $data['total_experience'] ?? null,
+                'relevant_experience' => $data['relevant_experience'] ?? null,
                 'qualifications' => $qualifications ?: null,
                 'industry' => $data['industry'] ?? null,
                 'current_ctc' => $data['current_ctc'] ?? null,
@@ -694,6 +700,7 @@ class CandidateController extends Controller
             'experiences' => ['nullable', 'array'],
             'experiences.*.company' => ['nullable', 'string', 'max:180'],
             'experiences.*.title' => ['nullable', 'string', 'max:160'],
+            'experiences.*.location' => ['nullable', 'string', 'max:150'],
             'experiences.*.from' => ['nullable', 'string', 'max:30'],
             'experiences.*.until' => ['nullable', 'string', 'max:30'],
             'academics' => ['nullable', 'array'],
@@ -724,12 +731,6 @@ class CandidateController extends Controller
             $payload['expected_ctc'] = round(((float) $data['expected_ctc_lakhs']) * 100000, 2);
         }
 
-        if (array_key_exists('total_experience', $payload) && $payload['total_experience'] === null) {
-            $payload['total_experience'] = 0.0;
-        }
-        if (array_key_exists('relevant_experience', $payload) && $payload['relevant_experience'] === null) {
-            $payload['relevant_experience'] = $payload['total_experience'] ?? $candidate->total_experience ?? 0.0;
-        }
         if (array_key_exists('consent_status', $payload) && $payload['consent_status'] === null) {
             $payload['consent_status'] = $candidate->consent_status ?: 'pending';
         }

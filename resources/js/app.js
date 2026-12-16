@@ -145,6 +145,7 @@ function createResumeAutofill() {
     const normalizeExperienceRow = (exp) => ({
         company: String(exp?.company ?? ''),
         title: String(exp?.title ?? ''),
+        location: String(exp?.location ?? ''),
         from: String(exp?.from ?? ''),
         until: String(exp?.until ?? ''),
     });
@@ -159,12 +160,11 @@ function createResumeAutofill() {
         parsingResume: false,
         dragActive: false,
         selectedFileName: '',
-        parseDurationMs: 0,
         detectedBadges: [],
         parseMessage: '',
         parseNotice: '',
         parseError: '',
-        experiences: [{ company: '', title: '', from: '', until: '' }],
+        experiences: [normalizeExperienceRow()],
         academics: [{ education: '', college: '', passing_year: '' }],
         init() {
             this.$el.addEventListener('input', this.trackEdit);
@@ -177,13 +177,13 @@ function createResumeAutofill() {
         },
         addExperience() {
             expManuallyEdited = true;
-            this.experiences.push({ company: '', title: '', from: '', until: '' });
+            this.experiences.push(normalizeExperienceRow());
         },
         removeExperience(index) {
             expManuallyEdited = true;
             this.experiences.splice(index, 1);
             if (this.experiences.length === 0) {
-                this.experiences.push({ company: '', title: '', from: '', until: '' });
+                this.experiences.push(normalizeExperienceRow());
             }
         },
         addAcademic() {
@@ -245,13 +245,7 @@ function createResumeAutofill() {
         applyParsedFields(form, data, forceOverwrite = false) {
             const {
                 detected_fields: detected,
-                text_status: status,
-                is_image_only: isImageOnly,
-                is_encrypted: isEncrypted,
-                ocr_available: ocrAvailable,
-                used_ocr: usedOcr,
                 parse_notice: parseNotice,
-                latest_experience: latestExp,
                 experiences: parsedExperiences,
                 academics: parsedAcademics,
                 ...fields
@@ -259,7 +253,7 @@ function createResumeAutofill() {
 
             let keptManualCount = 0;
             for (const [name, value] of Object.entries(fields)) {
-                if (value === null || value === '' || typeof value === 'object') continue;
+                if ((typeof value !== 'string' && typeof value !== 'number') || value === '') continue;
                 const field = form.elements.namedItem(name);
                 if (!field) continue;
                 if (!forceOverwrite && (edited.has(field) || field.value !== '')) {
@@ -275,12 +269,10 @@ function createResumeAutofill() {
                 if (details) details.open = true;
             }
 
-            // Auto-fill ONLY the 1 latest previous company into Experiences (Total Experience already sums all companies)
-            const chosenLatest = latestExp || (Array.isArray(parsedExperiences) && parsedExperiences.length > 0 ? parsedExperiences[0] : null);
-            const hasManualExp = !forceOverwrite && expManuallyEdited && this.experiences.some((e) => (e.company || '').trim() !== '' || (e.title || '').trim() !== '');
-            if (chosenLatest && !hasManualExp) {
-                this.experiences = [normalizeExperienceRow(chosenLatest)];
-            } else if (chosenLatest && hasManualExp) {
+            const hasParsedExp = Array.isArray(parsedExperiences) && parsedExperiences.length > 0;
+            if (hasParsedExp && (forceOverwrite || !expManuallyEdited)) {
+                this.experiences = parsedExperiences.map(normalizeExperienceRow);
+            } else if (hasParsedExp) {
                 keptManualCount++;
             }
 
@@ -292,7 +284,7 @@ function createResumeAutofill() {
                 keptManualCount++;
             }
 
-            return { keptManualCount, detected, status, isImageOnly, isEncrypted, ocrAvailable, usedOcr, parseNotice, fields };
+            return { keptManualCount, detected, parseNotice };
         },
         async parseResume(event) {
             const form = event.currentTarget.form;
@@ -307,7 +299,6 @@ function createResumeAutofill() {
             this.parseNotice = '';
             this.parseError = '';
             this.detectedBadges = [];
-            this.parseDurationMs = 0;
             lastParsedData = null;
 
             // Clear only values that came from the previous resume; preserve manually entered/edited values.
@@ -319,7 +310,7 @@ function createResumeAutofill() {
             }
             autofilled.clear();
             if (!expManuallyEdited) {
-                this.experiences = [{ company: '', title: '', from: '', until: '' }];
+                this.experiences = [normalizeExperienceRow()];
             }
             if (!acadManuallyEdited) {
                 this.academics = [{ education: '', college: '', passing_year: '' }];
@@ -336,7 +327,6 @@ function createResumeAutofill() {
             const controller = new AbortController();
             pendingRequest = controller;
             this.parsingResume = true;
-            const startedAt = performance.now();
             const body = new FormData();
             body.append('resume_file', file);
             body.append('_token', form.elements._token.value);
@@ -356,43 +346,32 @@ function createResumeAutofill() {
                 }
                 if (pendingRequest !== controller) return;
 
-                this.parseDurationMs = Math.max(1, Math.round(performance.now() - startedAt));
                 lastParsedData = result.data;
 
                 const {
                     keptManualCount,
                     detected,
-                    status,
-                    isImageOnly,
-                    ocrAvailable,
-                    usedOcr,
                     parseNotice,
-                    fields,
                 } = this.applyParsedFields(form, result.data, false);
 
                 if (reviewed) reviewed.value = '1';
                 this.detectedBadges = Array.isArray(detected) ? detected : [];
 
-                const nameField = form.elements.namedItem('full_name');
-                const missingName = (!fields.full_name || fields.full_name === '') && (!nameField || nameField.value.trim() === '');
+                const missing = [
+                    ['full_name', 'name'],
+                    ['mobile_number', 'mobile number'],
+                ].filter(([key]) => !form.elements.namedItem(key)?.value.trim()).map(([, label]) => label);
 
                 if (this.detectedBadges.length) {
-                    const ocrSuffix = usedOcr ? ' (via local OCR)' : '';
                     const keptSuffix = keptManualCount > 0 ? ' Existing manual entries were kept.' : '';
-                    this.parseMessage = `Auto-filled ${this.detectedBadges.length} fields in ${this.parseDurationMs}ms${ocrSuffix}.${keptSuffix}`;
-                    if (missingName) {
-                        this.parseNotice = "Please enter the candidate's name.";
-                    }
-                } else if (parseNotice) {
+                    this.parseMessage = 'Review the details found in the résumé before saving.' + keptSuffix;
+                }
+                if (parseNotice) {
                     this.parseNotice = parseNotice;
-                } else if (status === 'unreadable' && /\.pdf$/i.test(file.name)) {
-                    this.parseNotice = isImageOnly && !ocrAvailable
-                        ? 'This PDF appears to be image-only (scanned) and local OCR is not installed. Enter the candidate details manually below.'
-                        : 'No readable text found in this PDF. Upload a text-based copy or enter the details manually.';
-                } else if (missingName) {
-                    this.parseNotice = "Please enter the candidate's name.";
-                } else {
-                    this.parseNotice = 'Resume attached, but no candidate fields were confidently detected. Enter the details manually below.';
+                } else if (missing.length) {
+                    this.parseNotice = 'Please enter the candidate’s ' + missing.join(' and ') + '.';
+                } else if (!this.detectedBadges.length) {
+                    this.parseNotice = 'No candidate details could be confirmed from this résumé.';
                 }
             } catch (error) {
                 if (error.name !== 'AbortError' && pendingRequest === controller) {
