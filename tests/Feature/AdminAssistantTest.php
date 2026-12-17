@@ -5,8 +5,10 @@ namespace Tests\Feature;
 use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\Client;
+use App\Models\InterviewRecord;
 use App\Models\JobRequirement;
 use App\Models\Role;
+use App\Models\Task;
 use App\Models\User;
 use App\Services\AtsHealthMonitor;
 use Database\Seeders\DatabaseSeeder;
@@ -37,7 +39,7 @@ class AdminAssistantTest extends TestCase
         $this->get(route('admin.assistant.index', ['panel' => 1]))
             ->assertOk()->assertSee('Attach résumé')->assertDontSee('Open Assistant');
         $this->get(route('admin.assistant.index'))
-            ->assertOk()->assertSee('ATS Assistant')->assertSee('Today’s interviews');
+            ->assertOk()->assertSee('ATS Assistant')->assertSee('What should we check?');
     }
 
     public function test_preview_matches_open_jobs_without_creating_candidate_and_confirmation_adds_round_two(): void
@@ -167,6 +169,77 @@ class AdminAssistantTest extends TestCase
             'action' => 'assistant.health.recovered',
             'reason' => 'Resolved: Background jobs have failed. Review them before retrying.',
         ]);
+    }
+
+    public function test_chat_answers_hinglish_and_remembers_read_only_interview_context(): void
+    {
+        $this->travelTo(now('UTC')->setDate(2026, 12, 16)->setTime(19, 30));
+        $this->actingAs($this->admin());
+        $job = $this->job();
+        $otherJob = $this->job();
+        $candidate = Candidate::create(['full_name' => 'Riya Singh', 'mobile_number' => '9812345671']);
+
+        foreach ([$job, $otherJob] as $posting) {
+            $application = CandidateApplication::create([
+                'candidate_id' => $candidate->id, 'job_requirement_id' => $posting->id, 'client_id' => $posting->client_id,
+            ]);
+            InterviewRecord::create([
+                'candidate_application_id' => $application->id, 'candidate_id' => $candidate->id,
+                'job_requirement_id' => $posting->id, 'client_id' => $posting->client_id, 'round_name' => 'Round 1',
+                'status' => 'scheduled', 'interview_date' => '2026-12-18', 'interview_time' => '10:30',
+            ]);
+        }
+        $url = route('admin.assistant.preview');
+        $this->postJson($url, ['message' => 'kya kya kaam kr skta hai ?'])
+            ->assertOk()->assertJsonPath('read_only', true)->assertSee('Main ATS records');
+        $this->postJson($url, ['message' => 'Aaj ke interviews'])
+            ->assertOk()->assertJsonCount(0, 'records')->assertSee('17 Dec 2026');
+        $result = $this->postJson($url, ['message' => "Aaj ke interviews {$job->job_code}"])
+            ->assertOk()->assertJsonPath('context.job_code', $job->job_code);
+        $this->postJson($url, ['message' => 'Aur kal?', 'context' => $result->json('context')])
+            ->assertOk()->assertJsonCount(1, 'records')->assertJsonPath('records.0.title', 'Riya Singh')
+            ->assertSee('10:30 AM');
+        $this->postJson($url, ['message' => 'Kal ke interviews', 'context' => $result->json('context')])
+            ->assertOk()->assertJsonCount(2, 'records');
+        $this->postJson($url, ['message' => 'Show interviews on 31/02/2026'])
+            ->assertOk()->assertJsonMissingPath('records')->assertSee('Which day');
+        $this->postJson($url, ['message' => "Move {$candidate->candidate_code} to this job Round 2", 'context' => $result->json('context')])
+            ->assertOk()->assertJsonMissingPath('draft');
+        $this->postJson($url, ['message' => 'Who is in Round 2?'])
+            ->assertOk()->assertJsonPath('context.topic', 'round_two');
+        $this->postJson($url, ['message' => $job->job_code, 'context' => ['topic' => 'round_two']])
+            ->assertOk()->assertJsonPath('context.job_code', $job->job_code);
+        $this->assertDatabaseCount('candidate_applications', 2);
+    }
+
+    public function test_scheduled_assistant_sends_one_daily_internal_brief_to_active_super_admins(): void
+    {
+        $admin = $this->admin();
+        User::factory()->create(['is_active' => true, 'role_id' => Role::where('slug', 'recruiter')->value('id')]);
+        $this->travelTo(now('UTC')->setDate(2026, 12, 17)->setTime(3, 44));
+        Task::create(['title' => 'Confirm Dev for interview', 'due_date' => '2026-12-16', 'assigned_to' => $admin->id]);
+        Task::create(['title' => 'Review feedback today', 'due_date' => '2026-12-17', 'assigned_to' => $admin->id]);
+
+        $this->artisan('ats:assistant-check')->assertSuccessful();
+        $this->assertSame(0, DB::table('notifications')->where('category', 'assistant_brief')->count());
+        $this->travel(1)->minutes();
+        $this->artisan('ats:assistant-check')->assertSuccessful();
+        $this->artisan('ats:assistant-check')->assertSuccessful();
+        $this->assertSame(1, DB::table('notifications')->where('category', 'assistant_brief')->count());
+        $this->assertDatabaseHas('notifications', [
+            'category' => 'assistant_brief', 'notifiable_id' => $admin->id,
+            'action_url' => route('admin.assistant.index', ['brief' => 1], false),
+        ]);
+
+        $this->actingAs($admin)->postJson(route('admin.assistant.preview'), ['message' => 'What needs attention?'])
+            ->assertOk()->assertJsonPath('metrics.1.value', 1);
+        $this->postJson(route('admin.assistant.preview'), ['message' => 'Aaj ke follow-ups'])
+            ->assertOk()->assertJsonPath('records.0.title', 'Review feedback today');
+        $this->postJson(route('admin.assistant.preview'), ['message' => 'Meri absence mein kya hua?'])
+            ->assertOk()->assertJsonPath('metrics.3.label', 'New system incidents');
+        $this->travel(1)->day();
+        $this->artisan('ats:assistant-check')->assertSuccessful();
+        $this->assertSame(2, DB::table('notifications')->where('category', 'assistant_brief')->count());
     }
 
     private function admin(): User

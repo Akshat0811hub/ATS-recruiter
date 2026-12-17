@@ -3,9 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\Candidate;
-use App\Models\CandidateApplication;
-use App\Models\InterviewRecord;
 use App\Services\AdminAssistantService;
+use App\Services\AssistantQueries;
 use App\Services\AtsHealthMonitor;
 use App\Services\CandidateDuplicateService;
 use App\Services\RecruitmentAccess;
@@ -24,6 +23,7 @@ class AdminAssistantController extends Controller
         private readonly StorageManagementService $storage,
         private readonly CandidateDuplicateService $duplicates,
         private readonly AtsHealthMonitor $health,
+        private readonly AssistantQueries $queries,
     ) {}
 
     public function index(Request $request): View
@@ -34,6 +34,7 @@ class AdminAssistantController extends Controller
 
         return view($embedded ? 'admin.assistant-workspace' : 'admin.assistant', [
             'embedded' => $embedded,
+            'openBrief' => $request->boolean('brief'),
             'jobs' => $this->assistant->openJobs()->orderByDesc('id')->limit(100)->get(['id', 'job_code', 'title']),
             'stages' => AdminAssistantService::STAGES,
             'health' => $this->health->status(),
@@ -50,6 +51,9 @@ class AdminAssistantController extends Controller
             'job_id' => ['nullable', 'integer'],
             'candidate_id' => ['nullable', 'integer'],
             'stage' => ['nullable', Rule::in(array_keys(AdminAssistantService::STAGES))],
+            'context' => ['nullable', 'array:topic,job_code'],
+            'context.topic' => ['nullable', Rule::in(['interviews', 'round_two'])],
+            'context.job_code' => ['nullable', 'string', 'regex:/^JOB-\d{4}-\d+$/i', 'max:40'],
             'reviewed' => ['nullable', 'array:full_name,mobile_number,email,current_location,total_experience,skills_csv,alternate_number,preferred_location,current_ctc,expected_ctc,notice_period_days'],
             'reviewed.full_name' => ['nullable', 'string', 'max:180'],
             'reviewed.mobile_number' => ['nullable', 'string', 'max:40'],
@@ -73,12 +77,18 @@ class AdminAssistantController extends Controller
             return response()->json(['message' => 'Choose one candidate and one job for this action.']);
         }
 
-        $queryOnly = ! $file && empty($data['candidate_id']) && $candidateCodes === [];
-        if ($queryOnly && empty($data['job_id']) && $jobCodes === [] && preg_match('/\b(health|incident|error|backup|queue|500|status check|dikkat)\b/i', $message)) {
-            return response()->json(['message' => 'Here is the current ATS health report.', 'health' => $this->health->status()]);
+        if ($message !== '' && empty($data['reviewed']) && empty($data['stage'])) {
+            $answer = $this->queries->answer($message, $jobCodes[0] ?? null, $candidateCodes[0] ?? null, $data['job_id'] ?? null, $data['context'] ?? []);
+            if ($answer !== null) {
+                return response()->json($answer);
+            }
         }
-        if ($queryOnly && empty($data['job_id']) && $jobCodes === [] && preg_match('/\b(interviews?|calendar)\b/i', $message)) {
-            return response()->json($this->todayInterviews());
+        if (! $file && empty($data['job_id']) && empty($data['candidate_id']) && $jobCodes === [] && $candidateCodes === []) {
+            return response()->json([
+                'message' => 'I can help with ATS records and candidate placement. What should I check? Pick an option below or enter a job or candidate code.',
+                'read_only' => true,
+                'suggestions' => ['Kya kya kar sakte ho?', 'What needs attention?', 'Show open jobs'],
+            ]);
         }
 
         $job = null;
@@ -89,10 +99,6 @@ class AdminAssistantController extends Controller
             if (! $job) {
                 return response()->json(['message' => 'That job code does not belong to an open job.']);
             }
-        }
-
-        if ($queryOnly && $job && preg_match('/\bround[\s-]*2\b/i', $message) && preg_match('/\b(show|list|count|kitne|dikhao|kaun)\b/i', $message)) {
-            return response()->json($this->roundTwoCandidates($job->id));
         }
 
         $profile = $file ? $this->parser->parseUploadedFile($file) : null;
@@ -167,39 +173,5 @@ class AdminAssistantController extends Controller
             'candidate_url' => route('candidates.show', $application->candidate_id),
             'job_url' => route('jobs.show', $application->job_requirement_id),
         ]);
-    }
-
-    private function todayInterviews(): array
-    {
-        $query = InterviewRecord::query()->whereDate('scheduled_at', now()->toDateString())
-            ->whereIn('status', ['scheduled', 'rescheduled']);
-        $count = $query->count();
-
-        return [
-            'message' => "{$count} interviews on today's schedule.",
-            'records' => $query->with(['candidate:id,full_name', 'jobRequirement:id,title'])
-                ->oldest('scheduled_at')->limit(10)->get()->map(fn (InterviewRecord $interview): array => [
-                    'title' => $interview->candidate?->full_name ?? 'Candidate',
-                    'details' => ($interview->jobRequirement?->title ?? 'Interview').' · '.$interview->scheduled_at->format('g:i A'),
-                    'url' => $interview->jobRequirement ? route('jobs.show', $interview->job_requirement_id) : route('calendar'),
-                ]),
-        ];
-    }
-
-    private function roundTwoCandidates(int $jobId): array
-    {
-        $query = CandidateApplication::query()->where('job_requirement_id', $jobId)->where('is_active', true)
-            ->whereIn('pipeline_stage', ['interview_in_progress', 'selected', 'offer_released', 'offer_accepted', 'joining_pending'])
-            ->where(fn ($query) => $query->whereNull('job_status_details->in_column')->orWhere('job_status_details->in_column', false));
-        $count = $query->count();
-
-        return [
-            'message' => "{$count} candidates in the Round 2 column.",
-            'records' => $query->with('candidate:id,full_name')->latest('id')->limit(10)->get()->map(fn (CandidateApplication $application): array => [
-                'title' => $application->candidate?->full_name ?? 'Candidate',
-                'details' => $application->stageLabel(),
-                'url' => route('candidates.show', $application->candidate_id),
-            ]),
-        ];
     }
 }

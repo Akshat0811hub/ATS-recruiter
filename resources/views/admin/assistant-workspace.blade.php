@@ -2,72 +2,102 @@
          data-preview-url="{{ route('admin.assistant.preview') }}"
          data-confirm-url="{{ route('admin.assistant.confirm') }}"
          data-store-url="{{ route('candidates.store') }}"
-         class="mx-auto max-w-6xl space-y-5">
+         data-open-brief="{{ $openBrief ? '1' : '0' }}"
+         class="mx-auto max-w-6xl space-y-4">
     @unless($embedded ?? false)
-    <header class="rounded-2xl border border-violet-200 bg-gradient-to-br from-violet-950 via-violet-900 to-indigo-800 px-5 py-6 text-white sm:px-8">
-        <h1 class="text-2xl font-bold tracking-tight sm:text-3xl">ATS Assistant</h1>
-        <p class="mt-2 max-w-2xl text-sm text-violet-100">Upload a résumé, find matching jobs, or move a candidate to a pipeline stage.</p>
-    </header>
+        <h1 class="text-2xl font-bold tracking-tight">ATS Assistant</h1>
     @endunless
 
-    <div class="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
+    <div class="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_17rem]">
         <div class="min-w-0 space-y-4">
-            <div class="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900 sm:p-5">
-                <div class="mb-4 flex flex-wrap gap-2">
-                    <button type="button" @click="ask('Today’s interviews')" :disabled="busy" class="btn-secondary text-xs">Today’s interviews</button>
-                    <button type="button" @click="ask('System health')" :disabled="busy" class="btn-secondary text-xs">System health</button>
-                </div>
-                <form @submit.prevent="ask()" class="space-y-3">
-                    <label for="assistant-message" class="block text-sm font-semibold">Message</label>
-                    <textarea id="assistant-message" x-model="message" class="field min-h-20 w-full" maxlength="700"
-                              placeholder="Add this candidate to JOB-2026-0020 in Round 2"></textarea>
-                    <div class="flex flex-wrap items-center justify-between gap-3">
-                        <label class="min-w-0 text-sm font-semibold">
-                            <span class="block">Attach résumé</span>
-                            <input type="file" x-ref="resume" @change="attach($event)" :disabled="busy" name="resume_file"
-                                   accept=".pdf,.doc,.docx,.rtf,.txt" class="mt-1 block max-w-full text-xs file:mr-2 file:rounded-md file:border-0 file:bg-violet-100 file:px-2.5 file:py-1.5 file:font-semibold file:text-violet-900">
-                        </label>
-                        <button type="submit" class="btn-primary" :disabled="busy || (!message.trim() && !file)">
-                            <span x-text="busy ? 'Working…' : 'Send'"></span>
-                        </button>
+            <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
+                <header class="flex items-center justify-between gap-3 bg-gradient-to-br from-[#27115b] via-violet-900 to-indigo-800 px-4 py-4 text-white sm:px-6">
+                    <div>
+                        <h2 class="text-lg font-semibold tracking-tight">What should we check?</h2>
+                        <p class="mt-1 text-xs text-violet-100">Ask in English or Hinglish, or attach a résumé.</p>
                     </div>
-                </form>
-            </div>
+                    <span class="shrink-0 rounded-full bg-white/15 px-2.5 py-1 text-xs font-medium">Super Admin</span>
+                </header>
 
-            <p x-show="error" x-cloak role="alert" x-text="error" class="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"></p>
-
-            <div x-show="history.length" x-cloak role="log" aria-label="Assistant conversation" class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900">
-                <template x-for="(entry, index) in history" :key="index">
-                    <div class="space-y-2 text-sm">
-                        <p x-text="entry.question" class="ml-auto w-fit max-w-[92%] whitespace-pre-wrap break-words rounded-xl bg-violet-100 px-3 py-2 text-violet-950"></p>
-                        <p x-text="entry.answer" class="mr-auto w-fit max-w-[92%] rounded-xl bg-slate-100 px-3 py-2 text-slate-800 dark:bg-slate-800 dark:text-slate-100"></p>
-                    </div>
-                </template>
-            </div>
-
-            <template x-if="result?.records?.length">
-                <div class="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-700 dark:border-slate-700 dark:bg-slate-900">
-                    <template x-for="record in result.records" :key="record.url + record.title + record.details">
-                        <a :href="record.url" class="block p-3 hover:bg-violet-50 dark:hover:bg-slate-800">
-                            <span class="block font-semibold" x-text="record.title"></span>
-                            <span class="text-xs text-slate-600 dark:text-slate-300" x-text="record.details"></span>
-                        </a>
+                <div x-ref="conversation" role="log" aria-label="Assistant conversation" aria-live="polite"
+                     class="max-h-[46dvh] space-y-4 overflow-y-auto overscroll-contain bg-slate-50/70 px-4 py-4 dark:bg-slate-950/40 sm:px-6">
+                    <p x-show="!history.length && !busy" class="max-w-lg text-sm leading-relaxed text-slate-700 dark:text-slate-200">I can check interview schedules, find open jobs, review follow-ups and help place candidates. What’s on your list?</p>
+                    <template x-for="entry in history" :key="entry.id">
+                        <div class="min-w-0 space-y-2.5 text-sm">
+                            <p x-text="entry.question" class="ml-auto w-fit max-w-[92%] whitespace-pre-wrap break-words rounded-2xl rounded-br-sm bg-violet-100 px-3.5 py-2.5 text-violet-950 dark:bg-violet-950 dark:text-violet-100"></p>
+                            <div class="w-fit max-w-full space-y-3 rounded-2xl rounded-tl-sm border border-slate-200 bg-white p-3.5 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                                <p class="whitespace-pre-line break-words leading-relaxed" x-text="entry.reply.message"></p>
+                                <template x-if="entry.reply.metrics?.length">
+                                    <div class="grid gap-2 sm:grid-cols-2">
+                                        <template x-for="metric in entry.reply.metrics" :key="metric.label">
+                                            <a :href="metric.url" class="min-w-0 rounded-lg border border-slate-200 px-3 py-2 hover:border-violet-400 dark:border-slate-700">
+                                                <span x-text="metric.label" class="block text-xs text-slate-600 dark:text-slate-300"></span>
+                                                <span x-text="metric.value" class="block text-lg font-semibold tabular-nums text-violet-800 dark:text-violet-300"></span>
+                                            </a>
+                                        </template>
+                                    </div>
+                                </template>
+                                <template x-if="entry.reply.records?.length">
+                                    <div class="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 dark:divide-slate-700 dark:border-slate-700">
+                                        <template x-for="(record, i) in entry.reply.records" :key="i">
+                                            <a :href="record.url" class="block break-words px-3 py-2 hover:bg-violet-50 dark:hover:bg-slate-800">
+                                                <span class="block font-semibold" x-text="record.title"></span>
+                                                <span class="text-xs text-slate-600 dark:text-slate-300" x-text="record.details"></span>
+                                            </a>
+                                        </template>
+                                    </div>
+                                </template>
+                                <template x-if="entry.reply.health">
+                                    <div class="space-y-2 text-xs">
+                                        <p x-text="entry.reply.health.queued_jobs + ' queued · ' + entry.reply.health.failed_jobs + ' failed · ' + entry.reply.health.storage_percent + '% storage used'"></p>
+                                        <p x-text="entry.reply.health.last_backup ? 'Last backup ' + entry.reply.health.last_backup : 'No successful backup recorded'"></p>
+                                        <ul class="list-disc space-y-1 pl-4">
+                                            <template x-for="issue in Object.values(entry.reply.health.issues)" :key="issue">
+                                                <li x-text="issue"></li>
+                                            </template>
+                                        </ul>
+                                    </div>
+                                </template>
+                                <template x-if="entry.reply.link">
+                                    <a :href="entry.reply.link.url" x-text="entry.reply.link.label" class="inline-block text-xs font-semibold text-violet-800 underline underline-offset-2 dark:text-violet-300"></a>
+                                </template>
+                            </div>
+                        </div>
                     </template>
+                    <p x-show="busy" x-cloak class="w-fit rounded-xl bg-slate-100 px-3 py-2 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-200">Checking the ATS…</p>
                 </div>
-            </template>
 
-            <template x-if="result?.health">
-                <div class="rounded-xl border border-slate-200 bg-white p-4 text-sm dark:border-slate-700 dark:bg-slate-900">
-                    <h2 class="font-semibold">System health check</h2>
-                    <p class="mt-2" x-text="result.health.queued_jobs + ' queued · ' + result.health.failed_jobs + ' failed · ' + result.health.storage_percent + '% storage used'"></p>
-                    <p class="mt-1 text-xs" x-text="result.health.last_backup ? 'Last backup ' + result.health.last_backup : 'No successful backup recorded'"></p>
-                    <ul class="mt-3 list-disc space-y-1 pl-4">
-                        <template x-for="issue in Object.values(result.health.issues)" :key="issue">
-                            <li x-text="issue"></li>
+                <div class="border-t border-slate-200 px-4 pb-4 pt-3 dark:border-slate-700 sm:px-6">
+                    <div class="mb-3 flex flex-wrap gap-1.5" aria-label="Suggested questions">
+                        <template x-for="prompt in suggestions" :key="prompt">
+                            <button type="button" @click="ask(prompt)" :disabled="busy"
+                                    class="rounded-full border border-violet-200 px-3 py-1.5 text-left text-xs font-medium text-violet-950 hover:bg-violet-50 disabled:opacity-50 dark:border-violet-800 dark:text-violet-100 dark:hover:bg-violet-950" x-text="prompt"></button>
                         </template>
-                    </ul>
+                    </div>
+                    <form @submit.prevent="ask()" class="rounded-xl border border-slate-300 p-2 focus-within:border-violet-500 focus-within:ring-1 focus-within:ring-violet-500 dark:border-slate-600">
+                        <label for="assistant-message" class="sr-only">Message</label>
+                        <textarea id="assistant-message" x-model="message" rows="2" maxlength="700" :disabled="busy"
+                                  @keydown.enter="if (!$event.shiftKey && !$event.isComposing) { $event.preventDefault(); ask(); }"
+                                  class="block min-h-14 w-full resize-y rounded-lg border-0 bg-transparent p-2 text-sm outline-none focus:ring-0"
+                                  placeholder="Ask about jobs, candidates or interviews…"></textarea>
+                        <div x-show="file" x-cloak class="mb-2 flex min-w-0 items-center gap-2 px-2 text-xs text-slate-600 dark:text-slate-300">
+                            <span class="truncate" x-text="file?.name"></span>
+                            <button type="button" class="shrink-0 underline" @click="clearFile()" :disabled="busy">Remove résumé</button>
+                        </div>
+                        <div class="flex items-center justify-between gap-2">
+                            <label class="relative cursor-pointer rounded-lg px-2.5 py-2 text-xs font-semibold text-violet-800 hover:bg-violet-50 focus-within:ring-2 focus-within:ring-violet-500 dark:text-violet-200 dark:hover:bg-violet-950">
+                                Attach résumé
+                                <input type="file" x-ref="resume" @change="attach($event)" :disabled="busy" name="resume_file"
+                                       accept=".pdf,.doc,.docx,.rtf,.txt" class="sr-only">
+                            </label>
+                            <button type="submit" class="btn-primary" :disabled="busy || (!message.trim() && !file)">
+                                <span x-text="busy ? 'Working…' : 'Send'"></span>
+                            </button>
+                        </div>
+                    </form>
+                    <p x-show="error" x-cloak role="alert" x-text="error" class="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-900"></p>
                 </div>
-            </template>
+            </div>
 
             <template x-if="result?.profile">
                 <section class="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900">
@@ -187,13 +217,13 @@
 
         <aside class="space-y-4">
             <section class="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900">
-                <h2 class="font-semibold">System health</h2>
+                <h2 class="font-semibold">Background monitoring</h2>
                 <dl class="mt-3 space-y-2 text-xs">
                     <div class="flex justify-between gap-2"><dt>Failed jobs</dt><dd class="font-bold">{{ $health['failed_jobs'] }}</dd></div>
                     <div class="flex justify-between gap-2"><dt>Queued jobs</dt><dd class="font-bold">{{ $health['queued_jobs'] }}</dd></div>
                     <div class="flex justify-between gap-2"><dt>Storage used</dt><dd class="font-bold">{{ $health['storage_percent'] }}%</dd></div>
                 </dl>
-                <p class="mt-3 text-xs text-slate-500 dark:text-slate-300">{{ $health['last_check'] ? 'Last scheduled check '.$health['last_check'] : 'Scheduled health check pending' }}</p>
+                <p class="mt-3 text-xs text-slate-500 dark:text-slate-300">{{ $health['last_check'] ? 'Last scheduled check '.$health['last_check'] : 'Waiting for the first scheduled check' }}</p>
                 @foreach($health['issues'] as $issue)
                     <p class="mt-2 rounded-md bg-amber-50 p-2 text-xs text-amber-950">{{ $issue }}</p>
                 @endforeach

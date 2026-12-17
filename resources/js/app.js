@@ -392,6 +392,9 @@ function createAdminAssistant() {
         message: '',
         file: null,
         history: [],
+        context: {},
+        nextEntryId: 0,
+        suggestions: ['What needs attention?', 'Today’s interviews', 'Overdue follow-ups', 'Show open jobs', 'Kya kya kar sakte ho?'],
         result: null,
         profile: {},
         jobId: '',
@@ -400,13 +403,33 @@ function createAdminAssistant() {
         busy: false,
         error: '',
         done: null,
+        init() {
+            if (this.$root.dataset.openBrief === '1') this.ask('What needs attention?');
+        },
+        appendReply(question, reply) {
+            const { message, metrics, records, health, link } = reply;
+            this.history = [...this.history.slice(-11), {
+                id: ++this.nextEntryId, question, reply: { message, metrics, records, health, link },
+            }];
+            this.$nextTick(() => {
+                const log = this.$refs.conversation;
+                if (log) log.scrollTop = log.scrollHeight;
+            });
+        },
         attach(event) {
             this.file = event.target.files[0] || null;
             this.result = null;
             this.profile = {};
+            this.jobId = '';
             this.candidateId = '';
+            this.stage = '';
             this.error = '';
             this.done = null;
+            if (this.file && !this.message.trim()) this.ask('');
+        },
+        clearFile() {
+            this.$refs.resume.value = '';
+            this.attach({ target: this.$refs.resume });
         },
         async request(url, form) {
             const response = await fetch(url, {
@@ -432,11 +455,15 @@ function createAdminAssistant() {
             if (!review && !command && !this.file) return;
             this.busy = true;
             this.error = '';
-            this.done = null;
-            this.result = null;
             const form = new FormData();
             form.append('message', command);
-            if (this.file && (review || !this.isReadOnlyQuestion(command))) form.append('resume_file', this.file);
+            const usesResume = review || !command || /\b(?:add|move|place|assign|analyse|analyze|match|resume|résumé|upload|daal(?:o)?|dalo)\b/i.test(command);
+            if (this.file && usesResume) form.append('resume_file', this.file);
+            if (!review) {
+                for (const [key, value] of Object.entries(this.context)) {
+                    if (value) form.append('context[' + key + ']', value);
+                }
+            }
             if (review) {
                 if (this.file && this.profile.experiences) {
                     for (const key of [
@@ -450,26 +477,25 @@ function createAdminAssistant() {
             }
             try {
                 const result = await this.request(this.$root.dataset.previewUrl, form);
-                this.result = result;
-                if (result.profile) this.profile = { ...result.profile, ...this.profile };
-                if (result.job) this.jobId = String(result.job.id);
-                if (result.stage) this.stage = result.stage;
-                if (result.draft?.candidate_id) this.candidateId = String(result.draft.candidate_id);
-                this.history = [...this.history.slice(-7), {
-                    question: command || (review ? 'Review candidate placement' : 'Analyse résumé'),
-                    answer: result.message,
-                }];
-                this.message = '';
+                if (result.read_only) {
+                    this.context = result.context || {};
+                } else {
+                    this.result = result;
+                    this.done = null;
+                    this.context = {};
+                    if (result.profile) this.profile = { ...result.profile, ...this.profile };
+                    if (result.job) this.jobId = String(result.job.id);
+                    if (result.stage) this.stage = result.stage;
+                    if (result.draft?.candidate_id) this.candidateId = String(result.draft.candidate_id);
+                }
+                this.suggestions = result.suggestions || ['What needs attention?', 'Aaj ke interviews', 'Show open jobs'];
+                this.appendReply(command || (review ? 'Review candidate placement' : 'Analyse résumé'), result);
+                if (command === this.message.trim()) this.message = '';
             } catch (error) {
                 this.error = error.message;
             } finally {
                 this.busy = false;
             }
-        },
-        isReadOnlyQuestion(command) {
-            const asksAboutStatus = /\b(?:health|incident|backup|queue|500|interviews?|calendar)\b/i.test(command);
-            const listsRound = /\b(?:show|list|count|kitne|dikhao|kaun)\b/i.test(command) && /\bround[\s-]*2\b/i.test(command);
-            return (asksAboutStatus || listsRound) && !/\b(?:add|move|attach|assign|match|upload|analyse)\b/i.test(command);
         },
         chooseJob(id) {
             this.jobId = String(id);
@@ -515,9 +541,11 @@ function createAdminAssistant() {
                 this.result = null;
                 this.file = null;
                 this.profile = {};
+                this.jobId = '';
                 this.candidateId = '';
+                this.stage = '';
                 this.$refs.resume.value = '';
-                this.history = [...this.history.slice(-7), { question: 'Confirm placement', answer: this.done.message }];
+                this.appendReply('Confirm placement', this.done);
             } catch (error) {
                 this.error = error.message;
             } finally {

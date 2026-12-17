@@ -5,7 +5,7 @@ use App\Models\InterviewRecord;
 use App\Models\Role;
 use App\Models\Task;
 use App\Models\User;
-use App\Services\AtsHealthMonitor;
+use App\Services\AssistantDuty;
 use App\Services\BackupService;
 use App\Services\CredentialVaultService;
 use App\Services\StorageManagementService;
@@ -168,7 +168,11 @@ Schedule::call(function (): void {
     ->timezone('Asia/Kolkata')
     ->withoutOverlapping();
 
-Schedule::call(fn () => app(AtsHealthMonitor::class)->check())
+Artisan::command('ats:assistant-check', function (AssistantDuty $duty): void {
+    $duty->run();
+})->purpose('Check ATS health and prepare the internal daily assistant brief');
+
+Schedule::call(fn () => app(AssistantDuty::class)->run())
     ->name('ats-assistant-health')
     ->everyFiveMinutes()
     ->withoutOverlapping(5);
