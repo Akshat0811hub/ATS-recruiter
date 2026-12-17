@@ -319,7 +319,10 @@ class DashboardController extends Controller
                 ->get(['id', 'name', 'email', 'role_id', 'reporting_manager_id']);
         }
 
+        $canOpenAssistant = $user->isSuperAdmin() && $effective->isSuperAdmin();
+
         return response()->view('dashboard.index', compact(
+            'canOpenAssistant',
             'filters',
             'effectivePeriod',
             'viewingAsUser',

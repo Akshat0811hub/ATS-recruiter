@@ -387,7 +387,148 @@ function createResumeAutofill() {
     };
 }
 
+function createAdminAssistant() {
+    return {
+        message: '',
+        file: null,
+        history: [],
+        result: null,
+        profile: {},
+        jobId: '',
+        candidateId: '',
+        stage: '',
+        busy: false,
+        error: '',
+        done: null,
+        attach(event) {
+            this.file = event.target.files[0] || null;
+            this.result = null;
+            this.profile = {};
+            this.candidateId = '';
+            this.error = '';
+            this.done = null;
+        },
+        async request(url, form) {
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
+                },
+                body: form,
+            });
+            if (response.redirected || response.status === 419 || response.status === 401) {
+                throw new Error(responseError(response));
+            }
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                throw new Error(Object.values(data.errors || {}).flat()[0] || responseError(response));
+            }
+            return data;
+        },
+        async ask(text = this.message, review = false) {
+            if (this.busy) return;
+            const command = text.trim();
+            if (!review && !command && !this.file) return;
+            this.busy = true;
+            this.error = '';
+            this.done = null;
+            this.result = null;
+            const form = new FormData();
+            form.append('message', command);
+            if (this.file && (review || !this.isReadOnlyQuestion(command))) form.append('resume_file', this.file);
+            if (review) {
+                if (this.file && this.profile.experiences) {
+                    for (const key of [
+                        'full_name', 'mobile_number', 'email', 'current_location', 'total_experience', 'skills_csv',
+                        'alternate_number', 'preferred_location', 'current_ctc', 'expected_ctc', 'notice_period_days',
+                    ]) form.append('reviewed[' + key + ']', this.profile[key] ?? '');
+                }
+                if (this.jobId) form.append('job_id', this.jobId);
+                if (this.candidateId) form.append('candidate_id', this.candidateId);
+                if (this.stage) form.append('stage', this.stage);
+            }
+            try {
+                const result = await this.request(this.$root.dataset.previewUrl, form);
+                this.result = result;
+                if (result.profile) this.profile = { ...result.profile, ...this.profile };
+                if (result.job) this.jobId = String(result.job.id);
+                if (result.stage) this.stage = result.stage;
+                if (result.draft?.candidate_id) this.candidateId = String(result.draft.candidate_id);
+                this.history = [...this.history.slice(-7), {
+                    question: command || (review ? 'Review candidate placement' : 'Analyse résumé'),
+                    answer: result.message,
+                }];
+                this.message = '';
+            } catch (error) {
+                this.error = error.message;
+            } finally {
+                this.busy = false;
+            }
+        },
+        isReadOnlyQuestion(command) {
+            const asksAboutStatus = /\b(?:health|incident|backup|queue|500|interviews?|calendar)\b/i.test(command);
+            const listsRound = /\b(?:show|list|count|kitne|dikhao|kaun)\b/i.test(command) && /\bround[\s-]*2\b/i.test(command);
+            return (asksAboutStatus || listsRound) && !/\b(?:add|move|attach|assign|match|upload|analyse)\b/i.test(command);
+        },
+        chooseJob(id) {
+            this.jobId = String(id);
+            this.ask('', true);
+        },
+        chooseCandidate(id) {
+            this.candidateId = String(id);
+            this.ask('', true);
+        },
+        invalidateDraft() {
+            if (this.result?.draft) this.result.draft = null;
+            this.done = null;
+        },
+        async confirm() {
+            const draft = this.result?.draft;
+            if (this.busy || !draft) return;
+            const existing = draft.candidate_id !== null;
+            const form = new FormData();
+            form.append('assistant_token', draft.token);
+            if (!existing) {
+                if (!this.file || !this.profile.full_name?.trim() || !this.profile.mobile_number?.trim()) {
+                    this.error = 'Enter the candidate’s name and mobile number before confirming.';
+                    return;
+                }
+                form.append('resume_file', this.file);
+                form.append('resume_autofilled', '1');
+                form.append('source', 'ATS Assistant');
+                for (const key of [
+                    'full_name', 'mobile_number', 'alternate_number', 'email', 'current_location', 'preferred_location',
+                    'total_experience', 'relevant_experience', 'current_ctc', 'expected_ctc', 'notice_period_days',
+                    'skills_csv', 'linkedin_url', 'naukri_url', 'portfolio_url',
+                ]) form.append(key, this.profile[key] ?? '');
+                for (const collection of ['experiences', 'academics']) {
+                    (this.profile[collection] || []).slice(0, 10).forEach((row, index) => {
+                        for (const [key, value] of Object.entries(row)) form.append(collection + '[' + index + '][' + key + ']', value ?? '');
+                    });
+                }
+            }
+            this.busy = true;
+            this.error = '';
+            try {
+                this.done = await this.request(existing ? this.$root.dataset.confirmUrl : this.$root.dataset.storeUrl, form);
+                this.result = null;
+                this.file = null;
+                this.profile = {};
+                this.candidateId = '';
+                this.$refs.resume.value = '';
+                this.history = [...this.history.slice(-7), { question: 'Confirm placement', answer: this.done.message }];
+            } catch (error) {
+                this.error = error.message;
+            } finally {
+                this.busy = false;
+            }
+        },
+    };
+}
+
 document.addEventListener('alpine:init', () => {
+    Alpine.data('adminAssistant', createAdminAssistant);
     Alpine.data('orbitShell', createOrbitShell);
     Alpine.data('resumeAutofill', createResumeAutofill);
 });

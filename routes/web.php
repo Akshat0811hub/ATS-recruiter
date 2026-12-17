@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AdminAssistantController;
 use App\Http\Controllers\AdministrationController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CandidateController;
@@ -231,6 +232,9 @@ Route::middleware(['auth'])->group(function () {
             Route::post('/recovery/restore', [AdministrationController::class, 'restoreDeletedRecord'])->name('recovery.restore');
 
             Route::get('/system-health', [AdministrationController::class, 'systemHealth'])->name('system-health');
+            Route::get('/assistant', [AdminAssistantController::class, 'index'])->name('assistant.index');
+            Route::post('/assistant/preview', [AdminAssistantController::class, 'preview'])->middleware('throttle:30,1')->name('assistant.preview');
+            Route::post('/assistant/confirm', [AdminAssistantController::class, 'confirm'])->middleware('throttle:30,1')->name('assistant.confirm');
         });
     });
 });

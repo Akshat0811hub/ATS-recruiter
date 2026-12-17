@@ -68,6 +68,7 @@
     ];
     if ($activeUser?->isSuperAdmin()) {
         $navigation['Admin & Security'] = [
+            ['admin.assistant.index', 'ATS Assistant', 'briefcase', null, 'admin.assistant.*'],
             ['admin.users', 'Manage Team (Employees)', 'users', null, 'admin.users*'],
             ['admin.credentials', 'Login Credentials Vault', 'shield', null, 'admin.credentials*'],
             ['admin.roles', 'Roles & Permissions', 'shield', null, 'admin.roles*'],

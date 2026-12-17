@@ -11,6 +11,7 @@ use App\Models\JobRequirement;
 use App\Models\ResumeVersion;
 use App\Models\SystemSetting;
 use App\Models\User;
+use App\Services\AdminAssistantService;
 use App\Services\AuditService;
 use App\Services\CandidateDuplicateService;
 use App\Services\ExportImportService;
@@ -135,8 +136,24 @@ class CandidateController extends Controller
         ]);
     }
 
-    public function store(Request $request)
+    public function store(Request $request, AdminAssistantService $assistant)
     {
+        $draft = $request->has('assistant_token') ? $assistant->verifyDraft($request, $request->input('assistant_token')) : null;
+        if ($draft) {
+            $resume = $request->file('resume_file');
+            if ($draft['candidate'] !== null || empty($draft['checksum']) || ! $resume?->isValid()
+                || ! hash_equals((string) $draft['checksum'], (string) hash_file('sha256', $resume->getRealPath()))) {
+                throw ValidationException::withMessages(['preview' => 'The résumé changed after preview. Review it again.']);
+            }
+            $assistant->jobForAction($draft['job']);
+            $request->merge([
+                'job_requirement_id' => $draft['job'],
+                'quick_attach_existing' => false,
+                'confirm_duplicate_override' => false,
+                'whatsapp_messages' => [],
+                'whatsapp_opt_in' => false,
+            ]);
+        }
         // Parse uploaded resume once so both direct submits and reviewed submits capture structured experience/education metadata
         $parsedResume = null;
         if ($request->hasFile('resume_file') && $request->file('resume_file')->isValid()) {
@@ -250,6 +267,10 @@ class CandidateController extends Controller
             abort_unless(Auth::user()->hasPermission('candidates.merge'), 403, 'Ask an administrator to review duplicate records.');
         }
 
+        if ($draft && $duplicates->isNotEmpty()) {
+            throw ValidationException::withMessages(['candidate' => 'A matching candidate already exists. Run the preview again and use the existing profile.']);
+        }
+
         if ($duplicates->isNotEmpty() && ! $request->boolean('confirm_duplicate_override')) {
             $existing = $duplicates->first()->load([
                 'applications' => fn ($q) => RecruitmentAccess::scope($q)->with(['jobRequirement', 'recruiter']),
@@ -354,7 +375,14 @@ class CandidateController extends Controller
                 ->with('duplicate_warning', "Candidate already exists: {$existing->full_name} ({$existing->candidate_code}) — currently in {$whereText}.");
         }
 
-        return DB::transaction(function () use ($request, $data, $resumeChecksum, $parsedResume) {
+        return DB::transaction(function () use ($request, $data, $resumeChecksum, $parsedResume, $draft, $assistant) {
+            $assistantJob = null;
+            if ($draft) {
+                $assistantJob = $assistant->jobForAction($draft['job'], lock: true);
+                if ($this->duplicateService->findDuplicates($data['mobile_number'], $data['email'] ?? null, $data['alternate_number'] ?? null, $resumeChecksum)->isNotEmpty()) {
+                    throw ValidationException::withMessages(['candidate' => 'A matching candidate already exists. Run the preview again and use the existing profile.']);
+                }
+            }
             $actor = RecruitmentAccess::effectiveUser() ?? Auth::user();
             $actorId = $actor?->id ?? Auth::id();
             $tags = ! empty($data['tags_csv'])
@@ -486,7 +514,7 @@ class CandidateController extends Controller
 
             $application = null;
             if (! empty($data['job_requirement_id'])) {
-                $job = RecruitmentAccess::query(JobRequirement::class)->findOrFail($data['job_requirement_id']);
+                $job = $assistantJob ?? RecruitmentAccess::query(JobRequirement::class)->findOrFail($data['job_requirement_id']);
                 $application = CandidateApplication::firstOrCreate(
                     [
                         'candidate_id' => $candidate->id,
@@ -518,6 +546,16 @@ class CandidateController extends Controller
                 'candidate_created',
                 "Master candidate profile {$candidate->candidate_code} created by ".($actor?->name ?? 'System')
             );
+
+            if ($draft && $application) {
+                $assistant->applyStage($application, $draft['stage']);
+
+                return response()->json([
+                    'message' => 'Candidate saved and added to the job tracker.',
+                    'candidate_url' => route('candidates.show', $candidate),
+                    'job_url' => route('jobs.show', $application->job_requirement_id),
+                ], 201);
+            }
 
             // When added from Job Applicant Tracker (+ Candidate drawer), return right to the job board (avoids detour / 403)
             if ($request->boolean('quick_attach_existing') && ! empty($data['job_requirement_id'])) {

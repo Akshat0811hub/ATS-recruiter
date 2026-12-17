@@ -23,6 +23,29 @@
 <div x-data="{
     commercialJob: null,
     showKnowledgeModal: false,
+    @if($canOpenAssistant)
+    assistantContent: '',
+    assistantLoading: false,
+    assistantError: '',
+    async openAssistant() {
+        if (!this.$refs.assistantDialog.open) {
+            this.$refs.assistantDialog.showModal();
+        }
+        if (this.assistantContent || this.assistantLoading) return;
+
+        this.assistantLoading = true;
+        this.assistantError = '';
+        try {
+            const response = await fetch(this.$refs.assistantDialog.dataset.panelUrl);
+            if (!response.ok || response.redirected) throw new Error();
+            this.assistantContent = await response.text();
+        } catch {
+            this.assistantError = 'The assistant could not load. Try again or open the full page.';
+        } finally {
+            this.assistantLoading = false;
+        }
+    },
+    @endif
     dismissWelcomeBanner: false,
     kpiCandidates: @js($kpiCandidates ?? []),
     kpiModal: null,
@@ -42,12 +65,51 @@
             }
         });
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible' && !this.kpiModal && !this.commercialJob && (Date.now() - this.loadedAt) > 8000) {
+            if (document.visibilityState === 'visible' && !this.kpiModal && !this.commercialJob && !this.$refs.assistantDialog?.open && (Date.now() - this.loadedAt) > 8000) {
                 window.location.reload();
             }
         });
     }
 }" class="space-y-5">
+
+    @if($canOpenAssistant)
+        <section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-violet-950 shadow-2xs">
+            <div class="flex items-center gap-3">
+                <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-violet-600 text-white">
+                    <x-icon name="bulb" class="size-4" />
+                </span>
+                <div>
+                    <h2 class="text-sm font-bold">ATS Assistant</h2>
+                    <p class="text-xs text-violet-800">Upload résumés, find matching jobs, and check interviews.</p>
+                </div>
+            </div>
+            <button id="dashboard-assistant-launcher" type="button" @click="openAssistant()" aria-haspopup="dialog" aria-controls="dashboard-assistant-dialog" class="btn-primary text-xs">
+                Open Assistant
+            </button>
+        </section>
+
+        <dialog id="dashboard-assistant-dialog" x-ref="assistantDialog" aria-labelledby="dashboard-assistant-title"
+                data-panel-url="{{ route('admin.assistant.index', ['panel' => 1]) }}"
+                class="fixed inset-0 m-auto max-h-[92dvh] w-[calc(100%-1rem)] max-w-6xl overflow-hidden rounded-2xl border border-slate-200 bg-[#F4F6FB] p-0 text-slate-800 shadow-xl backdrop:bg-slate-900/55 open:flex open:flex-col dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+            <header class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-900">
+                <h2 id="dashboard-assistant-title" class="font-bold">ATS Assistant</h2>
+                <div class="flex items-center gap-3">
+                    <a href="{{ route('admin.assistant.index') }}" class="text-xs font-semibold text-violet-700 hover:underline dark:text-violet-300">Open full page</a>
+                    <button type="button" autofocus @click="$refs.assistantDialog.close()" aria-label="Close ATS Assistant" class="icon-button">
+                        <x-icon name="close" class="size-4" />
+                    </button>
+                </div>
+            </header>
+            <div class="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
+                <p x-show="assistantLoading" role="status" class="text-sm">Loading assistant…</p>
+                <div x-show="assistantError" class="space-y-2">
+                    <p role="alert" x-text="assistantError" class="text-sm text-rose-700 dark:text-rose-300"></p>
+                    <button type="button" class="btn-secondary text-xs" @click="openAssistant()">Try again</button>
+                </div>
+                <div x-html="assistantContent"></div>
+            </div>
+        </dialog>
+    @endif
 
     <!-- Top Actionable Alert Strips (IntelloHire Style) -->
     <div class="space-y-2.5">

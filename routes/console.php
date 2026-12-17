@@ -5,6 +5,7 @@ use App\Models\InterviewRecord;
 use App\Models\Role;
 use App\Models\Task;
 use App\Models\User;
+use App\Services\AtsHealthMonitor;
 use App\Services\BackupService;
 use App\Services\CredentialVaultService;
 use App\Services\StorageManagementService;
@@ -166,3 +167,8 @@ Schedule::call(function (): void {
     ->dailyAt('09:45')
     ->timezone('Asia/Kolkata')
     ->withoutOverlapping();
+
+Schedule::call(fn () => app(AtsHealthMonitor::class)->check())
+    ->name('ats-assistant-health')
+    ->everyFiveMinutes()
+    ->withoutOverlapping(5);
