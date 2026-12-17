@@ -662,61 +662,74 @@ class CandidateController extends Controller
         }
 
         $isEditModal = $request->input('_form') === 'candidate_update';
-        $reqOrNull = $isEditModal ? 'required' : 'nullable';
+        $mandatory = $isEditModal ? Candidate::editProfileMandatoryFields() : [];
+        $req = fn (string $key): string => ($isEditModal && ! empty($mandatory[$key])) ? 'required' : 'nullable';
+        $anyExpRequired = $isEditModal && (
+            ! empty($mandatory['exp_company'])
+            || ! empty($mandatory['exp_title'])
+            || ! empty($mandatory['exp_from'])
+            || ! empty($mandatory['exp_until'])
+            || ! empty($mandatory['exp_location'])
+        );
+        $anyAcadRequired = $isEditModal && (
+            ! empty($mandatory['acad_education'])
+            || ! empty($mandatory['acad_college'])
+            || ! empty($mandatory['acad_passing_year'])
+        );
 
         $rules = [
             'full_name' => ['required', 'string', 'max:180'],
             'mobile_number' => ['required', 'string', 'min:7', 'max:40'],
-            'alternate_number' => ['nullable', 'string', 'max:40'],
-            'email' => [$reqOrNull, 'email', 'max:180'],
-            'current_location' => [$reqOrNull, 'string', 'max:150'],
-            'preferred_location' => [$reqOrNull, 'string', 'max:180'],
+            'alternate_number' => [$req('alternate_number'), 'string', 'max:40'],
+            'email' => [$req('email'), 'email', 'max:180'],
+            'current_location' => [$req('current_location'), 'string', 'max:150'],
+            'preferred_location' => [$req('preferred_location'), 'string', 'max:180'],
             'current_employer' => ['nullable', 'string', 'max:180'],
             'current_designation' => ['nullable', 'string', 'max:160'],
-            'total_experience' => [$reqOrNull, 'numeric', 'min:0', 'max:60'],
-            'relevant_experience' => [$reqOrNull, 'numeric', 'min:0', 'max:60'],
+            'total_experience' => [$req('total_experience'), 'numeric', 'min:0', 'max:60'],
+            'relevant_experience' => [$req('relevant_experience'), 'numeric', 'min:0', 'max:60'],
             'qualifications' => ['nullable', 'string', 'max:255'],
             'current_ctc' => ['nullable', 'numeric', 'min:0'],
             'expected_ctc' => ['nullable', 'numeric', 'min:0'],
-            'current_ctc_lakhs' => [$reqOrNull, 'numeric', 'min:0'],
-            'expected_ctc_lakhs' => [$reqOrNull, 'numeric', 'min:0'],
-            'hike_percent' => [$reqOrNull, 'numeric', 'min:-100', 'max:1000'],
+            'current_ctc_lakhs' => [$req('current_ctc_lakhs'), 'numeric', 'min:0'],
+            'expected_ctc_lakhs' => [$req('expected_ctc_lakhs'), 'numeric', 'min:0'],
+            'hike_percent' => [$req('hike_percent'), 'numeric', 'min:-100', 'max:1000'],
             'resume_display_name' => ['nullable', 'string', 'max:180'],
-            'currency' => [$reqOrNull, 'string', 'max:20'],
-            'pay_duration' => [$reqOrNull, 'string', 'max:20'],
-            'notice_period_days' => [$reqOrNull, 'integer', 'min:0', 'max:365'],
+            'currency' => [$req('currency'), 'string', 'max:20'],
+            'pay_duration' => [$req('pay_duration'), 'string', 'max:20'],
+            'notice_period_days' => [$req('notice_period_days'), 'integer', 'min:0', 'max:365'],
             'is_serving_notice' => ['nullable', 'boolean'],
-            'last_working_date' => ['nullable', 'date'],
-            'source' => ['nullable', 'string', 'max:80'],
+            'last_working_date' => [$req('last_working_date'), 'date'],
+            'source' => [$req('source'), 'string', 'max:80'],
             'consent_status' => ['nullable', 'in:granted,pending,withdrawn,erasure_requested'],
             'availability_status' => ['nullable', 'string', 'max:60'],
             'remarks' => ['nullable', 'string'],
-            'skills_csv' => ['nullable', 'string'],
-            'may_also_know' => ['nullable', 'string', 'max:500'],
-            'labels' => ['nullable', 'string', 'max:255'],
-            'offer_in_hand' => ['nullable', 'string', 'max:100'],
-            'naukri_url' => ['nullable', 'string', 'max:255'],
-            'linkedin_url' => ['nullable', 'string', 'max:255'],
-            'portfolio_url' => ['nullable', 'string', 'max:255'],
-            'gender' => ['nullable', 'string', 'max:30'],
-            'age' => ['nullable', 'integer', 'min:16', 'max:80'],
-            'experiences' => $isEditModal ? ['required', 'array', 'min:1'] : ['nullable', 'array'],
-            'experiences.*.company' => [$reqOrNull, 'string', 'max:180'],
-            'experiences.*.title' => [$reqOrNull, 'string', 'max:160'],
-            'experiences.*.location' => [$reqOrNull, 'string', 'max:150'],
-            'experiences.*.from' => [$reqOrNull, 'string', 'max:30'],
-            'experiences.*.until' => [$reqOrNull, 'string', 'max:30'],
-            'academics' => $isEditModal ? ['required', 'array', 'min:1'] : ['nullable', 'array'],
+            'skills_csv' => [$req('skills_csv'), 'string'],
+            'may_also_know' => [$req('may_also_know'), 'string', 'max:500'],
+            'labels' => [$req('labels'), 'string', 'max:255'],
+            'offer_in_hand' => [$req('offer_in_hand'), 'string', 'max:100'],
+            'naukri_url' => [$req('naukri_url'), 'string', 'max:255'],
+            'linkedin_url' => [$req('linkedin_url'), 'string', 'max:255'],
+            'portfolio_url' => [$req('portfolio_url'), 'string', 'max:255'],
+            'gender' => [$req('gender'), 'string', 'max:30'],
+            'age' => [$req('age'), 'integer', 'min:16', 'max:80'],
+            'experiences' => $anyExpRequired ? ['required', 'array', 'min:1'] : ['nullable', 'array'],
+            'experiences.*.company' => [$req('exp_company'), 'string', 'max:180'],
+            'experiences.*.title' => [$req('exp_title'), 'string', 'max:160'],
+            'experiences.*.location' => [$req('exp_location'), 'string', 'max:150'],
+            'experiences.*.from' => [$req('exp_from'), 'string', 'max:30'],
+            'experiences.*.until' => [$req('exp_until'), 'string', 'max:30'],
+            'academics' => $anyAcadRequired ? ['required', 'array', 'min:1'] : ['nullable', 'array'],
             'academics.*.education' => ['nullable', 'string', 'max:160'],
             'academics.*.college' => ['nullable', 'string', 'max:200'],
             'academics.*.passing_year' => ['nullable', 'string', 'max:20'],
             'resume_file' => ['nullable', 'file', 'mimes:pdf,doc,docx,rtf,txt', 'max:10240'],
         ];
 
-        if ($isEditModal) {
-            $rules['academics.0.education'] = ['required', 'string', 'max:160'];
-            $rules['academics.0.college'] = ['required', 'string', 'max:200'];
-            $rules['academics.0.passing_year'] = ['required', 'string', 'max:20'];
+        if ($anyAcadRequired) {
+            $rules['academics.0.education'] = [$req('acad_education'), 'string', 'max:160'];
+            $rules['academics.0.college'] = [$req('acad_college'), 'string', 'max:200'];
+            $rules['academics.0.passing_year'] = [$req('acad_passing_year'), 'string', 'max:20'];
         }
 
         $data = $request->validate($rules, [
@@ -1140,6 +1153,57 @@ class CandidateController extends Controller
         return response($csv, 200, [
             'Content-Type' => 'text/csv; charset=UTF-8',
             'Content-Disposition' => "attachment; filename=\"{$filename}\"",
+        ]);
+    }
+
+    /**
+     * Super Admin only: configure which Edit Candidate form fields are mandatory for all recruiters.
+     */
+    public function updateEditFieldRequirements(Request $request)
+    {
+        abort_unless(Auth::user()?->isSuperAdmin(), 403, 'Only administrators can edit mandatory form fields.');
+
+        $validated = $request->validate([
+            'fields' => ['required', 'array'],
+        ]);
+
+        $defaults = Candidate::editProfileDefaultMandatoryFields();
+        $old = Candidate::editProfileMandatoryFields();
+        $normalized = [];
+
+        foreach ($defaults as $key => $defaultVal) {
+            if (array_key_exists($key, $validated['fields'])) {
+                $normalized[$key] = filter_var($validated['fields'][$key], FILTER_VALIDATE_BOOLEAN);
+            } else {
+                $normalized[$key] = $old[$key] ?? $defaultVal;
+            }
+        }
+
+        // Primary database identifiers remain always required.
+        $normalized['full_name'] = true;
+        $normalized['mobile_number'] = true;
+
+        SystemSetting::setValue(
+            Candidate::EDIT_PROFILE_MANDATORY_SETTING_KEY,
+            $normalized,
+            'candidates',
+            'json',
+            Auth::id()
+        );
+
+        AuditService::log(
+            'settings.candidate_edit_fields.updated',
+            'settings',
+            null,
+            $old,
+            $normalized,
+            'Updated mandatory field settings for Edit Candidate profile form'
+        );
+
+        return response()->json([
+            'status' => 'ok',
+            'fields' => $normalized,
+            'message' => 'Mandatory field settings saved for all recruiters.',
         ]);
     }
 }

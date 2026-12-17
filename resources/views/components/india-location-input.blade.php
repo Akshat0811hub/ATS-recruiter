@@ -4,6 +4,7 @@
     'placeholder' => 'Type city or state (e.g. D for Delhi, Dehradun)...',
     'model' => null,
     'required' => false,
+    'requiredExpr' => null,
     'inputClass' => 'field text-xs',
 ])
 @php
@@ -50,7 +51,7 @@
            @keydown.escape="open = false"
            autocomplete="off"
            placeholder="{{ $placeholder }}"
-           @if($required) required @endif
+           @if($requiredExpr) :required="{{ $requiredExpr }}" @elseif($required) required @endif
            class="{{ $inputClass }} pr-7">
     <button type="button"
             tabindex="-1"

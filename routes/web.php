@@ -209,6 +209,7 @@ Route::middleware(['auth'])->group(function () {
             Route::get('/settings', [AdministrationController::class, 'settings'])->name('settings');
             Route::put('/settings', [AdministrationController::class, 'updateSettings'])->name('settings.update');
             Route::put('/settings/module', [AdministrationController::class, 'updateModuleSettings'])->name('settings.module');
+            Route::put('/settings/candidate-edit-fields', [CandidateController::class, 'updateEditFieldRequirements'])->name('settings.candidate-edit-fields');
             Route::put('/settings/whatsapp/senders/{user}', [WhatsAppController::class, 'updateSender'])->name('whatsapp.senders.update');
 
             Route::get('/email-templates', [AdministrationController::class, 'emailTemplates'])->name('email-templates');
