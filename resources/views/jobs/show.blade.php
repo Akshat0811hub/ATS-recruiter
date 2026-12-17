@@ -100,11 +100,21 @@
     };
 
     $allTrackedApplications = $job->applications->concat($rejectedHistoryApps ?? collect());
+    $sharedStagesSet = [
+        'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress',
+        'selected', 'offer_released', 'offer_accepted', 'joining_pending', 'joined', 'client_rejected',
+    ];
+    $jobSubmissionMap = $job->submissions->sortByDesc('submitted_at')->keyBy('candidate_application_id');
 
-    $appCards = $allTrackedApplications->map(function ($app) use ($buildCandidateEditPayload, $stageColumns, $inactiveStages, $job) {
+    $appCards = $allTrackedApplications->map(function ($app) use ($buildCandidateEditPayload, $stageColumns, $inactiveStages, $job, $sharedStagesSet, $jobSubmissionMap) {
         $cand = $app->candidate;
         $isTrashed = method_exists($app, 'trashed') && $app->trashed();
         $isRejected = $isTrashed || in_array($app->pipeline_stage, ['rejected', 'internal_rejected', 'client_rejected'], true);
+        $subRecord = $jobSubmissionMap->get($app->id);
+        $isShared = $subRecord !== null || in_array($app->pipeline_stage, $sharedStagesSet, true);
+        $sharedAtLabel = $subRecord?->submitted_at
+            ? \Illuminate\Support\Carbon::parse($subRecord->submitted_at)->timezone('Asia/Kolkata')->format('j M')
+            : ($isShared && $app->stage_updated_at ? \Illuminate\Support\Carbon::parse($app->stage_updated_at)->timezone('Asia/Kolkata')->format('j M') : '');
         $col = collect($stageColumns)->first(fn ($c) => in_array($app->pipeline_stage, $c['stages'], true));
         $pipelineColumn = $col['key'] ?? 'leads';
         $joining = $app->joiningRecord;
@@ -176,6 +186,8 @@
             'is_active' => $isActiveCard,
             'is_rejected' => $isRejected,
             'is_trashed' => $isTrashed,
+            'is_shared' => $isShared,
+            'shared_at_label' => $sharedAtLabel,
             'rejected_label' => $isRejected ? ($activityTime?->timezone('Asia/Kolkata')->format('jS M') ?? '') : '',
             'rejected_full' => $isRejected ? ($activityTime?->timezone('Asia/Kolkata')->format('j M Y, g:i A') ?? '') : '',
             'rejection_reason' => $app->rejection_reason ?? '',
@@ -239,6 +251,7 @@
     showDroppedPanel: false,
     onlyActive: true,
     filterRecruiter: '',
+    shareFilter: '',
     dateFilter: @js(in_array(request()->query('date_filter'), ['7d', '14d', '1m', '12m'], true) ? request()->query('date_filter') : ''),
     editCandidate: null,
     resumeModal: null,
@@ -430,10 +443,25 @@
         return this.apps.filter(a => {
             if (a.column !== colKey) return false;
             if (this.filterRecruiter && String(a.recruiter_id) !== String(this.filterRecruiter)) return false;
+            if (this.shareFilter === 'shared' && !a.is_shared) return false;
+            if (this.shareFilter === 'not_shared' && (a.is_shared || a.is_rejected)) return false;
             if (!this.matchesDateFilter(a)) return false;
             if (!usingDateFilter && this.onlyActive && !a.is_active && colKey !== 'job-status') return false;
             return true;
         });
+    },
+
+    shareStats() {
+        const usingDateFilter = this.dateFilter !== '';
+        const visible = this.apps.filter(a => {
+            if (this.filterRecruiter && String(a.recruiter_id) !== String(this.filterRecruiter)) return false;
+            if (!this.matchesDateFilter(a)) return false;
+            if (!usingDateFilter && this.onlyActive && !a.is_active && a.column !== 'job-status') return false;
+            return true;
+        });
+        const shared = visible.filter(a => a.is_shared).length;
+        const notShared = visible.filter(a => !a.is_shared && !a.is_rejected).length;
+        return { total: visible.length, shared, notShared };
     },
 
     dateFilterStats() {
@@ -569,6 +597,25 @@
                     <span class="text-slate-300">·</span>
                     <span class="text-rose-700" x-text="'Rejected: ' + dateFilterStats().rejected"></span>
                 </span>
+            </div>
+            {{-- Live Company Client-Sharing Status Strip (Shared vs Not Shared Filter) --}}
+            <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span class="font-semibold text-slate-600">🏢 {{ $job->client?->company_name ?? 'Client' }}:</span>
+                <button type="button"
+                        @click="shareFilter = ''"
+                        :class="shareFilter === '' ? 'bg-slate-800 text-white border-slate-800' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'"
+                        class="rounded-full border px-2.5 py-0.5 font-semibold transition"
+                        x-text="'All (' + shareStats().total + ')'"></button>
+                <button type="button"
+                        @click="shareFilter = shareFilter === 'shared' ? '' : 'shared'"
+                        :class="shareFilter === 'shared' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'"
+                        class="rounded-full border px-2.5 py-0.5 font-bold transition"
+                        x-text="'✓ Shared to Company (' + shareStats().shared + ')'"></button>
+                <button type="button"
+                        @click="shareFilter = shareFilter === 'not_shared' ? '' : 'not_shared'"
+                        :class="shareFilter === 'not_shared' ? 'bg-amber-500 text-white border-amber-500' : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'"
+                        class="rounded-full border px-2.5 py-0.5 font-bold transition"
+                        x-text="'⏳ Not Shared Yet (' + shareStats().notShared + ')'"></button>
             </div>
         </div>
 
@@ -842,7 +889,11 @@
                                             <span x-text="copiedKey === 'name-' + card.app_id ? 'Copied' : 'Copy'"></span>
                                         </button>
                                     </div>
-                                    <div class="mt-1 text-[11px] font-medium text-slate-500" x-text="card.stage_label"></div>
+                                    <div class="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                                        <span class="font-medium text-slate-500" x-text="card.stage_label"></span>
+                                        <span x-show="card.is_shared" class="inline-flex items-center rounded-full bg-indigo-50 px-2 py-0.5 text-[9px] font-bold text-indigo-700 ring-1 ring-indigo-200" x-text="'✓ Shared' + (card.shared_at_label ? ' · ' + card.shared_at_label : '')"></span>
+                                        <span x-show="!card.is_shared && !card.is_rejected" class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[9px] font-bold text-amber-800 ring-1 ring-amber-200">⏳ Not Shared</span>
+                                    </div>
                                     @if($col['key'] === 'job-status')
                                         <div class="mt-1 text-[11px] font-semibold text-emerald-700"
                                              x-show="card.job_status.offered_salary !== null"

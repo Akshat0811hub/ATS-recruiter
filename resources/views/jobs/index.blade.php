@@ -75,6 +75,10 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5">
+            <a href="{{ route('management.recruiter-performance') }}" class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 text-xs font-semibold text-indigo-700 shadow-2xs transition hover:bg-indigo-600 hover:text-white">
+                <x-icon name="chart" class="size-4" />
+                {{ $effUser->isRecruiter() ? 'My Recruiter Report' : 'Recruiter Report' }}
+            </a>
             @if($canCreateJobs)
                 <a href="{{ route('jobs.create') }}" class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700">
                     <x-icon name="plus" class="size-4" />
@@ -246,21 +250,51 @@
                             </a>
                         </div>
 
-                        <!-- 2x2 Pipeline Stats (Leads, Offered, Inprocess, Joined — Click any tile to preview candidates right inside the card!) -->
+                        <!-- 2x2 Pipeline Stats + Client Share Bar (Click any tile to preview exact candidates right inside the card!) -->
                         @php
                             $jobJoinedDisplay = $effUser->isRecruiter()
                                 ? max((int) ($job->visible_joined_count ?? 0), (int) ($job->joined_apps_count ?? 0))
                                 : max((int) ($job->joined_count ?? 0), (int) ($job->joined_apps_count ?? 0));
 
-                            $mapCardApp = fn ($app) => [
-                                'id' => $app->id,
-                                'name' => $app->candidate?->full_name ?? 'Candidate',
-                                'phone' => $app->candidate?->mobile_number ?? '',
-                                'stage' => $app->stageLabel(),
-                                'recruiter' => $app->recruiter?->name ?? '',
+                            $sharedStageSet = [
+                                'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress',
+                                'selected', 'offer_released', 'offer_accepted', 'joining_pending', 'joined', 'client_rejected',
                             ];
+                            $inactiveStageSet = ['rejected', 'internal_rejected', 'client_rejected', 'withdrawn', 'did_not_join', 'offer_declined'];
+                            $submittedAppMap = $job->submissions->keyBy('candidate_application_id');
+
+                            $mapCardApp = function ($app) use ($submittedAppMap, $sharedStageSet) {
+                                $sub = $submittedAppMap->get($app->id);
+                                $isShared = $sub !== null || in_array($app->pipeline_stage, $sharedStageSet, true);
+
+                                return [
+                                    'id' => $app->id,
+                                    'name' => $app->candidate?->full_name ?? 'Candidate',
+                                    'phone' => $app->candidate?->mobile_number ?? '',
+                                    'stage' => $app->stageLabel(),
+                                    'recruiter' => $app->recruiter?->name ?? '',
+                                    'shared_at' => $sub?->submitted_at
+                                        ? \Illuminate\Support\Carbon::parse($sub->submitted_at)->timezone('Asia/Kolkata')->format('d M')
+                                        : ($isShared && $app->stage_updated_at ? \Illuminate\Support\Carbon::parse($app->stage_updated_at)->timezone('Asia/Kolkata')->format('d M') : ''),
+                                ];
+                            };
+
+                            $sharedAppsList = $job->applications
+                                ->filter(fn ($a) => $submittedAppMap->has($a->id) || in_array($a->pipeline_stage, $sharedStageSet, true))
+                                ->map($mapCardApp)
+                                ->values()
+                                ->all();
+                            $notSharedAppsList = $job->applications
+                                ->filter(fn ($a) => ! $submittedAppMap->has($a->id)
+                                    && ! in_array($a->pipeline_stage, $sharedStageSet, true)
+                                    && ! in_array($a->pipeline_stage, $inactiveStageSet, true))
+                                ->map($mapCardApp)
+                                ->values()
+                                ->all();
 
                             $cardBuckets = [
+                                'shared' => $sharedAppsList,
+                                'not_shared' => $notSharedAppsList,
                                 'leads' => $job->applications->whereIn('pipeline_stage', ['sourced', 'called', 'contacted', 'interested'])->map($mapCardApp)->values()->all(),
                                 'inprocess' => $job->applications->whereIn('pipeline_stage', ['screened', 'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress', 'selected'])->map($mapCardApp)->values()->all(),
                                 'offered' => $job->applications->whereIn('pipeline_stage', ['offer_released', 'offer_accepted', 'joining_pending'])->map($mapCardApp)->values()->all(),
@@ -268,6 +302,26 @@
                             ];
                         @endphp
                         <div x-data="{ cardTab: null, buckets: @js($cardBuckets) }" class="mt-3 space-y-2">
+                            {{-- Company Client-Share Strip (Shared vs Not Shared) --}}
+                            <div class="grid grid-cols-2 gap-1.5 text-[11px] tabular-nums">
+                                <button type="button"
+                                        @click="cardTab = cardTab === 'shared' ? null : 'shared'"
+                                        :class="cardTab === 'shared' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-indigo-50/70 text-indigo-800 border-indigo-200 hover:bg-indigo-100'"
+                                        class="flex items-center justify-between gap-1 rounded-lg border px-2.5 py-1.5 font-semibold transition"
+                                        title="Candidates shared with {{ $job->client?->company_name }}">
+                                    <span class="truncate">✓ Shared</span>
+                                    <strong class="shrink-0">{{ count($sharedAppsList) }}</strong>
+                                </button>
+                                <button type="button"
+                                        @click="cardTab = cardTab === 'not_shared' ? null : 'not_shared'"
+                                        :class="cardTab === 'not_shared' ? 'bg-amber-500 text-white border-amber-500' : 'bg-amber-50/80 text-amber-800 border-amber-200 hover:bg-amber-100'"
+                                        class="flex items-center justify-between gap-1 rounded-lg border px-2.5 py-1.5 font-semibold transition"
+                                        title="Active candidates not yet shared with {{ $job->client?->company_name }}">
+                                    <span class="truncate">⏳ Not Shared</span>
+                                    <strong class="shrink-0">{{ count($notSharedAppsList) }}</strong>
+                                </button>
+                            </div>
+
                             <div class="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-50/80 p-2 text-xs tabular-nums">
                                 <button type="button"
                                         @click="cardTab = cardTab === 'leads' ? null : 'leads'"
@@ -303,18 +357,18 @@
                             <div x-show="cardTab !== null" x-cloak class="rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] shadow-2xs">
                                 <div class="mb-1.5 flex items-center justify-between gap-2 border-b border-slate-100 pb-1">
                                     <span class="font-bold uppercase tracking-wide text-slate-700"
-                                          x-text="cardTab === 'leads' ? 'Leads' : (cardTab === 'inprocess' ? 'In Process' : (cardTab === 'offered' ? 'Offered' : 'Joined'))"></span>
+                                          x-text="cardTab === 'shared' ? 'Shared with {{ addslashes($job->client?->company_name ?? 'Client') }}' : (cardTab === 'not_shared' ? 'Not Shared Yet' : (cardTab === 'leads' ? 'Leads' : (cardTab === 'inprocess' ? 'In Process' : (cardTab === 'offered' ? 'Offered' : 'Joined'))))"></span>
                                     <button type="button" @click="cardTab = null" class="text-[10px] font-semibold text-slate-400 hover:text-slate-700">✕ Close</button>
                                 </div>
                                 <div x-show="(buckets[cardTab] || []).length === 0" class="py-2 text-center text-[11px] text-slate-400">
-                                    No candidates in this stage.
+                                    No candidates in this bucket.
                                 </div>
                                 <div x-show="(buckets[cardTab] || []).length > 0" class="max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
                                     <template x-for="c in (buckets[cardTab] || [])" :key="c.id">
                                         <div class="flex items-center justify-between gap-2 rounded bg-slate-50 px-2 py-1">
                                             <div class="min-w-0">
                                                 <div class="truncate font-semibold text-slate-900" x-text="c.name"></div>
-                                                <div class="truncate text-[10px] text-slate-500" x-text="(c.phone ? '📞 ' + c.phone : '') + (c.recruiter ? ' · ' + c.recruiter.split(' ')[0] : '')"></div>
+                                                <div class="truncate text-[10px] text-slate-500" x-text="(c.phone ? '📞 ' + c.phone : '') + (c.shared_at && cardTab === 'shared' ? ' · Sent ' + c.shared_at : (c.recruiter ? ' · ' + c.recruiter.split(' ')[0] : ''))"></div>
                                             </div>
                                             <span class="shrink-0 rounded-full bg-violet-50 px-2 py-0.5 text-[9px] font-bold text-violet-700" x-text="c.stage"></span>
                                         </div>

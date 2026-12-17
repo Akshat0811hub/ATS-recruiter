@@ -430,6 +430,9 @@ class DashboardController extends Controller
 
     public function recruiterPerformance(Request $request)
     {
+        $effectiveUser = RecruitmentAccess::effectiveUser() ?? Auth::user();
+        $isSelfRecruiter = $effectiveUser->isRecruiter();
+
         $filters = $request->validate([
             'tab' => ['nullable', 'in:recruiter,interview,revenue,funnel'],
             'period' => ['nullable', 'in:all,today,yesterday,this_week,this_month,last_30_days'],
@@ -440,7 +443,10 @@ class DashboardController extends Controller
         ]);
 
         $activeTab = $filters['tab'] ?? 'recruiter';
-        $period = $filters['period'] ?? 'this_week';
+        if ($isSelfRecruiter && $activeTab === 'revenue') {
+            $activeTab = 'recruiter';
+        }
+        $period = $filters['period'] ?? ($isSelfRecruiter ? 'all' : 'this_week');
 
         $now = Carbon::now('Asia/Kolkata');
         [$startDate, $endDate] = match ($period) {
@@ -452,10 +458,19 @@ class DashboardController extends Controller
             default => [null, null],
         };
 
-        $recruiterId = ! empty($filters['recruiter_id']) ? (int) $filters['recruiter_id'] : null;
-        $teamLeadId = ! empty($filters['team_lead_id']) ? (int) $filters['team_lead_id'] : null;
+        $recruiterId = $isSelfRecruiter
+            ? (int) $effectiveUser->id
+            : (! empty($filters['recruiter_id']) ? (int) $filters['recruiter_id'] : null);
+        $teamLeadId = $isSelfRecruiter
+            ? null
+            : (! empty($filters['team_lead_id']) ? (int) $filters['team_lead_id'] : null);
         $jobId = ! empty($filters['job_id']) ? (int) $filters['job_id'] : null;
         $clientId = ! empty($filters['client_id']) ? (int) $filters['client_id'] : null;
+
+        if ($isSelfRecruiter) {
+            $filters['recruiter_id'] = $recruiterId;
+            unset($filters['team_lead_id']);
+        }
 
         $teamLeadMemberIds = null;
         if ($teamLeadId) {
@@ -587,8 +602,153 @@ class DashboardController extends Controller
         $dropsCount = (clone $joiningsQuery)->where('status', 'did_not_join')->count()
             + ReplacementRecord::when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
                 ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
+                ->when($recruiterId, fn ($q) => $q->whereHas('joiningRecord', fn ($jq) => $jq->where('recruiter_id', $recruiterId)))
+                ->when(! $recruiterId && $teamLeadMemberIds !== null, fn ($q) => $q->whereHas('joiningRecord', fn ($jq) => $jq->whereIn('recruiter_id', $teamLeadMemberIds)))
                 ->when($startDate && $endDate, fn ($q) => $q->whereBetween('created_at', [$startDate, $endDate]))
                 ->count();
+
+        // Detailed Worked-On / Shared vs Not-Shared / In-Process / Job-Wise Breakdown (includes active + soft-deleted rejected)
+        $sharedStages = [
+            'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress',
+            'selected', 'offer_released', 'offer_accepted', 'joining_pending', 'joined', 'client_rejected',
+        ];
+        $inProcessStages = [
+            'screened', 'submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress', 'selected',
+        ];
+        $offeredStages = ['offer_released', 'offer_accepted', 'joining_pending'];
+        $rejectedStages = ['rejected', 'internal_rejected', 'client_rejected', 'withdrawn', 'did_not_join', 'offer_declined'];
+
+        $workedAppsQuery = RecruitmentAccess::scope(CandidateApplication::withTrashed())
+            ->with(['candidate:id,full_name,mobile_number,email,candidate_code', 'jobRequirement:id,job_code,title,client_id', 'client:id,company_name', 'recruiter:id,name'])
+            ->when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
+            ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
+            ->when($startDate && $endDate, function ($q) use ($startDate, $endDate) {
+                $q->where(function ($dq) use ($startDate, $endDate) {
+                    $dq->whereBetween('created_at', [$startDate, $endDate])
+                        ->orWhereBetween('stage_updated_at', [$startDate, $endDate]);
+                });
+            });
+        $applyRecruiterScope($workedAppsQuery, 'recruiter_id');
+        $workedApps = $workedAppsQuery->orderByDesc('stage_updated_at')->orderByDesc('id')->get();
+
+        $appIdsForSubmissions = $workedApps->pluck('id')->all();
+        $submissionMap = $appIdsForSubmissions !== []
+            ? ClientSubmission::whereIn('candidate_application_id', $appIdsForSubmissions)
+                ->orderByDesc('submitted_at')
+                ->get(['candidate_application_id', 'submitted_at', 'client_decision'])
+                ->keyBy('candidate_application_id')
+            : collect();
+
+        $workSummary = [
+            'total_worked' => 0,
+            'shared_with_client' => 0,
+            'not_shared' => 0,
+            'in_process' => 0,
+            'offered' => 0,
+            'joined' => 0,
+            'rejected' => 0,
+        ];
+        $jobBreakdownMap = [];
+        $workedCandidates = [];
+
+        foreach ($workedApps as $app) {
+            $stage = (string) $app->pipeline_stage;
+            $subRecord = $submissionMap->get($app->id);
+            $isRejected = $app->trashed() || in_array($stage, $rejectedStages, true);
+            $isJoined = ! $app->trashed() && $stage === 'joined';
+            $isOffered = ! $app->trashed() && in_array($stage, $offeredStages, true);
+            $isInProcess = ! $isRejected && in_array($stage, $inProcessStages, true);
+            $isShared = $subRecord !== null || in_array($stage, $sharedStages, true);
+            $isNotShared = ! $isShared && ! $isRejected;
+
+            $workSummary['total_worked']++;
+            if ($isShared) {
+                $workSummary['shared_with_client']++;
+            }
+            if ($isNotShared) {
+                $workSummary['not_shared']++;
+            }
+            if ($isInProcess) {
+                $workSummary['in_process']++;
+            }
+            if ($isOffered) {
+                $workSummary['offered']++;
+            }
+            if ($isJoined) {
+                $workSummary['joined']++;
+            }
+            if ($isRejected) {
+                $workSummary['rejected']++;
+            }
+
+            $jId = (int) $app->job_requirement_id;
+            if (! isset($jobBreakdownMap[$jId])) {
+                $jobBreakdownMap[$jId] = [
+                    'job_id' => $jId,
+                    'job_code' => $app->jobRequirement?->job_code ?? 'JOB',
+                    'job_title' => $app->jobRequirement?->title ?? 'Job Opening',
+                    'client_name' => $app->client?->company_name ?? 'Client',
+                    'job_url' => $app->jobRequirement ? route('jobs.show', $app->jobRequirement) : '#',
+                    'worked_on' => 0,
+                    'shared' => 0,
+                    'not_shared' => 0,
+                    'in_process' => 0,
+                    'offered' => 0,
+                    'joined' => 0,
+                    'rejected' => 0,
+                ];
+            }
+            $jobBreakdownMap[$jId]['worked_on']++;
+            if ($isShared) {
+                $jobBreakdownMap[$jId]['shared']++;
+            }
+            if ($isNotShared) {
+                $jobBreakdownMap[$jId]['not_shared']++;
+            }
+            if ($isInProcess) {
+                $jobBreakdownMap[$jId]['in_process']++;
+            }
+            if ($isOffered) {
+                $jobBreakdownMap[$jId]['offered']++;
+            }
+            if ($isJoined) {
+                $jobBreakdownMap[$jId]['joined']++;
+            }
+            if ($isRejected) {
+                $jobBreakdownMap[$jId]['rejected']++;
+            }
+
+            $sharedAt = $subRecord?->submitted_at
+                ? Carbon::parse($subRecord->submitted_at)->timezone('Asia/Kolkata')->format('d M Y')
+                : ($isShared && $app->stage_updated_at ? Carbon::parse($app->stage_updated_at)->timezone('Asia/Kolkata')->format('d M Y') : '');
+
+            $workedCandidates[] = [
+                'app_id' => $app->id,
+                'candidate_name' => $app->candidate?->full_name ?? 'Candidate',
+                'candidate_code' => $app->candidate?->candidate_code ?? '',
+                'phone' => $app->candidate?->mobile_number ?? '',
+                'email' => $app->candidate?->email ?? '',
+                'job_id' => $jId,
+                'job_title' => $app->jobRequirement?->title ?? 'Job Opening',
+                'job_code' => $app->jobRequirement?->job_code ?? '',
+                'job_url' => $app->jobRequirement ? route('jobs.show', $app->jobRequirement) : '#',
+                'client_name' => $app->client?->company_name ?? 'Client',
+                'recruiter_name' => $app->recruiter?->name ?? 'Unassigned',
+                'stage_label' => $isRejected ? 'Rejected / Dropped' : $app->stageLabel(),
+                'is_shared' => $isShared,
+                'is_not_shared' => $isNotShared,
+                'is_in_process' => $isInProcess,
+                'is_offered' => $isOffered,
+                'is_joined' => $isJoined,
+                'is_rejected' => $isRejected,
+                'shared_at' => $sharedAt,
+                'updated_at' => ($app->stage_updated_at ?? $app->created_at)?->timezone('Asia/Kolkata')->format('d M Y') ?? '',
+            ];
+        }
+
+        $jobShareSummary = collect(array_values($jobBreakdownMap))
+            ->sortByDesc('worked_on')
+            ->values();
 
         $interviewsQuery = RecruitmentAccess::query(InterviewRecord::class)
             ->with(['candidate', 'jobRequirement', 'client', 'candidateApplication.recruiter'])
@@ -604,14 +764,16 @@ class DashboardController extends Controller
         $feedbackPendingCount = (clone $interviewsQuery)->whereIn('status', ['scheduled', 'rescheduled'])->count();
 
         // Revenue tab metrics
-        $placements = RecruitmentAccess::query(Placement::class)
-            ->with(['client', 'candidate', 'jobRequirement', 'recruiter'])
-            ->when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
-            ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
-            ->when($recruiterId, fn ($q) => $q->where('recruiter_id', $recruiterId))
-            ->when($startDate && $endDate, fn ($q) => $q->whereBetween('joined_date', [$startDate->toDateString(), $endDate->toDateString()]))
-            ->latest('joined_date')
-            ->get();
+        $placements = $isSelfRecruiter
+            ? collect()
+            : RecruitmentAccess::query(Placement::class)
+                ->with(['client', 'candidate', 'jobRequirement', 'recruiter'])
+                ->when($jobId, fn ($q) => $q->where('job_requirement_id', $jobId))
+                ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
+                ->when($recruiterId, fn ($q) => $q->where('recruiter_id', $recruiterId))
+                ->when($startDate && $endDate, fn ($q) => $q->whereBetween('joined_date', [$startDate->toDateString(), $endDate->toDateString()]))
+                ->latest('joined_date')
+                ->get();
 
         $reportKpis = [
             'pending_internal_screening' => $pendingInternalScreening,
@@ -633,16 +795,41 @@ class DashboardController extends Controller
         ];
 
         $analytics = $this->analyticsService->getExecutiveAnalytics();
-        $teamLeads = User::whereHas('role', fn ($q) => $q->where('slug', 'team_leader'))->where('is_active', true)->orderBy('name')->get(['id', 'name']);
-        $allRecruiters = User::whereHas('role', fn ($q) => $q->whereIn('slug', ['recruiter', 'team_leader']))->where('is_active', true)->orderBy('name')->get(['id', 'name']);
-        $allJobs = RecruitmentAccess::query(JobRequirement::class)->orderByDesc('id')->limit(100)->get(['id', 'job_code', 'title']);
-        $allClients = RecruitmentAccess::query(Client::class)->orderBy('company_name')->get(['id', 'company_name']);
+        $scopedLeaderboard = $isSelfRecruiter
+            ? collect($analytics['recruiter_performance'])
+                ->filter(fn ($row) => (int) ($row['id'] ?? $row['recruiter_id'] ?? 0) === (int) $effectiveUser->id)
+                ->values()
+                ->all()
+            : $analytics['recruiter_performance'];
 
-        return view('dashboard.recruiter-performance', [
+        $teamLeads = $isSelfRecruiter
+            ? collect()
+            : User::whereHas('role', fn ($q) => $q->where('slug', 'team_leader'))->where('is_active', true)->orderBy('name')->get(['id', 'name']);
+        $allRecruiters = $isSelfRecruiter
+            ? collect([$effectiveUser])
+            : User::whereHas('role', fn ($q) => $q->whereIn('slug', ['recruiter', 'team_leader']))->where('is_active', true)->orderBy('name')->get(['id', 'name']);
+        $allJobs = RecruitmentAccess::query(JobRequirement::class)
+            ->when($isSelfRecruiter, fn ($q) => $q->whereHas('assignments', fn ($aq) => $aq->where('recruiter_id', $effectiveUser->id)->where('status', 'active')))
+            ->orderByDesc('id')
+            ->limit(100)
+            ->get(['id', 'job_code', 'title']);
+        $allClients = RecruitmentAccess::query(Client::class)
+            ->when($isSelfRecruiter, fn ($q) => $q->whereIn('id', $allJobs->pluck('id')->isNotEmpty()
+                ? JobRequirement::whereIn('id', $allJobs->pluck('id'))->pluck('client_id')
+                : [0]))
+            ->orderBy('company_name')
+            ->get(['id', 'company_name']);
+
+        return response()->view('dashboard.recruiter-performance', [
+            'isSelfRecruiter' => $isSelfRecruiter,
+            'reportOwnerName' => $effectiveUser->name,
             'activeTab' => $activeTab,
             'period' => $period,
             'filters' => $filters,
             'reportKpis' => $reportKpis,
+            'workSummary' => $workSummary,
+            'jobShareSummary' => $jobShareSummary,
+            'workedCandidates' => $workedCandidates,
             'cvByRecruiter' => $cvByRecruiter,
             'cvTotalForDonut' => $cvTotalForDonut,
             'sourceBreakdown' => $sourceBreakdown,
@@ -653,9 +840,9 @@ class DashboardController extends Controller
             'allRecruiters' => $allRecruiters,
             'allJobs' => $allJobs,
             'allClients' => $allClients,
-            'recruiters' => $analytics['recruiter_performance'],
-            'teams' => $analytics['team_performance'],
-        ]);
+            'recruiters' => $scopedLeaderboard,
+            'teams' => $isSelfRecruiter ? [] : $analytics['team_performance'],
+        ])->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
 
     public function clientPerformance()

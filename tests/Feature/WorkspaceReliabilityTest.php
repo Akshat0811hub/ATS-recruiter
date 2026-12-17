@@ -1147,13 +1147,14 @@ class WorkspaceReliabilityTest extends TestCase
         $this->assertSame($teamLeader->id, $this->recruiter1->fresh()->reporting_manager_id);
         $this->assertNull($this->recruiter2->fresh()->reporting_manager_id);
 
-        // 2. Recruiter dashboard must hide View As, Manage Team, Knowledge Center, Recruiter Report & Admin Settings
+        // 2. Recruiter dashboard exposes My Recruiter Report while hiding View As, Manage Team, Knowledge Center, Client Analytics & Admin Settings
         $recDash = $this->actingAs($this->recruiter1)->get('/dashboard');
         $recDash->assertOk();
+        $recDash->assertSee('My Recruiter Report');
         $recDash->assertDontSee('View As');
         $recDash->assertDontSee('Manage Team');
         $recDash->assertDontSee('Knowledge Center');
-        $recDash->assertDontSee('Recruiter Report');
+        $recDash->assertDontSee('Client Analytics');
         $recDash->assertDontSee('Settings &amp; Access Control', false);
 
         // Recruiter attempting POST /view-as is strictly forbidden
@@ -1975,5 +1976,164 @@ class WorkspaceReliabilityTest extends TestCase
             ])
             ->assertSessionHasErrors(['experiences.0.location', 'gender'])
             ->assertSessionDoesntHaveErrors(['hike_percent', 'experiences.0.until']);
+    }
+
+    public function test_recruiter_can_view_own_recruiter_report_and_job_client_share_counts_with_strict_isolation(): void
+    {
+        $client = Client::create([
+            'company_name' => 'Orbit Tech Solutions',
+            'primary_hr_name' => 'Riya HR',
+            'primary_hr_email' => 'riya@orbittech.example.com',
+            'primary_hr_phone' => '9811122334',
+            'status' => 'active',
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        $job = JobRequirement::create([
+            'client_id' => $client->id,
+            'title' => 'Senior PHP Developer',
+            'openings_count' => 3,
+            'location' => 'Noida',
+            'status' => 'active',
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        JobAssignment::create([
+            'job_requirement_id' => $job->id,
+            'recruiter_id' => $this->recruiter1->id,
+            'assigned_by' => $this->superAdmin->id,
+            'status' => 'active',
+        ]);
+        JobAssignment::create([
+            'job_requirement_id' => $job->id,
+            'recruiter_id' => $this->recruiter2->id,
+            'assigned_by' => $this->superAdmin->id,
+            'status' => 'active',
+        ]);
+
+        // Recruiter 1 works on 3 candidates: 1 shared (submitted), 1 shared+in-process (interview_scheduled), 1 not shared (sourced)
+        $candShared = Candidate::create([
+            'full_name' => 'Aarav Shared Candidate',
+            'mobile_number' => '9811100001',
+            'assigned_recruiter_id' => $this->recruiter1->id,
+            'created_by' => $this->recruiter1->id,
+        ]);
+        $appShared = CandidateApplication::create([
+            'candidate_id' => $candShared->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $client->id,
+            'recruiter_id' => $this->recruiter1->id,
+            'pipeline_stage' => 'submitted',
+            'stage_updated_at' => now(),
+        ]);
+        ClientSubmission::create([
+            'candidate_application_id' => $appShared->id,
+            'candidate_id' => $candShared->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $client->id,
+            'recruiter_id' => $this->recruiter1->id,
+            'snapshot_candidate_name' => $candShared->full_name,
+            'screening_summary' => 'Shared profile with client',
+            'submitted_at' => now(),
+            'client_decision' => 'pending_review',
+        ]);
+
+        $candProcess = Candidate::create([
+            'full_name' => 'Meera Process Candidate',
+            'mobile_number' => '9811100002',
+            'assigned_recruiter_id' => $this->recruiter1->id,
+            'created_by' => $this->recruiter1->id,
+        ]);
+        $appProcess = CandidateApplication::create([
+            'candidate_id' => $candProcess->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $client->id,
+            'recruiter_id' => $this->recruiter1->id,
+            'pipeline_stage' => 'interview_scheduled',
+            'stage_updated_at' => now(),
+        ]);
+        ClientSubmission::create([
+            'candidate_application_id' => $appProcess->id,
+            'candidate_id' => $candProcess->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $client->id,
+            'recruiter_id' => $this->recruiter1->id,
+            'snapshot_candidate_name' => $candProcess->full_name,
+            'screening_summary' => 'Shortlisted for interview',
+            'submitted_at' => now(),
+            'client_decision' => 'interview_requested',
+        ]);
+
+        $candNotShared = Candidate::create([
+            'full_name' => 'Rohan NotShared Candidate',
+            'mobile_number' => '9811100003',
+            'assigned_recruiter_id' => $this->recruiter1->id,
+            'created_by' => $this->recruiter1->id,
+        ]);
+        CandidateApplication::create([
+            'candidate_id' => $candNotShared->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $client->id,
+            'recruiter_id' => $this->recruiter1->id,
+            'pipeline_stage' => 'sourced',
+            'stage_updated_at' => now(),
+        ]);
+
+        // Recruiter 2's candidate must NEVER leak into Recruiter 1's report
+        $candOtherRec = Candidate::create([
+            'full_name' => 'OtherRecruiter Private Candidate',
+            'mobile_number' => '9811100099',
+            'assigned_recruiter_id' => $this->recruiter2->id,
+            'created_by' => $this->recruiter2->id,
+        ]);
+        CandidateApplication::create([
+            'candidate_id' => $candOtherRec->id,
+            'job_requirement_id' => $job->id,
+            'client_id' => $client->id,
+            'recruiter_id' => $this->recruiter2->id,
+            'pipeline_stage' => 'submitted',
+            'stage_updated_at' => now(),
+        ]);
+
+        // 1. Recruiter 1 accesses My Recruiter Report (attempting to query recruiter2's ID is ignored!)
+        $report = $this->actingAs($this->recruiter1)
+            ->get(route('management.recruiter-performance', ['recruiter_id' => $this->recruiter2->id, 'period' => 'all']));
+
+        $report->assertOk()
+            ->assertSee('My Recruiter Report')
+            ->assertSee('Shared with Client')
+            ->assertSee('Not Shared Yet')
+            ->assertSee('Orbit Tech Solutions')
+            ->assertSee('Aarav Shared Candidate')
+            ->assertSee('Meera Process Candidate')
+            ->assertSee('Rohan NotShared Candidate')
+            ->assertDontSee('OtherRecruiter Private Candidate')
+            ->assertDontSee('Revenue Report');
+
+        $workSummary = $report->viewData('workSummary');
+        $this->assertSame(3, $workSummary['total_worked']);
+        $this->assertSame(2, $workSummary['shared_with_client']);
+        $this->assertSame(1, $workSummary['not_shared']);
+        $this->assertSame(2, $workSummary['in_process']);
+
+        // 2. Recruiter is still blocked from agency-wide Client Analytics
+        $this->actingAs($this->recruiter1)
+            ->get(route('management.client-performance'))
+            ->assertForbidden();
+
+        // 3. Jobs listing card & Job Applicant Tracker show Shared vs Not Shared breakdown for that company
+        $this->actingAs($this->recruiter1)
+            ->get(route('jobs.index'))
+            ->assertOk()
+            ->assertSee('My Recruiter Report')
+            ->assertSee('✓ Shared')
+            ->assertSee('⏳ Not Shared');
+
+        $this->actingAs($this->recruiter1)
+            ->get(route('jobs.show', $job))
+            ->assertOk()
+            ->assertSee('Orbit Tech Solutions')
+            ->assertSee('✓ Shared to Company')
+            ->assertSee('⏳ Not Shared Yet');
     }
 }

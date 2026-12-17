@@ -60,7 +60,7 @@
             ['my-work', 'My Daily Work', 'briefcase', 'dashboard.recruiter', 'my-work'],
             ['tasks.index', 'Tasks & Follow-ups', 'check', 'tasks.manage', 'tasks.*'],
             ['calendar', 'Interview Calendar', 'calendar', 'interviews.schedule', 'calendar'],
-            $activeUser?->isRecruiter() ? null : ['management.recruiter-performance', 'Recruiter Report', 'chart', 'reports.view', 'management.recruiter-performance'],
+            ['management.recruiter-performance', $activeUser?->isRecruiter() ? 'My Recruiter Report' : 'Recruiter Report', 'chart', $activeUser?->isRecruiter() ? 'dashboard.recruiter' : 'reports.view', 'management.recruiter-performance'],
             $activeUser?->isRecruiter() ? null : ['management.client-performance', 'Client Analytics', 'chart', 'reports.view', 'management.client-performance'],
             $activeUser?->isRecruiter() ? null : ['reports.index', 'All 18 Operational Reports', 'chart', 'reports.view', 'reports.*'],
             $activeUser?->isSuperAdmin() ? ['admin.teams', 'Teams & Targets', 'users', 'teams.manage', 'admin.teams*'] : null,

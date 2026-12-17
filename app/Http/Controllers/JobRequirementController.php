@@ -65,6 +65,9 @@ class JobRequirementController extends Controller
                 'applications' => fn ($q) => RecruitmentAccess::scope($q)
                     ->with(['candidate:id,full_name,mobile_number', 'recruiter:id,name'])
                     ->orderByDesc('stage_updated_at'),
+                'submissions' => fn ($q) => RecruitmentAccess::scope($q)
+                    ->select(['id', 'job_requirement_id', 'candidate_application_id', 'submitted_at'])
+                    ->orderByDesc('submitted_at'),
             ])
             ->withCount([
                 'applications' => fn ($q) => RecruitmentAccess::scope($q),

@@ -48,12 +48,13 @@ class AuthorizeRecruitmentAccess
             str_starts_with($name, 'joinings.') => 'joinings.manage',
             str_starts_with($name, 'applications.') => 'candidates.view',
             $name === 'reports.export' => 'reports.export',
+            $name === 'management.recruiter-performance' => 'dashboard.recruiter',
             $name === 'reports.index', str_starts_with($name, 'management.') => 'reports.view',
             default => null,
         };
         $actor = RecruitmentAccess::effectiveUser() ?? $request->user();
 
-        if (str_starts_with($name, 'management.')) {
+        if (str_starts_with($name, 'management.') && $name !== 'management.recruiter-performance') {
             abort_unless($actor->hasRole(['super_admin', 'manager', 'team_leader']), 403);
         }
 
@@ -71,6 +72,8 @@ class AuthorizeRecruitmentAccess
             abort_unless($actor->canMovePipelineStages(), 403, 'Your role does not allow moving candidates across pipeline stages.');
         } elseif (in_array($name, ['candidates.show', 'candidates.preview'], true)) {
             abort_unless($actor->hasPermission('candidates.view') || $actor->hasPermission('candidates.create'), 403, 'Your role does not allow viewing candidates.');
+        } elseif ($name === 'management.recruiter-performance') {
+            abort_unless($actor->hasPermission('reports.view') || $actor->hasPermission('dashboard.recruiter'), 403, 'Your role does not allow viewing the Recruiter Report.');
         } elseif ($permission) {
             abort_unless($actor->hasPermission($permission), 403, 'Your role does not allow this action.');
         }
