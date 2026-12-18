@@ -1147,10 +1147,12 @@ class WorkspaceReliabilityTest extends TestCase
         $this->assertSame($teamLeader->id, $this->recruiter1->fresh()->reporting_manager_id);
         $this->assertNull($this->recruiter2->fresh()->reporting_manager_id);
 
-        // 2. Recruiter dashboard exposes My Recruiter Report while hiding View As, Manage Team, Knowledge Center, Client Analytics & Admin Settings
+        // 2. Recruiter dashboard exposes My Recruiter Report action tile while hiding View As, Manage Team, Knowledge Center, Client Analytics & Admin Settings
         $recDash = $this->actingAs($this->recruiter1)->get('/dashboard');
         $recDash->assertOk();
         $recDash->assertSee('My Recruiter Report');
+        $recDash->assertSee('action-tile group', false);
+        $recDash->assertSee(route('management.recruiter-performance'), false);
         $recDash->assertDontSee('View As');
         $recDash->assertDontSee('Manage Team');
         $recDash->assertDontSee('Knowledge Center');

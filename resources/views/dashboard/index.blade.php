@@ -203,12 +203,12 @@
         </a>
         @endif
 
-        @if($user->hasRole(['super_admin', 'manager', 'team_leader']) && $user->hasPermission('reports.view'))
+        @if(($user->hasRole(['super_admin', 'manager', 'team_leader']) && $user->hasPermission('reports.view')) || ($user->isRecruiter() && $user->hasPermission('dashboard.recruiter')))
             <a href="{{ route('management.recruiter-performance') }}" class="action-tile group">
                 <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-fuchsia-100 text-fuchsia-700 transition group-hover:bg-fuchsia-600 group-hover:text-white">
                     <x-icon name="chart" class="size-4" />
                 </span>
-                <span class="truncate">Recruiter Report</span>
+                <span class="truncate">{{ $user->isRecruiter() ? 'My Recruiter Report' : 'Recruiter Report' }}</span>
             </a>
         @endif
 
