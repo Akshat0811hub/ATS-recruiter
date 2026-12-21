@@ -142,20 +142,21 @@
         </div>
     </div>
 
-    <!-- Bulk CSV Import Modal -->
+    <!-- Bulk Candidate Import Modal (CSV, Excel .xlsx, PDF Sheets + Auto Resume Linking) -->
     <div x-show="showImportModal" x-cloak role="dialog" aria-modal="true" aria-label="Import candidates" @keydown.escape.window="showImportModal = false" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
         <div @click.away="showImportModal = false" class="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 text-xs">
             <div class="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-                <h3 class="text-sm font-bold text-slate-900 dark:text-white">Import candidates</h3>
+                <h3 class="text-sm font-bold text-slate-900 dark:text-white">Import candidates (CSV, Excel &amp; PDF)</h3>
                 <button type="button" @click="showImportModal = false" class="text-slate-400">✕</button>
             </div>
-            <p class="mt-3 text-slate-500">Existing candidate profiles are never overwritten silently. Duplicate phone numbers or email addresses are automatically detected and reported.</p>
-            <div class="mt-3">
+            <p class="mt-3 text-slate-500">Upload a <strong>CSV, Excel (.xlsx), TXT, or PDF</strong> candidate record sheet (including IntelloHire exports). Candidate details are auto-filled, <strong>Resume links are downloaded &amp; attached automatically</strong>, and duplicate contacts are safely skipped.</p>
+            <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
                 <a href="{{ route('candidates.import-template') }}" class="text-[#1E40AF] font-semibold hover:underline">⬇ Download CSV template</a>
+                <span class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200">Auto-links Resume PDFs</span>
             </div>
             @if($errors->any() && old('_form') === 'candidate_import')
                 <div class="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-800">
-                    <div class="font-semibold">Unable to import CSV:</div>
+                    <div class="font-semibold">Unable to import candidates:</div>
                     <ul class="mt-1 list-inside list-disc">
                         @foreach($errors->all() as $error)<li>{{ $error }}</li>@endforeach
                     </ul>
@@ -163,9 +164,19 @@
             @endif
             <form method="POST" action="{{ route('candidates.import') }}" enctype="multipart/form-data" class="mt-4 space-y-4">
                 @csrf
+                <input type="hidden" name="_form" value="candidate_import">
                 <div>
-                    <label class="block font-semibold mb-1">Select CSV File *</label>
-                    <input type="hidden" name="_form" value="candidate_import"><input type="file" name="import_file" accept=".csv,.txt" required class="w-full">
+                    <label class="block font-semibold mb-1">Select Candidate Sheet (CSV / XLSX / PDF) *</label>
+                    <input type="file" name="import_file" accept=".csv,.txt,.xlsx,.pdf" required class="w-full rounded-lg border border-slate-300 bg-slate-50 p-2 text-xs">
+                </div>
+                <div>
+                    <label class="block font-semibold mb-1">Attach Imported Candidates to a Job <span class="font-normal text-slate-400">(optional)</span></label>
+                    <select name="job_requirement_id" class="field text-xs">
+                        <option value="">Talent Pool only (no job linked)</option>
+                        @foreach($activeJobs as $job)
+                            <option value="{{ $job->id }}" @selected(old('job_requirement_id') == $job->id)>{{ $job->title }} · {{ $job->client?->company_name }} ({{ $job->job_code }})</option>
+                        @endforeach
+                    </select>
                 </div>
                 <div class="flex justify-end gap-2">
                     <button type="button" @click="showImportModal = false" class="px-3.5 py-2 rounded-lg border border-slate-300">Cancel</button>

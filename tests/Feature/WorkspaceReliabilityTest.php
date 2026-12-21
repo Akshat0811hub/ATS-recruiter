@@ -2138,4 +2138,121 @@ class WorkspaceReliabilityTest extends TestCase
             ->assertSee('✓ Shared to Company')
             ->assertSee('⏳ Not Shared Yet');
     }
+
+    public function test_bulk_import_supports_intellohire_csv_and_pdf_record_sheets_with_auto_resume_linking(): void
+    {
+        $fakeResumePdf = "%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n";
+
+        Http::fake([
+            'https://app.intellohire.com/v2/file/*/resume/Harshit.CV1.pdf*' => Http::response($fakeResumePdf, 200, ['Content-Type' => 'application/pdf']),
+            'https://app.intellohire.com/v2/file/*/resume/SuryaPrakash_AfiliateExecutive_OrbitouchHR.pdf*' => Http::response('Not found', 404),
+            'https://app.intellohire.com/v2/file/*/resume/Sagar_AffiliateExecutive_OrbitouchHR.pdf*' => Http::response($fakeResumePdf, 200, ['Content-Type' => 'application/pdf']),
+        ]);
+
+        // 1. IntelloHire CSV format: parses "1y", "0y 3m", Lakhs CTC ("2.64" -> 264000), downloads & links PDF resume, gracefully handles 404 URL & blocks SSRF
+        $csv = implode("\n", [
+            '"Resume","Profile","Candidate Name","Phone","Email","Total experience","Current ctc","Expected ctc","Notice period","Current location","Last company"',
+            '"https://app.intellohire.com/v2/file/1a5a/resume/Harshit.CV1.pdf?t=abc","Affiliate Executive","HARSHIT PAL SINGH","9560778768","harshitpalsingh2003@gmail.com","1y","2.64","3.60","10","Delhi","TheSecondKey"',
+            '"https://app.intellohire.com/v2/file/83b4/resume/SuryaPrakash_AfiliateExecutive_OrbitouchHR.pdf?t=def","Affiliate Executive","SURYA PRAKASH","8809639465","prakashsurya05932@gmail.com","0y 3m","1.80","2.40","0","Delhi","Vivansh Enterprise"',
+            '"http://127.0.0.1/internal-secret.pdf","Affiliate Executive","SSRF Guard Candidate","9811199887","ssrf.test@example.com","2y","3.00","4.00","15","Noida","SafeCorp"',
+        ]);
+
+        $csvFile = UploadedFile::fake()->createWithContent('intellohire_export.csv', $csv);
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('candidates.import'), [
+                '_form' => 'candidate_import',
+                'import_file' => $csvFile,
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        Http::assertNotSent(fn ($req) => str_contains($req->url(), '127.0.0.1'));
+
+        $harshit = Candidate::where('mobile_number', '9560778768')->firstOrFail();
+        $this->assertSame('HARSHIT PAL SINGH', $harshit->full_name);
+        $this->assertSame('Affiliate Executive', $harshit->current_designation);
+        $this->assertSame('TheSecondKey', $harshit->current_employer);
+        $this->assertEquals(1.0, (float) $harshit->total_experience);
+        $this->assertEquals(264000.0, (float) $harshit->current_ctc);
+        $this->assertEquals(360000.0, (float) $harshit->expected_ctc);
+        $this->assertSame(10, $harshit->notice_period_days);
+        $this->assertSame('Delhi', $harshit->current_location);
+        $this->assertSame('TheSecondKey', $harshit->custom_fields_data['experiences'][0]['company'] ?? null);
+        $this->assertNotNull($harshit->primaryResume);
+        $this->assertSame('Harshit.CV1.pdf', $harshit->primaryResume->original_filename);
+
+        $surya = Candidate::where('mobile_number', '8809639465')->firstOrFail();
+        $this->assertEquals(0.3, (float) $surya->total_experience);
+        $this->assertEquals(180000.0, (float) $surya->current_ctc);
+        $this->assertEquals(240000.0, (float) $surya->expected_ctc);
+        $this->assertSame(0, $surya->notice_period_days);
+        $this->assertNull($surya->primaryResume); // 404 did not block import; external URL preserved
+        $this->assertStringContainsString('SuryaPrakash_AfiliateExecutive_OrbitouchHR.pdf', (string) ($surya->custom_fields_data['external_resume_url'] ?? ''));
+
+        // 2. PDF candidate record sheet import + optional attachment to a Job Requirement
+        $client = Client::create([
+            'company_name' => 'Orbit Client Co',
+            'primary_hr_name' => 'HR',
+            'primary_hr_email' => 'hr@orbitclient.example.com',
+            'primary_hr_phone' => '9800011223',
+            'status' => 'active',
+            'created_by' => $this->superAdmin->id,
+        ]);
+        $job = JobRequirement::create([
+            'client_id' => $client->id,
+            'title' => 'Affiliate Executive',
+            'openings_count' => 2,
+            'location' => 'Delhi',
+            'status' => 'active',
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        $pdfStream = "BT\n/F1 10 Tf\n1 0 0 1 20 750 Tm\n"
+            .'("Resume","Profile","Candidate Name","Phone","Email","Total experience","Current ctc","Expected ctc","Notice period","Current location","Last company") Tj'
+            ."\n0 -16 Td\n"
+            .'("https://app.intellohire.com/v2/file/9c9f/resume/Sagar_AffiliateExecutive_OrbitouchHR.pdf?t=xyz","Affiliate Executive","Sagar","7818978083","ssagar92109@gmail.com","1y","2.40","3.00","0","Faridabad","NDR group") Tj'
+            ."\nET";
+        $compressed = gzcompress($pdfStream);
+        $objects = [
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+            '<< /Length '.strlen($compressed)." /Filter /FlateDecode >>\nstream\n".$compressed."\nendstream",
+        ];
+        $pdfBytes = "%PDF-1.4\n";
+        $xref = "0000000000 65535 f \n";
+        foreach ($objects as $i => $obj) {
+            $xref .= sprintf("%010d 00000 n \n", strlen($pdfBytes));
+            $pdfBytes .= ($i + 1)." 0 obj\n{$obj}\nendobj\n";
+        }
+        $xrefPos = strlen($pdfBytes);
+        $pdfBytes .= 'xref'."\n0 ".(count($objects) + 1)."\n{$xref}trailer\n<< /Size ".(count($objects) + 1)." /Root 1 0 R >>\nstartxref\n{$xrefPos}\n%%EOF\n";
+
+        $pdfFile = UploadedFile::fake()->createWithContent('candidates_sheet.pdf', $pdfBytes);
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('candidates.import'), [
+                '_form' => 'candidate_import',
+                'import_file' => $pdfFile,
+                'job_requirement_id' => $job->id,
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        $sagar = Candidate::where('mobile_number', '7818978083')->firstOrFail();
+        $this->assertSame('Sagar', $sagar->full_name);
+        $this->assertSame('Faridabad', $sagar->current_location);
+        $this->assertSame('NDR group', $sagar->current_employer);
+        $this->assertEquals(240000.0, (float) $sagar->current_ctc);
+        $this->assertEquals(300000.0, (float) $sagar->expected_ctc);
+        $this->assertNotNull($sagar->primaryResume);
+        $this->assertSame('Sagar_AffiliateExecutive_OrbitouchHR.pdf', $sagar->primaryResume->original_filename);
+        $this->assertDatabaseHas('candidate_applications', [
+            'candidate_id' => $sagar->id,
+            'job_requirement_id' => $job->id,
+            'pipeline_stage' => 'sourced',
+        ]);
+    }
 }

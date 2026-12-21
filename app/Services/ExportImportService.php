@@ -3,14 +3,25 @@
 namespace App\Services;
 
 use App\Models\Candidate;
+use App\Models\CandidateApplication;
 use App\Models\CandidateSkill;
 use App\Models\ImportExportLog;
+use App\Models\JobRequirement;
+use App\Models\ResumeVersion;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use ZipArchive;
 
 class ExportImportService
 {
-    public function __construct(private readonly CandidateDuplicateService $duplicateService) {}
+    public function __construct(
+        private readonly CandidateDuplicateService $duplicateService,
+        private readonly StorageManagementService $storageService,
+        private readonly PdfTextExtractor $pdfTextExtractor
+    ) {}
 
     /**
      * Prevent spreadsheet formula injection (=, +, -, @, tab, CR) on exported cell values.
@@ -30,7 +41,7 @@ class ExportImportService
     }
 
     /**
-     * Normalize an imported CSV cell by trimming whitespace and stripping a leading
+     * Normalize an imported cell by trimming whitespace and stripping a leading
      * spreadsheet-protection apostrophe before +, -, =, or @.
      */
     public static function cleanImportedCell(mixed $value): ?string
@@ -49,6 +60,524 @@ class ExportImportService
         }
 
         return trim($str) !== '' ? trim($str) : null;
+    }
+
+    /**
+     * Normalize an import header label into snake_case (e.g. "Candidate Name" -> "candidate_name").
+     */
+    public static function normalizeHeaderKey(string $header): string
+    {
+        $cleaned = strtolower(trim(ltrim($header, "\xEF\xBB\xBF\"' \t\r\n")));
+        $cleaned = preg_replace('/\s+/', '_', $cleaned) ?? $cleaned;
+
+        return trim($cleaned, '_');
+    }
+
+    /**
+     * Extract normalized associative rows from CSV, TXT, XLSX, or PDF candidate record files.
+     *
+     * @return array{headers: list<string>, rows: list<array<string, mixed>>}
+     */
+    public function extractRowsFromImportFile(string $path, string $extension): array
+    {
+        $ext = strtolower($extension);
+
+        return match ($ext) {
+            'xlsx' => $this->extractRowsFromXlsx($path),
+            'pdf' => $this->extractRowsFromPdf($path),
+            default => $this->extractRowsFromDelimitedText($path),
+        };
+    }
+
+    /**
+     * @return array{headers: list<string>, rows: list<array<string, mixed>>}
+     */
+    private function extractRowsFromDelimitedText(string $path): array
+    {
+        $rows = [];
+        $headers = [];
+
+        if (($handle = fopen($path, 'r')) === false) {
+            return ['headers' => [], 'rows' => []];
+        }
+
+        $firstLine = fgets($handle);
+        rewind($handle);
+        $delimiter = ',';
+        if ($firstLine !== false) {
+            $semiCount = substr_count($firstLine, ';');
+            $tabCount = substr_count($firstLine, "\t");
+            $commaCount = substr_count($firstLine, ',');
+            if ($tabCount > $commaCount && $tabCount >= $semiCount) {
+                $delimiter = "\t";
+            } elseif ($semiCount > $commaCount) {
+                $delimiter = ';';
+            }
+        }
+
+        while (($data = fgetcsv($handle, 0, $delimiter, '"', '')) !== false) {
+            if ($headers === []) {
+                $headers = array_values(array_map(fn ($h) => self::normalizeHeaderKey((string) $h), $data));
+
+                continue;
+            }
+            if (count($data) === 1 && trim((string) $data[0]) === '') {
+                continue;
+            }
+            if (count(array_filter($data, fn ($cell) => trim((string) $cell) !== '')) === 0) {
+                continue;
+            }
+            $rowAssoc = [];
+            foreach ($headers as $idx => $key) {
+                if ($key !== '') {
+                    $rowAssoc[$key] = $data[$idx] ?? null;
+                }
+            }
+            $rows[] = $rowAssoc;
+        }
+        fclose($handle);
+
+        return ['headers' => $headers, 'rows' => $rows];
+    }
+
+    /**
+     * Pure-PHP XLSX reader with support for shared strings and clickable cell hyperlinks (e.g. Resume links).
+     *
+     * @return array{headers: list<string>, rows: list<array<string, mixed>>}
+     */
+    private function extractRowsFromXlsx(string $path): array
+    {
+        if (! class_exists(ZipArchive::class)) {
+            return ['headers' => [], 'rows' => []];
+        }
+
+        $zip = new ZipArchive;
+        if ($zip->open($path) !== true) {
+            return ['headers' => [], 'rows' => []];
+        }
+
+        try {
+            $sharedStrings = [];
+            $sharedXml = $zip->getFromName('xl/sharedStrings.xml');
+            if ($sharedXml !== false) {
+                $sst = @simplexml_load_string($sharedXml);
+                if ($sst !== false) {
+                    foreach ($sst->si as $si) {
+                        $text = '';
+                        if (isset($si->t)) {
+                            $text = (string) $si->t;
+                        } elseif (isset($si->r)) {
+                            foreach ($si->r as $run) {
+                                $text .= (string) $run->t;
+                            }
+                        }
+                        $sharedStrings[] = $text;
+                    }
+                }
+            }
+
+            // Read external hyperlink relationships for sheet1 so clickable "Resume" cells resolve to their URLs
+            $relTargets = [];
+            $relsXml = $zip->getFromName('xl/worksheets/_rels/sheet1.xml.rels');
+            if ($relsXml !== false) {
+                $rels = @simplexml_load_string($relsXml);
+                if ($rels !== false) {
+                    foreach ($rels->Relationship as $rel) {
+                        $attrs = $rel->attributes();
+                        $rId = (string) ($attrs['Id'] ?? '');
+                        $target = (string) ($attrs['Target'] ?? '');
+                        if ($rId !== '' && $target !== '') {
+                            $relTargets[$rId] = $target;
+                        }
+                    }
+                }
+            }
+
+            $sheetXml = $zip->getFromName('xl/worksheets/sheet1.xml');
+            if ($sheetXml === false) {
+                return ['headers' => [], 'rows' => []];
+            }
+
+            $sheet = @simplexml_load_string($sheetXml);
+            if ($sheet === false || ! isset($sheet->sheetData)) {
+                return ['headers' => [], 'rows' => []];
+            }
+
+            $cellHyperlinks = [];
+            if (isset($sheet->hyperlinks)) {
+                foreach ($sheet->hyperlinks->hyperlink as $hl) {
+                    $attrs = $hl->attributes();
+                    $ref = strtoupper((string) ($attrs['ref'] ?? ''));
+                    $rAttrs = $hl->attributes('http://schemas.openxmlformats.org/officeDocument/2006/relationships');
+                    $rId = (string) ($rAttrs['id'] ?? '');
+                    if ($ref !== '' && $rId !== '' && isset($relTargets[$rId])) {
+                        $cellHyperlinks[$ref] = $relTargets[$rId];
+                    }
+                }
+            }
+
+            $matrix = [];
+            foreach ($sheet->sheetData->row as $rowNode) {
+                $rowCells = [];
+                foreach ($rowNode->c as $cell) {
+                    $ref = strtoupper((string) ($cell['r'] ?? ''));
+                    $colLetters = preg_replace('/\d+/', '', $ref) ?? '';
+                    $colIdx = $this->xlsxColumnToIndex($colLetters);
+                    $type = (string) ($cell['t'] ?? '');
+
+                    if ($type === 's') {
+                        $value = $sharedStrings[(int) $cell->v] ?? '';
+                    } elseif ($type === 'inlineStr') {
+                        $value = (string) ($cell->is->t ?? '');
+                    } else {
+                        $value = (string) ($cell->v ?? '');
+                    }
+
+                    // Prefer actual hyperlink URL when a cell links out to an http(s) resume file
+                    if ($ref !== '' && isset($cellHyperlinks[$ref]) && preg_match('/^https?:\/\//i', $cellHyperlinks[$ref])) {
+                        $value = $cellHyperlinks[$ref];
+                    }
+
+                    $rowCells[$colIdx] = trim($value);
+                }
+
+                if ($rowCells !== []) {
+                    $maxCol = max(array_keys($rowCells));
+                    $dense = [];
+                    for ($i = 0; $i <= $maxCol; $i++) {
+                        $dense[] = $rowCells[$i] ?? '';
+                    }
+                    if (count(array_filter($dense, fn (string $v): bool => $v !== '')) > 0) {
+                        $matrix[] = $dense;
+                    }
+                }
+            }
+
+            if ($matrix === []) {
+                return ['headers' => [], 'rows' => []];
+            }
+
+            $headers = array_values(array_map(fn (string $h): string => self::normalizeHeaderKey($h), array_shift($matrix)));
+            $rows = [];
+            foreach ($matrix as $data) {
+                $assoc = [];
+                foreach ($headers as $idx => $key) {
+                    if ($key !== '') {
+                        $assoc[$key] = $data[$idx] ?? null;
+                    }
+                }
+                $rows[] = $assoc;
+            }
+
+            return ['headers' => $headers, 'rows' => $rows];
+        } finally {
+            $zip->close();
+        }
+    }
+
+    private function xlsxColumnToIndex(string $letters): int
+    {
+        $index = 0;
+        $letters = strtoupper($letters);
+        for ($i = 0, $len = strlen($letters); $i < $len; $i++) {
+            $index = $index * 26 + (ord($letters[$i]) - ord('A') + 1);
+        }
+
+        return max(0, $index - 1);
+    }
+
+    /**
+     * Extract candidate records from a PDF sheet (CSV-printed PDF, IntelloHire PDF export, or tabular record PDF).
+     * Also captures embedded PDF hyperlink annotations (/URI (https://...)) for clickable resume links.
+     *
+     * @return array{headers: list<string>, rows: list<array<string, mixed>>}
+     */
+    private function extractRowsFromPdf(string $path): array
+    {
+        $rawPdf = file_exists($path) ? (string) file_get_contents($path) : '';
+        $text = $this->pdfTextExtractor->extract($path);
+        $annotationUrls = $this->extractPdfAnnotationUrls($rawPdf);
+
+        $normalized = str_replace(["\r\n", "\r"], "\n", mb_scrub($text));
+        $lines = array_values(array_filter(
+            array_map(fn (string $l): string => trim($l), explode("\n", $normalized)),
+            fn (string $l): bool => $l !== ''
+        ));
+
+        if ($lines === []) {
+            return ['headers' => [], 'rows' => []];
+        }
+
+        // Strategy 1: CSV-formatted text inside the PDF (e.g. "Resume","Profile","Candidate Name","Phone",...)
+        $csvResult = $this->tryParseCsvFromLines($lines);
+        if ($csvResult !== null && ! empty($csvResult['rows'])) {
+            return $csvResult;
+        }
+
+        // Strategy 2: Tabular / record-sheet PDF (extract each candidate anchored by phone + email + URL)
+        return $this->parseTabularCandidatePdf($lines, $annotationUrls);
+    }
+
+    /**
+     * Extract clickable /URI (https://...) links from PDF link annotations.
+     *
+     * @return list<string>
+     */
+    private function extractPdfAnnotationUrls(string $rawPdf): array
+    {
+        if ($rawPdf === '') {
+            return [];
+        }
+
+        $urls = [];
+        if (preg_match_all('/\/URI\s*\(((?:\\\\.|[^\\\\)])+)\)/', $rawPdf, $matches)) {
+            foreach ($matches[1] as $rawUri) {
+                $uri = stripcslashes(trim($rawUri));
+                if (preg_match('/^https?:\/\/\S+/i', $uri)) {
+                    $urls[] = $uri;
+                }
+            }
+        }
+
+        return array_values(array_unique($urls));
+    }
+
+    /**
+     * Reconstruct logical CSV lines from PDF text (handles long URLs wrapped across multiple PDF lines).
+     *
+     * @param  list<string>  $lines
+     * @return array{headers: list<string>, rows: list<array<string, mixed>>}|null
+     */
+    private function tryParseCsvFromLines(array $lines): ?array
+    {
+        $headerLineIdx = null;
+        foreach (array_slice($lines, 0, 12) as $idx => $line) {
+            if (substr_count($line, ',') >= 3 && preg_match('/\b(?:candidate\s+name|full\s+name|name)\b/i', $line) && preg_match('/\b(?:phone|mobile)\b/i', $line)) {
+                $headerLineIdx = $idx;
+                break;
+            }
+        }
+
+        if ($headerLineIdx === null) {
+            return null;
+        }
+
+        // Reassemble lines where quotes or long URLs were split across line breaks by PDF page width
+        $logicalLines = [];
+        $buffer = '';
+        for ($i = $headerLineIdx; $i < count($lines); $i++) {
+            $piece = $lines[$i];
+            if ($buffer === '') {
+                $buffer = $piece;
+            } else {
+                // Join without space if previous line ended mid-URL/token, otherwise keep single space
+                $joiner = preg_match('/[\/=\-_?&.%A-Za-z0-9]$/', $buffer) && preg_match('/^[\/=\-_?&.%A-Za-z0-9"]+/', $piece) && str_contains($buffer, 'http')
+                    ? ''
+                    : ' ';
+                $buffer .= $joiner.$piece;
+            }
+
+            // Line is balanced when double-quotes are even and it has enough columns
+            if (substr_count($buffer, '"') % 2 === 0 && substr_count($buffer, ',') >= 2) {
+                $logicalLines[] = $buffer;
+                $buffer = '';
+            }
+        }
+        if ($buffer !== '' && substr_count($buffer, ',') >= 2) {
+            $logicalLines[] = $buffer;
+        }
+
+        if (count($logicalLines) < 2) {
+            return null;
+        }
+
+        $headerCells = str_getcsv($logicalLines[0], ',', '"', '');
+        $headers = array_values(array_map(fn ($h) => self::normalizeHeaderKey((string) $h), $headerCells));
+
+        $rows = [];
+        for ($i = 1; $i < count($logicalLines); $i++) {
+            $cells = str_getcsv($logicalLines[$i], ',', '"', '');
+            if (count(array_filter($cells, fn ($c) => trim((string) $c) !== '')) === 0) {
+                continue;
+            }
+            $assoc = [];
+            foreach ($headers as $colIdx => $key) {
+                if ($key !== '') {
+                    $assoc[$key] = $cells[$colIdx] ?? null;
+                }
+            }
+            $rows[] = $assoc;
+        }
+
+        return ['headers' => $headers, 'rows' => $rows];
+    }
+
+    /**
+     * Parse non-CSV tabular PDF candidate sheets (e.g. IntelloHire / Excel-exported PDFs).
+     *
+     * @param  list<string>  $lines
+     * @param  list<string>  $annotationUrls
+     * @return array{headers: list<string>, rows: list<array<string, mixed>>}
+     */
+    private function parseTabularCandidatePdf(array $lines, array $annotationUrls): array
+    {
+        $fullText = implode("\n", $lines);
+        $resumeUrlsInText = [];
+        if (preg_match_all('/https?:\/\/[^\s,"\']+/i', $fullText, $urlMatches)) {
+            $resumeUrlsInText = array_values(array_unique($urlMatches[0]));
+        }
+        $allResumeUrls = $resumeUrlsInText !== [] ? $resumeUrlsInText : $annotationUrls;
+
+        // Group lines into candidate chunks whenever a 10-digit Indian phone number or email appears
+        $records = [];
+        $current = [];
+        $currentHasPhone = false;
+        foreach ($lines as $line) {
+            // Skip pure table header lines
+            if (preg_match('/^(?:resume|s\.?no\.?|#)\b/i', $line) && preg_match('/\b(?:candidate\s+name|full\s+name|phone|mobile|email)\b/i', $line)) {
+                continue;
+            }
+
+            $lineHasPhone = preg_match('/(?<![\d+])(?:\+?91[\h\-]*)?([6-9]\d{9})(?!\d)/', $line) === 1;
+            $lineStartsUrl = preg_match('/^https?:\/\//i', $line) === 1;
+
+            if (($lineStartsUrl && $current !== [] && $currentHasPhone) || ($lineHasPhone && $currentHasPhone)) {
+                $records[] = implode(' | ', $current);
+                $current = [$line];
+                $currentHasPhone = $lineHasPhone;
+            } else {
+                $current[] = $line;
+                if ($lineHasPhone) {
+                    $currentHasPhone = true;
+                }
+            }
+        }
+        if ($current !== [] && $currentHasPhone) {
+            $records[] = implode(' | ', $current);
+        }
+
+        $knownCities = [
+            'Delhi', 'New Delhi', 'Noida', 'Greater Noida', 'Gurgaon', 'Gurugram', 'Faridabad', 'Ghaziabad',
+            'Mumbai', 'Navi Mumbai', 'Thane', 'Pune', 'Bengaluru', 'Bangalore', 'Hyderabad', 'Chennai',
+            'Kolkata', 'Ahmedabad', 'Surat', 'Vadodara', 'Jaipur', 'Chandigarh', 'Mohali', 'Panchkula',
+            'Lucknow', 'Kanpur', 'Indore', 'Bhopal', 'Nagpur', 'Nashik', 'Coimbatore', 'Kochi',
+            'Patna', 'Ranchi', 'Bhubaneswar', 'Dehradun', 'Hisar', 'Rohtak', 'Panipat', 'Sonipat', 'Bhiwadi', 'Rewari',
+        ];
+        $cityPattern = '/\b('.implode('|', array_map(fn (string $c): string => preg_quote($c, '/'), $knownCities)).')\b/i';
+
+        $rows = [];
+        foreach ($records as $idx => $chunk) {
+            $phone = null;
+            if (preg_match('/(?<![\d+])(?:\+?91[\h\-]*)?([6-9]\d{9})(?!\d)/', $chunk, $pm)) {
+                $phone = $pm[1];
+            }
+            if ($phone === null) {
+                continue;
+            }
+
+            $email = null;
+            if (preg_match('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', $chunk, $em)) {
+                $email = strtolower($em[0]);
+            }
+
+            $resumeUrl = null;
+            if (preg_match('/https?:\/\/[^\s|,"\']+/i', $chunk, $um)) {
+                $resumeUrl = $um[0];
+            } elseif (isset($allResumeUrls[$idx])) {
+                $resumeUrl = $allResumeUrls[$idx];
+            }
+
+            $expRaw = null;
+            if (preg_match('/\b(\d{1,2}\s*y(?:rs?|ears?)?(?:\s*\d{1,2}\s*m(?:os?|onths?)?)?|\d{1,2}\s*m(?:os?|onths?))\b/i', $chunk, $xm)) {
+                $expRaw = trim($xm[1]);
+            }
+
+            $currentCtc = null;
+            $expectedCtc = null;
+            if (preg_match_all('/(?<![\d.])(\d{1,2}\.\d{1,2})(?![\d.])/', $chunk, $ctcMatches) && count($ctcMatches[1]) >= 1) {
+                $currentCtc = $ctcMatches[1][0];
+                $expectedCtc = $ctcMatches[1][1] ?? null;
+            }
+
+            $notice = null;
+            if ($expectedCtc !== null && preg_match('/'.preg_quote($expectedCtc, '/').'\s*[|,\s]+\s*(\d{1,3})\b/', $chunk, $nm)) {
+                $notice = $nm[1];
+            } elseif (preg_match('/\b(\d{1,3})\s*days?\b/i', $chunk, $nm)) {
+                $notice = $nm[1];
+            }
+
+            $location = null;
+            if (preg_match($cityPattern, $chunk, $lm)) {
+                $location = $lm[1];
+            }
+
+            // Strip extracted tokens to cleanly pick Name, Profile, and Last Company
+            $stripped = preg_replace([
+                '/https?:\/\/[^\s|,"\']+/i',
+                '/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i',
+                '/(?:\+?91[\h\-]*)?[6-9]\d{9}/',
+            ], ' | ', $chunk) ?? $chunk;
+
+            $segments = array_values(array_filter(
+                array_map(fn (string $s): string => trim($s, " \t\n\r\0\x0B|,-"), preg_split('/\s*\|\s*/', $stripped) ?: []),
+                fn (string $s): bool => $s !== '' && ! preg_match('/^(?:resume|download|view)$/i', $s)
+            ));
+
+            $name = null;
+            $profile = null;
+            $company = null;
+            foreach ($segments as $seg) {
+                if ($location !== null && strcasecmp($seg, $location) === 0) {
+                    continue;
+                }
+                if ($expRaw !== null && strcasecmp($seg, $expRaw) === 0) {
+                    continue;
+                }
+                if (is_numeric($seg)) {
+                    continue;
+                }
+
+                // Prefer uppercase/title-case 1–4 word alphabetic segment as Candidate Name
+                if ($name === null && preg_match('/^[A-Za-z]+(?:\s+[A-Za-z]+){0,3}$/', $seg) && ! preg_match('/\b(?:executive|manager|engineer|developer|analyst|associate|intern|lead|specialist|consultant|recruiter|officer|pvt|ltd|limited|group|technologies|solutions|enterprise|services)\b/i', $seg)) {
+                    $name = $seg === strtoupper($seg) ? mb_convert_case($seg, MB_CASE_TITLE) : $seg;
+                } elseif ($profile === null && preg_match('/\b(?:executive|manager|engineer|developer|analyst|associate|intern|lead|specialist|consultant|recruiter|officer|coordinator|sales|hr|marketing|operations|affiliate)\b/i', $seg)) {
+                    $profile = $seg;
+                } elseif ($company === null) {
+                    $company = $seg;
+                }
+            }
+
+            // Fallback name from email local part if PDF columns were tightly concatenated
+            if ($name === null && $email !== null) {
+                $local = preg_replace('/\d+/', ' ', (string) strstr($email, '@', true)) ?? '';
+                $local = trim(preg_replace('/[^A-Za-z]+/', ' ', $local) ?? '');
+                if ($local !== '') {
+                    $name = mb_convert_case($local, MB_CASE_TITLE);
+                }
+            }
+
+            if ($name !== null) {
+                $rows[] = [
+                    'resume' => $resumeUrl,
+                    'profile' => $profile,
+                    'candidate_name' => $name,
+                    'phone' => $phone,
+                    'email' => $email,
+                    'total_experience' => $expRaw,
+                    'current_ctc' => $currentCtc,
+                    'expected_ctc' => $expectedCtc,
+                    'notice_period' => $notice,
+                    'current_location' => $location,
+                    'last_company' => $company,
+                ];
+            }
+        }
+
+        $headers = $rows !== []
+            ? ['resume', 'profile', 'candidate_name', 'phone', 'email', 'total_experience', 'current_ctc', 'expected_ctc', 'notice_period', 'current_location', 'last_company']
+            : [];
+
+        return ['headers' => $headers, 'rows' => $rows];
     }
 
     /**
@@ -89,28 +618,137 @@ class ExportImportService
     }
 
     /**
-     * Process candidate CSV rows in memory-safe batches for shared hosting.
-     * Never overwrites existing candidates silently; skips and flags duplicates and invalid rows.
+     * Parse human-friendly experience strings ("1y", "0y 3m", "2 yrs 6 mos", "5.5", "Fresher").
+     * Returns float on valid value, null on empty, or false on invalid non-numeric text.
      */
-    public function importCandidatesFromRows(array $rows, string $fileName = 'candidates_import.csv'): ImportExportLog
+    public static function parseExperienceValue(?string $raw): float|false|null
     {
+        if ($raw === null || trim($raw) === '') {
+            return null;
+        }
+
+        $clean = trim($raw);
+        if (is_numeric($clean)) {
+            $val = (float) $clean;
+
+            return $val >= 0 && $val <= 60 ? round($val, 1) : false;
+        }
+
+        if (preg_match('/^(?:fresher|nil|none|n\/a|-)$/i', $clean)) {
+            return 0.0;
+        }
+
+        // "1y", "0y 3m", "2 yrs 6 months", "1.5 years"
+        if (preg_match('/^(?:(\d{1,2}(?:\.\d+)?)\s*(?:y(?:rs?|ears?)?))?(?:\s*(?:and|&)?\s*(\d{1,2})\s*(?:m(?:os?|onths?)?))?$/i', $clean, $m)
+            && (($m[1] ?? '') !== '' || ($m[2] ?? '') !== '')) {
+            $years = (float) ($m[1] !== '' ? $m[1] : 0) + ((int) ($m[2] ?? 0) / 12);
+
+            return $years >= 0 && $years <= 60 ? round($years, 1) : false;
+        }
+
+        return false;
+    }
+
+    /**
+     * Parse CTC values in either full INR ("450000") or Lakhs ("2.64", "3.60 LPA", "Rs. 4.5 Lacs").
+     * Values strictly between 0 and 100 (or tagged LPA/Lacs/Lakhs) are converted to annual INR.
+     */
+    public static function parseCtcValue(?string $raw): float|false|null
+    {
+        if ($raw === null || trim($raw) === '') {
+            return null;
+        }
+
+        $clean = trim($raw);
+        if (preg_match('/^(?:nil|none|n\/a|-)$/i', $clean)) {
+            return null;
+        }
+
+        $explicitLakhs = preg_match('/\b(?:lpa|lacs?|lakhs?|l\/a)\b/i', $clean) === 1;
+        $stripped = preg_replace('/(?:₹|rs\.?|inr|lpa|lacs?|lakhs?|l\/a|per\s+annum|p\.?a\.?|\/year|\/yr|,|\s)/i', '', $clean) ?? '';
+
+        if ($stripped === '' || ! is_numeric($stripped)) {
+            return false;
+        }
+
+        $val = (float) $stripped;
+        if ($val < 0) {
+            return false;
+        }
+
+        if ($explicitLakhs || ($val > 0 && $val < 100)) {
+            return round($val * 100000, 2);
+        }
+
+        return round($val, 2);
+    }
+
+    /**
+     * Parse notice period strings ("10", "0", "30 days", "Immediate", "2 months", "2 weeks").
+     */
+    public static function parseNoticePeriodValue(?string $raw): int|false|null
+    {
+        if ($raw === null || trim($raw) === '') {
+            return null;
+        }
+
+        $clean = trim($raw);
+        if (is_numeric($clean)) {
+            $val = (int) round((float) $clean);
+
+            return $val >= 0 && $val <= 365 ? $val : false;
+        }
+
+        if (preg_match('/^(?:immediate(?:ly)?(?:\s+joiner)?|now|0\s*days?|nil|none)$/i', $clean)) {
+            return 0;
+        }
+
+        if (preg_match('/^(\d{1,3})\s*(days?|d|weeks?|w|months?|mos?|m)$/i', $clean, $m)) {
+            $qty = (int) $m[1];
+            $unit = strtolower($m[2][0]);
+            $days = match ($unit) {
+                'm' => $qty * 30,
+                'w' => $qty * 7,
+                default => $qty,
+            };
+
+            return $days >= 0 && $days <= 365 ? $days : false;
+        }
+
+        return false;
+    }
+
+    /**
+     * Process candidate import rows in memory-safe batches for shared hosting.
+     * Supports IntelloHire & standard headers, auto-downloads & links remote Resume PDFs,
+     * never overwrites existing candidates silently, and optionally attaches imported candidates to a job.
+     */
+    public function importCandidatesFromRows(
+        array $rows,
+        string $fileName = 'candidates_import.csv',
+        ?int $jobRequirementId = null
+    ): ImportExportLog {
         $totalRows = count($rows);
         $processed = 0;
         $duplicates = 0;
         $failed = 0;
+        $resumesLinked = 0;
         $errors = [];
+
+        $targetJob = $jobRequirementId ? JobRequirement::find($jobRequirementId) : null;
+        $actorId = Auth::id();
 
         DB::beginTransaction();
         try {
             foreach ($rows as $index => $row) {
                 $rowNumber = $index + 2; // Account for header row
                 $fullName = self::cleanImportedCell($row['full_name'] ?? $row['candidate_name'] ?? $row['name'] ?? null);
-                $mobile = self::cleanImportedCell($row['mobile_number'] ?? $row['mobile'] ?? $row['phone'] ?? $row['phone_number'] ?? null);
-                $email = self::cleanImportedCell($row['email'] ?? $row['email_address'] ?? null);
+                $mobile = self::cleanImportedCell($row['mobile_number'] ?? $row['mobile'] ?? $row['phone'] ?? $row['phone_number'] ?? $row['contact'] ?? $row['contact_number'] ?? null);
+                $email = self::cleanImportedCell($row['email'] ?? $row['email_address'] ?? $row['email_id'] ?? null);
 
                 if ($fullName === null || $mobile === null) {
                     $failed++;
-                    $errors[] = "Row {$rowNumber}: Missing required full_name or mobile_number.";
+                    $errors[] = "Row {$rowNumber}: Missing required candidate name or phone number.";
 
                     continue;
                 }
@@ -122,23 +760,29 @@ class ExportImportService
                     continue;
                 }
 
-                $totalExpRaw = self::cleanImportedCell($row['total_experience'] ?? $row['total_experience_(yrs)'] ?? null);
+                $totalExpRaw = self::cleanImportedCell($row['total_experience'] ?? $row['total_experience_(yrs)'] ?? $row['experience'] ?? $row['exp'] ?? null);
                 $relevantExpRaw = self::cleanImportedCell($row['relevant_experience'] ?? $row['relevant_experience_(yrs)'] ?? null);
-                $currentCtcRaw = self::cleanImportedCell($row['current_ctc'] ?? null);
-                $expectedCtcRaw = self::cleanImportedCell($row['expected_ctc'] ?? null);
-                $noticeDaysRaw = self::cleanImportedCell($row['notice_period_days'] ?? $row['notice_period_(days)'] ?? null);
+                $currentCtcRaw = self::cleanImportedCell($row['current_ctc'] ?? $row['current_salary'] ?? $row['current_ctc_(lpa)'] ?? $row['current_ctc_(lacs)'] ?? null);
+                $expectedCtcRaw = self::cleanImportedCell($row['expected_ctc'] ?? $row['expected_salary'] ?? $row['expected_ctc_(lpa)'] ?? $row['expected_ctc_(lacs)'] ?? null);
+                $noticeDaysRaw = self::cleanImportedCell($row['notice_period_days'] ?? $row['notice_period_(days)'] ?? $row['notice_period'] ?? $row['notice'] ?? null);
+
+                $parsedTotalExp = self::parseExperienceValue($totalExpRaw);
+                $parsedRelExp = self::parseExperienceValue($relevantExpRaw);
+                $parsedCurrentCtc = self::parseCtcValue($currentCtcRaw);
+                $parsedExpectedCtc = self::parseCtcValue($expectedCtcRaw);
+                $parsedNoticeDays = self::parseNoticePeriodValue($noticeDaysRaw);
 
                 $numericValid = true;
                 foreach ([
-                    'total_experience' => $totalExpRaw,
-                    'relevant_experience' => $relevantExpRaw,
-                    'current_ctc' => $currentCtcRaw,
-                    'expected_ctc' => $expectedCtcRaw,
-                    'notice_period_days' => $noticeDaysRaw,
-                ] as $fieldLabel => $rawVal) {
-                    if ($rawVal !== null && (! is_numeric($rawVal) || (float) $rawVal < 0)) {
+                    'total_experience' => $parsedTotalExp,
+                    'relevant_experience' => $parsedRelExp,
+                    'current_ctc' => $parsedCurrentCtc,
+                    'expected_ctc' => $parsedExpectedCtc,
+                    'notice_period_days' => $parsedNoticeDays,
+                ] as $fieldLabel => $parsedVal) {
+                    if ($parsedVal === false) {
                         $failed++;
-                        $errors[] = "Row {$rowNumber}: {$fieldLabel} must be a non-negative number.";
+                        $errors[] = "Row {$rowNumber}: {$fieldLabel} has an invalid value.";
                         $numericValid = false;
                         break;
                     }
@@ -159,33 +803,54 @@ class ExportImportService
                 $consentInput = strtolower((string) (self::cleanImportedCell($row['consent_status'] ?? null) ?? 'pending'));
                 $consentStatus = in_array($consentInput, ['granted', 'pending', 'withdrawn'], true) ? $consentInput : 'pending';
 
-                $totalExperience = $totalExpRaw !== null ? (float) $totalExpRaw : 0.0;
-                $relevantExperience = $relevantExpRaw !== null ? (float) $relevantExpRaw : $totalExperience;
+                $totalExperience = $parsedTotalExp !== null ? $parsedTotalExp : 0.0;
+                $relevantExperience = $parsedRelExp !== null ? $parsedRelExp : $totalExperience;
+
+                $employer = self::cleanImportedCell($row['current_employer'] ?? $row['last_company'] ?? $row['current_company'] ?? $row['company'] ?? $row['company_name'] ?? null);
+                $designation = self::cleanImportedCell($row['current_designation'] ?? $row['profile'] ?? $row['designation'] ?? $row['role'] ?? $row['job_title'] ?? $row['title'] ?? null);
+                $location = self::cleanImportedCell($row['current_location'] ?? $row['location'] ?? $row['city'] ?? $row['current_city'] ?? null);
+                $preferredLocation = self::cleanImportedCell($row['preferred_location'] ?? $row['looking_for_jobs_in'] ?? $row['preferred_city'] ?? null);
+                $resumeUrl = self::cleanImportedCell($row['resume'] ?? $row['resume_url'] ?? $row['resume_link'] ?? $row['cv'] ?? $row['cv_url'] ?? $row['cv_link'] ?? null);
+
+                $customFieldsData = [];
+                if ($employer !== null || $designation !== null) {
+                    $customFieldsData['experiences'] = [[
+                        'company' => $employer ?? '',
+                        'title' => $designation ?? '',
+                        'location' => $location ?? '',
+                        'from' => '',
+                        'until' => '',
+                    ]];
+                }
+                if ($resumeUrl !== null && preg_match('/^https?:\/\//i', $resumeUrl)) {
+                    $customFieldsData['external_resume_url'] = $resumeUrl;
+                }
 
                 $candidate = Candidate::create([
                     'full_name' => $fullName,
                     'mobile_number' => $mobile,
                     'alternate_number' => self::cleanImportedCell($row['alternate_number'] ?? null),
                     'email' => $email,
-                    'current_location' => self::cleanImportedCell($row['current_location'] ?? null),
-                    'preferred_location' => self::cleanImportedCell($row['preferred_location'] ?? null),
+                    'current_location' => $location,
+                    'preferred_location' => $preferredLocation,
                     'country' => self::cleanImportedCell($row['country'] ?? null) ?? 'India',
-                    'current_employer' => self::cleanImportedCell($row['current_employer'] ?? null),
-                    'current_designation' => self::cleanImportedCell($row['current_designation'] ?? null),
+                    'current_employer' => $employer,
+                    'current_designation' => $designation,
                     'total_experience' => $totalExperience,
                     'relevant_experience' => $relevantExperience,
-                    'qualifications' => self::cleanImportedCell($row['qualifications'] ?? null),
+                    'qualifications' => self::cleanImportedCell($row['qualifications'] ?? $row['education'] ?? null),
                     'industry' => self::cleanImportedCell($row['industry'] ?? null),
-                    'current_ctc' => $currentCtcRaw !== null ? (float) $currentCtcRaw : null,
-                    'expected_ctc' => $expectedCtcRaw !== null ? (float) $expectedCtcRaw : null,
+                    'current_ctc' => $parsedCurrentCtc,
+                    'expected_ctc' => $parsedExpectedCtc,
                     'currency' => self::cleanImportedCell($row['currency'] ?? null) ?? 'INR',
-                    'notice_period_days' => $noticeDaysRaw !== null ? (int) round((float) $noticeDaysRaw) : null,
-                    'source' => self::cleanImportedCell($row['source'] ?? null) ?? 'CSV Bulk Import',
+                    'notice_period_days' => $parsedNoticeDays,
+                    'source' => self::cleanImportedCell($row['source'] ?? null) ?? 'Bulk Import',
                     'consent_status' => $consentStatus,
                     'consent_recorded_at' => $consentStatus === 'granted' ? now() : null,
-                    'assigned_recruiter_id' => Auth::id(),
-                    'created_by' => Auth::id(),
+                    'assigned_recruiter_id' => $actorId,
+                    'created_by' => $actorId,
                     'remarks' => self::cleanImportedCell($row['remarks'] ?? null),
+                    'custom_fields_data' => $customFieldsData !== [] ? $customFieldsData : null,
                 ]);
 
                 if (! empty($row['skills'])) {
@@ -204,13 +869,38 @@ class ExportImportService
                     }
                 }
 
+                if ($resumeUrl !== null && preg_match('/^https?:\/\//i', $resumeUrl)) {
+                    $attached = $this->attachResumeFromUrl($candidate, $resumeUrl);
+                    if ($attached) {
+                        $resumesLinked++;
+                    } else {
+                        $errors[] = "Row {$rowNumber} ({$fullName}): Candidate imported, but resume URL could not be downloaded automatically (link saved on profile).";
+                    }
+                }
+
+                if ($targetJob !== null) {
+                    CandidateApplication::firstOrCreate(
+                        [
+                            'candidate_id' => $candidate->id,
+                            'job_requirement_id' => $targetJob->id,
+                        ],
+                        [
+                            'client_id' => $targetJob->client_id,
+                            'recruiter_id' => $actorId,
+                            'pipeline_stage' => 'sourced',
+                            'is_active' => true,
+                            'stage_updated_at' => now(),
+                        ]
+                    );
+                }
+
                 $processed++;
             }
 
             $log = ImportExportLog::create([
                 'operation_type' => 'import',
                 'entity_type' => 'candidates',
-                'user_id' => Auth::id(),
+                'user_id' => $actorId,
                 'file_name' => $fileName,
                 'total_rows' => $totalRows,
                 'processed_rows' => $processed,
@@ -220,10 +910,13 @@ class ExportImportService
                 'status' => ($failed > 0 || $duplicates > 0) ? 'completed_with_warnings' : 'completed',
             ]);
 
+            $log->setAttribute('resumes_linked', $resumesLinked);
+
             AuditService::log('candidates.imported', $log, $log->id, null, [
                 'file_name' => $fileName,
                 'total_rows' => $totalRows,
                 'processed_rows' => $processed,
+                'resumes_linked' => $resumesLinked,
                 'duplicate_rows' => $duplicates,
                 'failed_rows' => $failed,
             ]);
@@ -235,5 +928,135 @@ class ExportImportService
             DB::rollBack();
             throw $e;
         }
+    }
+
+    /**
+     * Safely download a remote resume file (SSRF-guarded) and attach it as the candidate's primary ResumeVersion.
+     */
+    private function attachResumeFromUrl(Candidate $candidate, string $url): bool
+    {
+        if (! $this->isSafeRemoteUrl($url)) {
+            return false;
+        }
+
+        $tmpPath = null;
+
+        try {
+            $response = Http::timeout(10)
+                ->connectTimeout(5)
+                ->withHeaders(['User-Agent' => 'OrbiTouch-ATS/1.0'])
+                ->get($url);
+
+            if (! $response->successful()) {
+                return false;
+            }
+
+            $body = $response->body();
+            $maxBytes = min(10 * 1024 * 1024, max(5 * 1024 * 1024, $this->storageService->getMaxFileUploadBytes()));
+            if ($body === '' || strlen($body) > $maxBytes) {
+                return false;
+            }
+
+            // Never save HTML login/404 pages as resumes
+            $head = strtolower(ltrim(substr($body, 0, 512)));
+            if (str_starts_with($head, '<!doctype html') || str_starts_with($head, '<html') || str_starts_with($head, '<?php')) {
+                return false;
+            }
+
+            $pathPart = (string) parse_url($url, PHP_URL_PATH);
+            $filename = rawurldecode(basename($pathPart));
+            $contentDisposition = (string) $response->header('Content-Disposition');
+            if ($contentDisposition !== '' && preg_match('/filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?/i', $contentDisposition, $cdm)) {
+                $filename = rawurldecode(trim($cdm[1], "\"' "));
+            }
+
+            $ext = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
+            $contentType = strtolower(trim(explode(';', (string) $response->header('Content-Type'))[0]));
+            if ($ext === '' || ! in_array($ext, ['pdf', 'doc', 'docx', 'rtf', 'txt'], true)) {
+                $ext = match (true) {
+                    str_starts_with($body, '%PDF-') || $contentType === 'application/pdf' => 'pdf',
+                    str_contains($contentType, 'wordprocessingml') => 'docx',
+                    $contentType === 'application/msword' => 'doc',
+                    str_contains($contentType, 'rtf') => 'rtf',
+                    $contentType === 'text/plain' => 'txt',
+                    default => '',
+                };
+            }
+
+            if ($ext === '') {
+                return false;
+            }
+
+            $baseName = pathinfo($filename, PATHINFO_FILENAME);
+            $safeName = ($baseName !== '' ? preg_replace('/[^A-Za-z0-9._\- ]+/', '_', $baseName) : Str::slug($candidate->full_name).'_resume').'.'.$ext;
+
+            $tmpPath = tempnam(sys_get_temp_dir(), 'ats_imp_res_');
+            if ($tmpPath === false) {
+                return false;
+            }
+            file_put_contents($tmpPath, $body);
+
+            $mime = match ($ext) {
+                'pdf' => 'application/pdf',
+                'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                'doc' => 'application/msword',
+                'rtf' => 'application/rtf',
+                default => 'text/plain',
+            };
+
+            $uploaded = new UploadedFile($tmpPath, $safeName, $mime, null, true);
+            $storageRecord = $this->storageService->storePrivateFile($uploaded, 'resume', Candidate::class, $candidate->id);
+
+            ResumeVersion::create([
+                'candidate_id' => $candidate->id,
+                'version_number' => 1,
+                'storage_record_id' => $storageRecord->id,
+                'original_filename' => $safeName,
+                'mime_type' => $storageRecord->mime_type,
+                'file_size_bytes' => $storageRecord->size_bytes,
+                'sha256_checksum' => $storageRecord->sha256_checksum,
+                'is_primary' => true,
+                'uploaded_by' => Auth::id(),
+                'notes' => 'Auto-linked from bulk import URL',
+            ]);
+
+            $candidate->update(['primary_resume_checksum' => $storageRecord->sha256_checksum]);
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        } finally {
+            if ($tmpPath && file_exists($tmpPath)) {
+                @unlink($tmpPath);
+            }
+        }
+    }
+
+    /**
+     * Guard against SSRF: only allow public http(s) URLs, never localhost / private / link-local IP ranges.
+     */
+    private function isSafeRemoteUrl(string $url): bool
+    {
+        if (! filter_var($url, FILTER_VALIDATE_URL)) {
+            return false;
+        }
+
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+        $host = strtolower((string) parse_url($url, PHP_URL_HOST));
+
+        if (! in_array($scheme, ['http', 'https'], true) || $host === '' || $host === 'localhost' || str_ends_with($host, '.local') || str_ends_with($host, '.internal')) {
+            return false;
+        }
+
+        if (filter_var($host, FILTER_VALIDATE_IP)) {
+            return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+        }
+
+        $ip = @gethostbyname($host);
+        if ($ip !== $host && filter_var($ip, FILTER_VALIDATE_IP)) {
+            return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+        }
+
+        return true;
     }
 }

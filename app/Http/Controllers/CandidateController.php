@@ -1080,73 +1080,51 @@ class CandidateController extends Controller
 
     public function import(Request $request)
     {
-        $maxKb = $this->storageService->getMaxFileUploadKb();
+        $maxKb = max(10240, $this->storageService->getMaxFileUploadKb());
         $maxMb = round($maxKb / 1024, 1);
         $request->validate([
-            'import_file' => ['required', 'file', 'extensions:csv,txt', "max:{$maxKb}"],
+            'import_file' => ['required', 'file', 'extensions:csv,txt,xlsx,pdf', "max:{$maxKb}"],
+            'job_requirement_id' => ['nullable', 'exists:job_requirements,id'],
         ], [
-            'import_file.required' => 'Select a CSV file before starting the import.',
-            'import_file.extensions' => 'Upload a valid .csv or .txt file.',
-            'import_file.max' => "The CSV file must be {$maxMb} MB or smaller.",
+            'import_file.required' => 'Select a CSV, Excel (.xlsx), TXT, or PDF file before starting the import.',
+            'import_file.extensions' => 'Upload a valid .csv, .txt, .xlsx, or .pdf candidate sheet.',
+            'import_file.max' => "The import file must be {$maxMb} MB or smaller.",
         ]);
 
         $file = $request->file('import_file');
         $path = $file->getRealPath();
-        $rows = [];
-        $headers = null;
+        $extension = strtolower($file->getClientOriginalExtension() ?: $file->extension() ?: 'csv');
 
-        if (($handle = fopen($path, 'r')) !== false) {
-            $firstLine = fgets($handle);
-            rewind($handle);
-            $delimiter = ($firstLine !== false && substr_count($firstLine, ';') > substr_count($firstLine, ',')) ? ';' : ',';
+        $extracted = $this->exportImportService->extractRowsFromImportFile($path, $extension);
+        $headers = $extracted['headers'];
+        $rows = $extracted['rows'];
 
-            while (($data = fgetcsv($handle, 0, $delimiter, '"', '')) !== false) {
-                if (! $headers) {
-                    $headers = array_map(function ($h) {
-                        $cleaned = strtolower(trim(ltrim((string) $h, "\xEF\xBB\xBF")));
-
-                        return str_replace(' ', '_', $cleaned);
-                    }, $data);
-
-                    continue;
-                }
-                if (count($data) === 1 && trim((string) $data[0]) === '') {
-                    continue;
-                }
-                if (count(array_filter($data, fn ($cell) => trim((string) $cell) !== '')) === 0) {
-                    continue;
-                }
-                $rowAssoc = [];
-                foreach ($headers as $idx => $key) {
-                    $rowAssoc[$key] = $data[$idx] ?? null;
-                }
-                $rows[] = $rowAssoc;
-            }
-            fclose($handle);
-        }
-
-        $hasNameColumn = $headers && count(array_intersect(['full_name', 'candidate_name', 'name'], $headers)) > 0;
-        $hasPhoneColumn = $headers && count(array_intersect(['mobile_number', 'mobile', 'phone', 'phone_number'], $headers)) > 0;
+        $hasNameColumn = count(array_intersect(['full_name', 'candidate_name', 'name'], $headers)) > 0;
+        $hasPhoneColumn = count(array_intersect(['mobile_number', 'mobile', 'phone', 'phone_number', 'contact', 'contact_number'], $headers)) > 0;
 
         if (! $hasNameColumn || ! $hasPhoneColumn) {
             return back()->withErrors([
-                'import_file' => 'The CSV file must include full_name and mobile_number columns. Download the CSV template to see the expected format.',
+                'import_file' => 'The uploaded file must include Candidate Name (or full_name) and Phone (or mobile_number) columns. Download the CSV template to see the expected format.',
             ])->withInput();
         }
 
         if (empty($rows)) {
             return back()->withErrors([
-                'import_file' => 'The selected CSV file does not contain any candidate rows to import.',
+                'import_file' => 'The selected file does not contain any candidate rows to import.',
             ])->withInput();
         }
 
-        $log = $this->exportImportService->importCandidatesFromRows($rows, $file->getClientOriginalName());
+        $jobId = $request->filled('job_requirement_id') ? (int) $request->input('job_requirement_id') : null;
+        $log = $this->exportImportService->importCandidatesFromRows($rows, $file->getClientOriginalName(), $jobId);
+        $resumesLinked = (int) ($log->getAttribute('resumes_linked') ?? 0);
 
         session()->flash('import_errors', $log->error_details ?? []);
 
+        $resumeSummary = $resumesLinked > 0 ? " ({$resumesLinked} resume".($resumesLinked === 1 ? '' : 's').' linked)' : '';
+
         return back()->with(
             'success',
-            "Import completed: {$log->processed_rows} imported, {$log->duplicate_rows} duplicates skipped, {$log->failed_rows} invalid rows."
+            "Import completed: {$log->processed_rows} imported{$resumeSummary}, {$log->duplicate_rows} duplicates skipped, {$log->failed_rows} invalid rows."
         );
     }
 
