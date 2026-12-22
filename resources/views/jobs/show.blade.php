@@ -258,6 +258,7 @@
     deleteCandidateTarget: null,
     scheduleModal: null,
     transferModal: null,
+    followUpModal: null,
     joiningFormAppId: null,
     resignFormAppId: null,
     jobStatusFormAppId: null,
@@ -300,6 +301,24 @@
             recruiter_name: app.recruiter_name,
             target_user_id: '',
             reason: '',
+        };
+    },
+
+    openFollowUpModal(app) {
+        if (!app) return;
+        this.followUpModal = {
+            app_id: app.app_id,
+            candidate_id: app.candidate_id,
+            full_name: app.full_name,
+            title: 'Follow-up with ' + app.full_name,
+            task_type: 'call_candidate',
+            priority: 'high',
+            due_date: @js(now('Asia/Kolkata')->toDateString()),
+            due_time: @js(now('Asia/Kolkata')->addMinutes(30)->format('H:i')),
+            first_preset: '15',
+            custom_minutes: '15',
+            second_preset: '5',
+            description: '',
         };
     },
 
@@ -980,6 +999,14 @@
                                 EDIT PROFILE
                             </button>
                             <a :href="selectedApp.profile_url" class="text-sky-600 hover:underline">FULL PROFILE</a>
+                            @if($effUser->hasPermission('tasks.manage'))
+                                <button type="button"
+                                        x-show="!selectedApp.is_rejected"
+                                        @click="openFollowUpModal(selectedApp)"
+                                        class="text-amber-600 hover:underline">
+                                    🔔 FOLLOW-UP
+                                </button>
+                            @endif
                             @if($canTransferCandidate)
                                 <button type="button"
                                         x-show="!selectedApp.is_rejected"
@@ -1748,6 +1775,111 @@
             </div>
         </template>
     </div>
+
+    {{-- Quick Follow-up Reminder Modal (Custom 1st & 2nd Alert Lead Times) --}}
+    @if($effUser->hasPermission('tasks.manage'))
+        <div x-show="followUpModal !== null"
+             x-cloak
+             role="dialog"
+             aria-modal="true"
+             aria-label="Schedule Follow-up Reminder"
+             @keydown.escape.window="followUpModal = null"
+             class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]">
+            <template x-if="followUpModal">
+                <div @click.outside="followUpModal = null"
+                     class="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+                    <div class="flex items-center justify-between border-b border-slate-200 bg-amber-50/70 px-5 py-3.5">
+                        <div>
+                            <h3 class="text-sm font-bold text-slate-900">🔔 Schedule Follow-up Reminder</h3>
+                            <p class="mt-0.5 text-[11px] text-slate-600" x-text="followUpModal.full_name + ' · {{ addslashes($job->title) }}'"></p>
+                        </div>
+                        <button type="button" @click="followUpModal = null" class="rounded-lg p-1 text-slate-500 hover:bg-slate-200">✕</button>
+                    </div>
+                    <form method="POST" action="{{ route('tasks.store') }}" class="space-y-3.5 p-5 text-xs">
+                        @csrf
+                        <input type="hidden" name="candidate_id" :value="followUpModal.candidate_id">
+                        <input type="hidden" name="candidate_application_id" :value="followUpModal.app_id">
+                        <input type="hidden" name="job_requirement_id" value="{{ $job->id }}">
+                        <input type="hidden" name="client_id" value="{{ $job->client_id }}">
+                        <input type="hidden" name="assigned_to" value="{{ $effUser->id }}">
+
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">Follow-up Title *</label>
+                            <input type="text" name="title" x-model="followUpModal.title" required class="field text-xs">
+                        </div>
+
+                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <div>
+                                <label class="mb-1 block font-semibold text-slate-700">Follow-up Type *</label>
+                                <select name="task_type" x-model="followUpModal.task_type" class="field text-xs">
+                                    @foreach(\App\Models\Task::TYPES as $tk => $tl)
+                                        <option value="{{ $tk }}">{{ $tl }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            <div>
+                                <label class="mb-1 block font-semibold text-slate-700">Priority</label>
+                                <select name="priority" x-model="followUpModal.priority" class="field text-xs">
+                                    <option value="critical">Critical</option>
+                                    <option value="high">High</option>
+                                    <option value="medium">Medium</option>
+                                    <option value="low">Low</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="mb-1 block font-semibold text-slate-700">Due Date *</label>
+                                <input type="date" name="due_date" x-model="followUpModal.due_date" required class="field text-xs">
+                            </div>
+                            <div>
+                                <label class="mb-1 block font-semibold text-slate-700">Due Time (IST) *</label>
+                                <input type="time" name="due_time" x-model="followUpModal.due_time" required class="field text-xs">
+                            </div>
+                        </div>
+
+                        <div class="space-y-2.5 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="font-bold text-indigo-950">🔔 Reminder Alert Timing</span>
+                                <span class="text-[10px] font-semibold text-indigo-700">Stops automatically if marked done</span>
+                            </div>
+                            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                <div>
+                                    <label class="mb-1 block text-[11px] font-semibold text-indigo-900">1st Reminder Before</label>
+                                    <select x-model="followUpModal.first_preset" :name="followUpModal.first_preset === 'custom' ? '' : 'reminder_before_minutes'" class="field bg-white text-xs">
+                                        @foreach(\App\Services\FollowUpReminderService::firstReminderOptions() as $mins => $label)
+                                            <option value="{{ $mins }}">{{ $label }}</option>
+                                        @endforeach
+                                        <option value="custom">Custom minutes…</option>
+                                    </select>
+                                    <div x-show="followUpModal.first_preset === 'custom'" x-cloak class="mt-1.5 flex items-center gap-1.5">
+                                        <input type="number" min="1" max="1440" x-model="followUpModal.custom_minutes" :name="followUpModal.first_preset === 'custom' ? 'reminder_before_minutes' : ''" class="field w-24 text-xs" placeholder="25">
+                                        <span class="text-[10px] text-indigo-800">min before</span>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label class="mb-1 block text-[11px] font-semibold text-indigo-900">2nd Reminder (If Pending)</label>
+                                    <select name="second_reminder_before_minutes" x-model="followUpModal.second_preset" class="field bg-white text-xs">
+                                        @foreach(\App\Services\FollowUpReminderService::secondReminderOptions() as $mins => $label)
+                                            <option value="{{ $mins }}">{{ $label }}</option>
+                                        @endforeach
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="mb-1 block font-semibold text-slate-700">Notes <span class="font-normal text-slate-400">(optional)</span></label>
+                            <input type="text" name="description" x-model="followUpModal.description" placeholder="What to discuss in this follow-up..." class="field text-xs">
+                        </div>
+
+                        <div class="flex justify-end gap-2 border-t border-slate-100 pt-3">
+                            <button type="button" @click="followUpModal = null" class="btn-secondary text-xs">Cancel</button>
+                            <button type="submit" class="rounded-lg bg-violet-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-violet-700">Save Follow-up Reminder</button>
+                        </div>
+                    </form>
+                </div>
+            </template>
+        </div>
+    @endif
 
     {{-- Transfer Candidate Modal (Super Admin & Team Leader Only) --}}
     @if($canTransferCandidate)

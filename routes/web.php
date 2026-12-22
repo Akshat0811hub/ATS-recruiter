@@ -52,6 +52,7 @@ Route::middleware(['auth'])->group(function () {
 
     // Notifications
     Route::get('/notifications', [ProductivityAndReportController::class, 'notifications'])->name('notifications.index');
+    Route::get('/notifications/live-poll', [ProductivityAndReportController::class, 'livePollNotifications'])->name('notifications.live-poll');
     Route::post('/notifications/{notification}/read', [ProductivityAndReportController::class, 'markNotificationRead'])->name('notifications.read');
     Route::post('/notifications/read-all', [ProductivityAndReportController::class, 'markAllNotificationsRead'])->name('notifications.read-all');
 

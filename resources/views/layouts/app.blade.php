@@ -261,13 +261,220 @@
                 </div>
             @endif
 
-            <!-- Notifications Bell -->
-            <a href="{{ route('notifications.index') }}" class="topbar-icon-btn" title="Alerts & Notifications">
-                <x-icon name="bell" class="size-5" />
-                @if($unreadNotificationsCount)
-                    <span class="absolute top-1.5 right-1.5 size-2 rounded-full bg-amber-300"></span>
-                @endif
-            </a>
+            <!-- Live Notifications Bell (Real-time 30s Polling, Audible Chime & Floating Follow-up Popup) -->
+            <div class="relative"
+                 x-data="{
+                     notifOpen: false,
+                     unreadCount: {{ (int) ($unreadNotificationsCount ?? 0) }},
+                     items: [],
+                     toastQueue: [],
+                     soundEnabled: localStorage.getItem('ats_notif_sound') !== 'off',
+                     browserPerm: typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
+                     pollTimer: null,
+                     busyTaskId: null,
+                     init() {
+                         this.pollNow();
+                         this.pollTimer = setInterval(() => {
+                             if (document.visibilityState === 'visible') {
+                                 this.pollNow();
+                             }
+                         }, 30000);
+                         document.addEventListener('visibilitychange', () => {
+                             if (document.visibilityState === 'visible') {
+                                 this.pollNow();
+                             }
+                         });
+                     },
+                     toggleSound() {
+                         this.soundEnabled = !this.soundEnabled;
+                         localStorage.setItem('ats_notif_sound', this.soundEnabled ? 'on' : 'off');
+                         if (this.soundEnabled) this.playChime(false);
+                     },
+                     async enableBrowserAlerts() {
+                         if (typeof Notification === 'undefined') return;
+                         try {
+                             this.browserPerm = await Notification.requestPermission();
+                         } catch {}
+                     },
+                     playChime(urgent = false) {
+                         if (!this.soundEnabled) return;
+                         try {
+                             const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                             if (!AudioCtx) return;
+                             const ctx = new AudioCtx();
+                             const freqs = urgent ? [880, 1174.66, 880, 1174.66] : [659.25, 880];
+                             freqs.forEach((f, idx) => {
+                                 const osc = ctx.createOscillator();
+                                 const gain = ctx.createGain();
+                                 osc.type = 'sine';
+                                 osc.frequency.value = f;
+                                 const t = ctx.currentTime + (idx * 0.16);
+                                 gain.gain.setValueAtTime(0.001, t);
+                                 gain.gain.exponentialRampToValueAtTime(0.18, t + 0.02);
+                                 gain.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+                                 osc.connect(gain);
+                                 gain.connect(ctx.destination);
+                                 osc.start(t);
+                                 osc.stop(t + 0.16);
+                             });
+                         } catch {}
+                     },
+                     getSeenIds() {
+                         try {
+                             return JSON.parse(localStorage.getItem('ats_seen_notif_ids') || '[]');
+                         } catch {
+                             return [];
+                         }
+                     },
+                     markSeenId(id) {
+                         try {
+                             const seen = this.getSeenIds();
+                             if (!seen.includes(id)) {
+                                 seen.push(id);
+                                 localStorage.setItem('ats_seen_notif_ids', JSON.stringify(seen.slice(-80)));
+                             }
+                         } catch {}
+                     },
+                     async pollNow() {
+                         try {
+                             const res = await fetch('{{ route('notifications.live-poll') }}', {
+                                 headers: { 'Accept': 'application/json' },
+                                 cache: 'no-store',
+                             });
+                             if (!res.ok) return;
+                             const data = await res.json();
+                             this.unreadCount = Number(data.unread_count || 0);
+                             const incoming = Array.isArray(data.notifications) ? data.notifications : [];
+                             this.items = incoming;
+
+                             const seen = this.getSeenIds();
+                             const fresh = incoming.filter(n => !seen.includes(n.id));
+                             if (fresh.length > 0) {
+                                 const hasUrgent = fresh.some(n => n.is_urgent);
+                                 this.playChime(hasUrgent);
+                                 fresh.forEach(n => {
+                                     this.markSeenId(n.id);
+                                     if (!this.toastQueue.some(t => t.id === n.id)) {
+                                         this.toastQueue.unshift(n);
+                                     }
+                                     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                                         try {
+                                             const bn = new Notification(n.title, { body: n.message, icon: '/icons/icon-192.png' });
+                                             bn.onclick = () => { window.focus(); if (n.action_url) window.location.href = n.action_url; };
+                                         } catch {}
+                                     }
+                                 });
+                                 this.toastQueue = this.toastQueue.slice(0, 3);
+                             }
+                         } catch {}
+                     },
+                     dismissToast(id) {
+                         this.toastQueue = this.toastQueue.filter(t => t.id !== id);
+                     },
+                     async completeTaskFromAlert(alertItem) {
+                         if (!alertItem.complete_task_url || this.busyTaskId === alertItem.task_id) return;
+                         this.busyTaskId = alertItem.task_id;
+                         try {
+                             const res = await fetch(alertItem.complete_task_url, {
+                                 method: 'POST',
+                                 headers: {
+                                     'Accept': 'application/json',
+                                     'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]')?.content || '',
+                                 },
+                             });
+                             if (res.ok) {
+                                 this.toastQueue = this.toastQueue.filter(t => t.task_id !== alertItem.task_id);
+                                 this.items = this.items.filter(t => t.task_id !== alertItem.task_id);
+                                 this.unreadCount = Math.max(0, this.unreadCount - 1);
+                             }
+                         } finally {
+                             this.busyTaskId = null;
+                         }
+                     }
+                 }"
+                 @click.outside="notifOpen = false">
+                <button type="button"
+                        @click="notifOpen = !notifOpen; if (notifOpen) pollNow();"
+                        class="topbar-icon-btn"
+                        title="Alerts & Follow-up Notifications"
+                        aria-label="Alerts & Follow-up Notifications">
+                    <x-icon name="bell" class="size-5" />
+                    <span x-show="unreadCount > 0"
+                          x-cloak
+                          x-text="unreadCount > 99 ? '99+' : unreadCount"
+                          class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-300 px-1 text-[10px] font-extrabold text-slate-950 shadow-xs"></span>
+                </button>
+
+                <!-- Notifications Bell Dropdown -->
+                <div x-show="notifOpen" x-cloak class="fixed inset-x-3 top-16 z-50 overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-2xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-96">
+                    <div class="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs">
+                        <div class="flex items-center gap-1.5">
+                            <span class="font-bold text-slate-900">Notifications</span>
+                            <span x-show="unreadCount > 0" x-text="unreadCount" class="rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800"></span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <button type="button" @click="toggleSound()" class="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100" x-text="soundEnabled ? '🔊 Sound On' : '🔇 Muted'"></button>
+                            <button type="button" x-show="browserPerm === 'default'" @click="enableBrowserAlerts()" class="rounded border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700 hover:bg-violet-100">Desktop Alerts</button>
+                            <a href="{{ route('notifications.index') }}" class="font-semibold text-violet-700 hover:underline">All →</a>
+                        </div>
+                    </div>
+                    <div class="max-h-80 divide-y divide-slate-100 overflow-y-auto text-xs">
+                        <template x-for="n in items" :key="n.id">
+                            <div class="space-y-1.5 px-3.5 py-2.5 hover:bg-violet-50/40" :class="n.is_urgent ? 'bg-rose-50/50' : ''">
+                                <div class="flex items-start justify-between gap-2">
+                                    <a :href="n.action_url" class="font-bold text-slate-900 hover:text-violet-700 hover:underline" x-text="n.title"></a>
+                                    <span class="shrink-0 text-[10px] text-slate-400" x-text="n.time_ago"></span>
+                                </div>
+                                <p class="text-[11px] text-slate-600" x-text="n.message"></p>
+                                <div class="flex flex-wrap items-center gap-2 pt-0.5">
+                                    <button type="button"
+                                            x-show="n.complete_task_url"
+                                            @click="completeTaskFromAlert(n)"
+                                            :disabled="busyTaskId === n.task_id"
+                                            class="rounded-md bg-emerald-600 px-2.5 py-1 text-[10px] font-bold text-white transition hover:bg-emerald-700">
+                                        ✓ Mark Done
+                                    </button>
+                                    <a :href="n.action_url" class="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100">Open →</a>
+                                </div>
+                            </div>
+                        </template>
+                        <div x-show="items.length === 0" class="px-4 py-6 text-center text-slate-400">
+                            All caught up! No unread notifications.
+                        </div>
+                    </div>
+                    <div class="flex items-center justify-between border-t border-slate-100 bg-slate-50 px-3.5 py-2 text-[11px]">
+                        <a href="{{ route('tasks.index', ['create' => 1]) }}" class="font-bold text-violet-700 hover:underline">+ Set Follow-up Reminder</a>
+                        <form method="POST" action="{{ route('notifications.read-all') }}">
+                            @csrf
+                            <button type="submit" class="font-semibold text-slate-600 hover:text-slate-900">Mark All Read</button>
+                        </form>
+                    </div>
+                </div>
+
+                <!-- Floating Live Reminder Alert Popups (Bottom-Right) -->
+                <div x-show="toastQueue.length > 0" x-cloak class="fixed right-4 bottom-4 z-50 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2.5 text-slate-900">
+                    <template x-for="alertItem in toastQueue" :key="alertItem.id">
+                        <div class="rounded-xl border-l-4 bg-white p-4 text-xs shadow-2xl ring-1 ring-slate-200"
+                             :class="alertItem.is_urgent ? 'border-l-rose-600 bg-rose-50/30' : 'border-l-violet-600'">
+                            <div class="flex items-start justify-between gap-2">
+                                <div class="font-extrabold text-slate-900" x-text="alertItem.title"></div>
+                                <button type="button" @click="dismissToast(alertItem.id)" class="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Dismiss">✕</button>
+                            </div>
+                            <p class="mt-1 text-[11px] leading-relaxed text-slate-600" x-text="alertItem.message"></p>
+                            <div class="mt-2.5 flex flex-wrap items-center gap-2">
+                                <button type="button"
+                                        x-show="alertItem.complete_task_url"
+                                        @click="completeTaskFromAlert(alertItem)"
+                                        :disabled="busyTaskId === alertItem.task_id"
+                                        class="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-2xs transition hover:bg-emerald-700">
+                                    ✓ Mark Done (Stop Reminders)
+                                </button>
+                                <a :href="alertItem.action_url" class="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-violet-700 hover:bg-violet-50">Open →</a>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+            </div>
 
             <!-- Settings Gear (Super Admin ONLY; Non-admins see clean My Profile icon) -->
             @if($activeUser?->isSuperAdmin())

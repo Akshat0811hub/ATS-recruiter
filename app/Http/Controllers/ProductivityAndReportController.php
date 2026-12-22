@@ -18,6 +18,7 @@ use App\Models\User;
 use App\Services\AuditService;
 use App\Services\DashboardAnalyticsService;
 use App\Services\ExportImportService;
+use App\Services\FollowUpReminderService;
 use App\Services\RecruitmentAccess;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -50,7 +51,8 @@ class ProductivityAndReportController extends Controller
 
     public function __construct(
         private readonly DashboardAnalyticsService $analyticsService,
-        private readonly ExportImportService $exportImportService
+        private readonly ExportImportService $exportImportService,
+        private readonly FollowUpReminderService $followUpReminderService
     ) {}
 
     public function tasks(Request $request)
@@ -93,13 +95,16 @@ class ProductivityAndReportController extends Controller
             'title' => ['required', 'string', 'max:255'],
             'description' => ['nullable', 'string', 'max:2000'],
             'task_type' => ['required', 'in:'.implode(',', array_keys(Task::TYPES))],
-            'assigned_to' => ['required', 'exists:users,id'],
+            'assigned_to' => ['nullable', 'exists:users,id'],
             'candidate_id' => ['nullable', 'exists:candidates,id'],
             'client_id' => ['nullable', 'exists:clients,id'],
             'job_requirement_id' => ['nullable', 'exists:job_requirements,id'],
+            'candidate_application_id' => ['nullable', 'exists:candidate_applications,id'],
             'priority' => ['required', 'in:critical,high,medium,low'],
             'due_date' => ['required', 'date'],
             'due_time' => ['nullable', 'string', 'max:20'],
+            'reminder_before_minutes' => ['nullable', 'integer', 'min:0', 'max:1440'],
+            'second_reminder_before_minutes' => ['nullable', 'integer', 'min:0', 'max:720'],
             'is_recurring' => ['nullable', 'boolean'],
             'recurrence_pattern' => ['nullable', 'in:daily,weekly,monthly'],
         ], [
@@ -107,20 +112,39 @@ class ProductivityAndReportController extends Controller
             'due_date.required' => 'Select a due date for the task.',
         ]);
 
+        $actor = RecruitmentAccess::effectiveUser() ?? Auth::user();
+        $assignedTo = $actor->isRecruiter()
+            ? $actor->id
+            : ((int) ($data['assigned_to'] ?? $actor->id));
+
+        $firstReminder = array_key_exists('reminder_before_minutes', $data) && $data['reminder_before_minutes'] !== null
+            ? (int) $data['reminder_before_minutes']
+            : 15;
+        $secondReminder = array_key_exists('second_reminder_before_minutes', $data) && $data['second_reminder_before_minutes'] !== null
+            ? (int) $data['second_reminder_before_minutes']
+            : 5;
+
+        if ($firstReminder > 0 && $secondReminder >= $firstReminder) {
+            $secondReminder = 0;
+        }
+
         $isRecurring = $request->boolean('is_recurring');
 
         $task = Task::create([
             'title' => $data['title'],
             'description' => $data['description'] ?? null,
             'task_type' => $data['task_type'],
-            'assigned_to' => $data['assigned_to'],
+            'assigned_to' => $assignedTo,
             'created_by' => Auth::id(),
             'candidate_id' => $data['candidate_id'] ?? null,
             'client_id' => $data['client_id'] ?? null,
             'job_requirement_id' => $data['job_requirement_id'] ?? null,
+            'candidate_application_id' => $data['candidate_application_id'] ?? null,
             'priority' => $data['priority'],
             'due_date' => $data['due_date'],
-            'due_time' => $data['due_time'] ?? '11:00',
+            'due_time' => ! empty($data['due_time']) ? $data['due_time'] : '11:00',
+            'reminder_before_minutes' => $firstReminder,
+            'second_reminder_before_minutes' => $secondReminder,
             'status' => 'pending',
             'is_recurring' => $isRecurring,
             'recurrence_pattern' => $isRecurring ? ($data['recurrence_pattern'] ?? 'weekly') : null,
@@ -129,16 +153,23 @@ class ProductivityAndReportController extends Controller
         if ((int) $task->assigned_to !== (int) Auth::id()) {
             AtsNotification::sendToUser(
                 $task->assigned_to,
-                "New Task Assigned: {$task->title}",
-                "Due on {$task->due_date->format('d M Y')} ({$task->priority} priority).",
+                "New Follow-up Assigned: {$task->title}",
+                "Due on {$task->due_date->format('d M Y')} at {$task->due_time} ({$task->priority} priority).",
                 'task_assigned',
                 '/tasks'
             );
         }
 
+        // Dispatch immediately if the scheduled reminder window is already active
+        $this->followUpReminderService->dispatchDueReminders();
+
         AuditService::log('task.created', $task, $task->id);
 
-        return back()->with('success', "Task [{$task->title}] created.");
+        $reminderDesc = $firstReminder > 0
+            ? " Reminder set for {$firstReminder} min before".($secondReminder > 0 ? " (and {$secondReminder} min before if pending)." : '.')
+            : '';
+
+        return back()->with('success', "Follow-up task [{$task->title}] scheduled.{$reminderDesc}");
     }
 
     public function completeTask(Request $request, Task $task)
@@ -203,6 +234,8 @@ class ProductivityAndReportController extends Controller
                         'priority' => $lockedTask->priority,
                         'due_date' => $nextDue->toDateString(),
                         'due_time' => $lockedTask->due_time,
+                        'reminder_before_minutes' => $lockedTask->reminder_before_minutes ?? 15,
+                        'second_reminder_before_minutes' => $lockedTask->second_reminder_before_minutes ?? 5,
                         'status' => 'pending',
                         'is_recurring' => true,
                         'recurrence_pattern' => $lockedTask->recurrence_pattern ?? 'weekly',
@@ -211,6 +244,26 @@ class ProductivityAndReportController extends Controller
                 }
             }
         });
+
+        // Mark any unread follow-up reminder notifications for this task as read for the acting user
+        AtsNotification::where('notifiable_type', User::class)
+            ->where('notifiable_id', Auth::id())
+            ->whereNull('read_at')
+            ->whereIn('category', ['followup_reminder', 'followup_reminder_urgent'])
+            ->get()
+            ->filter(fn (AtsNotification $n) => (int) ($n->data['task_id'] ?? 0) === (int) $task->id)
+            ->each(fn (AtsNotification $n) => $n->update(['read_at' => now()]));
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'status' => 'ok',
+                'task_id' => $task->id,
+                'already_completed' => $alreadyCompleted,
+                'message' => $alreadyCompleted
+                    ? "Task [{$task->title}] was already completed."
+                    : "Task [{$task->title}] marked as completed. No further reminders will ring.",
+            ]);
+        }
 
         if ($alreadyCompleted) {
             return back()->with('status', "Task [{$task->title}] was already completed.");
@@ -221,6 +274,8 @@ class ProductivityAndReportController extends Controller
 
     public function notifications()
     {
+        $this->followUpReminderService->dispatchDueReminders();
+
         $user = Auth::user();
         $notifications = AtsNotification::where('notifiable_type', User::class)
             ->where('notifiable_id', $user->id)
@@ -228,6 +283,50 @@ class ProductivityAndReportController extends Controller
             ->paginate(30);
 
         return view('productivity.notifications', compact('notifications'));
+    }
+
+    /**
+     * Real-time polling endpoint for the global topbar bell & floating reminder popup.
+     * Triggers due 15m/5m follow-up reminders idempotently and returns unread alerts for the current user.
+     */
+    public function livePollNotifications(Request $request)
+    {
+        $this->followUpReminderService->dispatchDueReminders();
+
+        $user = Auth::user();
+        $unreadQuery = AtsNotification::where('notifiable_type', User::class)
+            ->where('notifiable_id', $user->id)
+            ->whereNull('read_at');
+
+        $unreadCount = (clone $unreadQuery)->count();
+        $recentUnread = (clone $unreadQuery)
+            ->orderByDesc('created_at')
+            ->limit(6)
+            ->get()
+            ->map(function (AtsNotification $n): array {
+                $data = is_array($n->data) ? $n->data : [];
+                $taskId = isset($data['task_id']) ? (int) $data['task_id'] : null;
+
+                return [
+                    'id' => (string) $n->id,
+                    'title' => (string) ($data['title'] ?? 'Notification'),
+                    'message' => (string) ($data['message'] ?? ''),
+                    'category' => (string) ($n->category ?? 'general'),
+                    'is_urgent' => (bool) ($data['is_urgent'] ?? ($n->category === 'followup_reminder_urgent')),
+                    'action_url' => $n->action_url ?: '/notifications',
+                    'task_id' => $taskId,
+                    'complete_task_url' => $taskId ? route('tasks.complete', ['task' => $taskId]) : null,
+                    'read_url' => route('notifications.read', ['notification' => $n->id]),
+                    'time_ago' => $n->created_at?->diffForHumans() ?? 'just now',
+                    'created_at_label' => $n->created_at?->timezone('Asia/Kolkata')->format('d M, g:i A') ?? '',
+                ];
+            })
+            ->values();
+
+        return response()->json([
+            'unread_count' => $unreadCount,
+            'notifications' => $recentUnread,
+        ])->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
 
     public function markNotificationRead(AtsNotification $notification)

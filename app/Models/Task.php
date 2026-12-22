@@ -28,6 +28,10 @@ class Task extends Model
             'due_date' => 'date',
             'is_recurring' => 'boolean',
             'completed_at' => 'datetime',
+            'reminder_before_minutes' => 'integer',
+            'second_reminder_before_minutes' => 'integer',
+            'first_reminder_sent_at' => 'datetime',
+            'second_reminder_sent_at' => 'datetime',
         ];
     }
 

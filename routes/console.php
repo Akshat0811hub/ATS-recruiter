@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Services\AssistantDuty;
 use App\Services\BackupService;
 use App\Services\CredentialVaultService;
+use App\Services\FollowUpReminderService;
 use App\Services\StorageManagementService;
 use App\Services\TeamProvisioningService;
 use App\Services\WhatsAppSchedulingService;
@@ -134,6 +135,17 @@ Artisan::command('ats:send-reminders', function () {
 
     $this->info('Dispatched overdue task and interview reminders.');
 })->purpose('Send daily overdue follow-up and interview reminders');
+
+Artisan::command('ats:send-followup-reminders', function (FollowUpReminderService $reminders): void {
+    $count = $reminders->dispatchDueReminders();
+    $this->info("Dispatched {$count} follow-up reminder notification(s).");
+})->purpose('Send 15-min / custom & 5-min escalating follow-up reminders to recruiters and admins');
+
+Schedule::call(function (): void {
+    app(FollowUpReminderService::class)->dispatchDueReminders();
+})->name('ats-followup-reminders')
+    ->everyMinute()
+    ->withoutOverlapping(2);
 
 Artisan::command('ats:send-scheduled-whatsapp', function (WhatsAppSchedulingService $whatsapp): void {
     $whatsapp->dispatchDue();
