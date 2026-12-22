@@ -99,6 +99,43 @@
         </div>
     </div>
 
+    <!-- Duplicate Active Openings Tracker Banner (Spots any existing duplicate openings right away) -->
+    @if(isset($duplicateJobGroups) && $duplicateJobGroups->isNotEmpty())
+        <div x-data="{ openDupTracker: false }" class="rounded-xl border border-rose-200 bg-rose-50/80 p-3.5 text-xs shadow-2xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                    <span class="inline-flex size-6 items-center justify-center rounded-full bg-rose-600 text-[11px] font-bold text-white">!</span>
+                    <div>
+                        <span class="font-bold text-rose-900">Duplicate Opening Tracker:</span>
+                        <span class="text-rose-800">{{ $duplicateJobGroups->count() }} active role(s) have multiple openings under the same client.</span>
+                    </div>
+                </div>
+                <button type="button" @click="openDupTracker = !openDupTracker" class="rounded-lg border border-rose-300 bg-white px-3 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100">
+                    <span x-text="openDupTracker ? 'Hide Duplicates ▲' : 'View Duplicate Openings ▼'"></span>
+                </button>
+            </div>
+            <div x-show="openDupTracker" x-cloak class="mt-3 space-y-2 border-t border-rose-200/80 pt-3">
+                @foreach($duplicateJobGroups as $dupGroup)
+                    <div class="rounded-lg border border-rose-200 bg-white p-2.5">
+                        <div class="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                            <span class="font-bold text-slate-900">{{ $dupGroup['title'] }} <span class="font-normal text-slate-500">— {{ $dupGroup['client_name'] }}</span></span>
+                            <span class="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">{{ $dupGroup['count'] }} Active Openings</span>
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            @foreach($dupGroup['jobs'] as $dj)
+                                <a href="{{ $dj['url'] }}" class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-violet-300 hover:bg-violet-50 hover:text-violet-800">
+                                    <span class="font-mono text-[10px] font-bold text-violet-700">{{ $dj['job_code'] }}</span>
+                                    <span>{{ $dj['location'] }}</span>
+                                    <span class="text-slate-400">· by {{ $dj['created_by'] }} ({{ $dj['created_at'] }})</span>
+                                </a>
+                            @endforeach
+                        </div>
+                    </div>
+                @endforeach
+            </div>
+        </div>
+    @endif
+
     <!-- 5-Column Filter Toolbar (Exact Screenshot 4 Layout) -->
     <form method="GET" action="{{ route('jobs.index') }}" class="panel p-4">
         @if($showArchived)

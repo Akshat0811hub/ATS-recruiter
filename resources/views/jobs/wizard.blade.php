@@ -115,6 +115,18 @@
     publishStatus: @js($job?->status ?? 'approved'),
     stepAlert: '',
 
+    // Live Duplicate Job Opening Tracker state
+    duplicateMatches: @js(session('duplicate_job_matches', [])),
+    hasExactActiveDuplicate: @js(collect(session('duplicate_job_matches', []))->contains(fn ($m) => ($m['match_level'] ?? '') === 'exact' && ! empty($m['is_active']))),
+    existingClientMatch: null,
+    clientActiveJobsCount: 0,
+    clientActiveJobs: [],
+    checkingDuplicates: false,
+    allowDuplicateConfirm: @js((bool) old('allow_duplicate_confirm', false)),
+    dupTimer: null,
+    dupCheckUrl: @js(route('jobs.check-duplicates')),
+    excludeJobId: @js($isEdit ? $job->id : null),
+
     init() {
         if (!{{ $isEdit ? 'true' : 'false' }} && this.assignMode === 'all') {
             this.selectedRecruiters = [...this.allRecruiterIds];
@@ -122,6 +134,79 @@
         if (this.clientId && this.clientsData[this.clientId] && !this.hrName) {
             this.applyClientDefaults(this.clientId);
         }
+        this.$watch('title', () => {
+            this.allowDuplicateConfirm = false;
+            this.scheduleDuplicateCheck();
+        });
+        this.$watch('location', () => this.scheduleDuplicateCheck());
+        this.$watch('clientId', () => {
+            this.allowDuplicateConfirm = false;
+            this.scheduleDuplicateCheck(120);
+        });
+        this.$watch('newClientName', () => {
+            this.allowDuplicateConfirm = false;
+            this.scheduleDuplicateCheck(250);
+        });
+        this.$watch('clientMode', () => {
+            this.allowDuplicateConfirm = false;
+            this.scheduleDuplicateCheck(120);
+        });
+        if (this.clientId || this.newClientName.trim() || this.title.trim()) {
+            this.runDuplicateCheck();
+        }
+    },
+    scheduleDuplicateCheck(delay = 280) {
+        if (this.dupTimer) clearTimeout(this.dupTimer);
+        this.dupTimer = setTimeout(() => this.runDuplicateCheck(), delay);
+    },
+    async runDuplicateCheck() {
+        const cid = this.clientMode === 'existing' ? this.clientId : '';
+        const cname = this.clientMode === 'new' ? this.newClientName.trim() : '';
+        const t = this.title.trim();
+        const loc = (this.location || '').trim();
+
+        if (!cid && !cname) {
+            this.duplicateMatches = [];
+            this.hasExactActiveDuplicate = false;
+            this.existingClientMatch = null;
+            this.clientActiveJobsCount = 0;
+            this.clientActiveJobs = [];
+            return;
+        }
+
+        const params = new URLSearchParams();
+        if (cid) params.set('client_id', cid);
+        if (cname) params.set('client_name', cname);
+        if (t) params.set('title', t);
+        if (loc) params.set('location', loc);
+        if (this.excludeJobId) params.set('exclude_job_id', String(this.excludeJobId));
+
+        this.checkingDuplicates = true;
+        try {
+            const res = await fetch(this.dupCheckUrl + '?' + params.toString(), {
+                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                cache: 'no-store'
+            });
+            if (!res.ok) return;
+            const data = await res.json();
+            this.duplicateMatches = Array.isArray(data.duplicates) ? data.duplicates : [];
+            this.hasExactActiveDuplicate = Boolean(data.has_exact_active);
+            this.existingClientMatch = data.existing_client || null;
+            this.clientActiveJobsCount = Number(data.client_active_jobs_count || 0);
+            this.clientActiveJobs = Array.isArray(data.client_active_jobs) ? data.client_active_jobs : [];
+        } catch (e) {
+            // Silent fail on transient network error; server-side store() guard still protects!
+        } finally {
+            this.checkingDuplicates = false;
+        }
+    },
+    useExistingClientMatch() {
+        if (!this.existingClientMatch) return;
+        this.clientMode = 'existing';
+        this.clientId = String(this.existingClientMatch.id);
+        this.newClientName = '';
+        this.applyClientDefaults(this.clientId);
+        this.runDuplicateCheck();
     },
     applyClientDefaults(cid) {
         const info = this.clientsData[cid];
@@ -185,9 +270,22 @@
             this.stepAlert = 'Please enter the Job Title / Role first (Step 2).';
             return;
         }
+        if (!{{ $isEdit ? 'true' : 'false' }} && this.hasExactActiveDuplicate && !this.allowDuplicateConfirm) {
+            this.step = 2;
+            this.stepAlert = 'Ye job opening pehle se active hai! Existing opening use karo, ya neeche duplicate confirmation checkbox tick karo agar phir bhi nayi opening banani hai.';
+            return;
+        }
         this.stepAlert = '';
         this.publishStatus = (this.selectedRecruiters.length > 0 ? 'assigned' : 'approved');
         this.$nextTick(() => formEl.submit());
+    },
+    handleFormSubmit(event) {
+        if (!{{ $isEdit ? 'true' : 'false' }} && this.hasExactActiveDuplicate && !this.allowDuplicateConfirm) {
+            event.preventDefault();
+            this.stepAlert = 'Ye job opening pehle se bani hui hai! Existing opening open karo, ya duplicate confirmation checkbox tick karo.';
+            return false;
+        }
+        return true;
     },
     selectAllTeam() {
         this.assignMode = 'all';
@@ -223,6 +321,7 @@
           method="POST"
           action="{{ $isEdit ? route('jobs.update', $job) : route('jobs.store') }}"
           enctype="multipart/form-data"
+          @submit="handleFormSubmit($event)"
           class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         @csrf
         @if($isEdit)
@@ -234,6 +333,7 @@
         <input type="hidden" name="client_mode" :value="clientMode">
         <input type="hidden" name="assign_mode" :value="assignMode">
         <input type="hidden" name="status" :value="publishStatus">
+        <input type="hidden" name="allow_duplicate_confirm" :value="allowDuplicateConfirm ? 1 : 0">
 
         <div class="grid min-h-[620px] grid-cols-1 lg:grid-cols-12">
             <!-- Left Vertical 9-Step Stepper Sidebar (Exact Screenshot 5 Layout) -->
@@ -292,6 +392,36 @@
                                 </button>
                             </div>
 
+                            <!-- Existing Active Openings Preview for Selected Client (Instant Duplicate Awareness) -->
+                            <div x-show="clientId && clientActiveJobsCount > 0" x-cloak class="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-left text-xs">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span class="font-bold text-amber-900">
+                                        📋 Already Active Openings for <span x-text="selectedClientDisplayName()"></span> (<span x-text="clientActiveJobsCount"></span>)
+                                    </span>
+                                    <span class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">Check before creating</span>
+                                </div>
+                                <p class="mt-1 text-[11px] text-amber-800">Agar aapki required opening neeche pehle se bani hui hai, to dobara mat banao — seedha wahi open karo:</p>
+                                <div class="mt-2.5 max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                                    <template x-for="aj in clientActiveJobs" :key="aj.id">
+                                        <div class="flex items-center justify-between gap-2 rounded-lg border border-amber-200/80 bg-white px-3 py-1.5">
+                                            <div class="min-w-0">
+                                                <div class="truncate font-bold text-slate-900">
+                                                    <span class="font-mono text-[10px] text-violet-700" x-text="aj.job_code"></span>
+                                                    <span x-text="' — ' + aj.title"></span>
+                                                </div>
+                                                <div class="truncate text-[10px] text-slate-500" x-text="aj.location + ' · ' + aj.openings_count + ' opening(s) · Created by ' + aj.created_by_name + (aj.created_at_label ? ' (' + aj.created_at_label + ')' : '')"></div>
+                                            </div>
+                                            <template x-if="aj.can_open && aj.open_url">
+                                                <a :href="aj.open_url" target="_blank" class="shrink-0 rounded-md bg-violet-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-violet-700">Open →</a>
+                                            </template>
+                                            <template x-if="!aj.can_open">
+                                                <span class="shrink-0 rounded-md bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-600">Active</span>
+                                            </template>
+                                        </div>
+                                    </template>
+                                </div>
+                            </div>
+
                             <div class="relative flex items-center py-2">
                                 <div class="grow border-t border-slate-200"></div>
                                 <span class="mx-4 shrink-0 text-xs font-bold text-slate-500 uppercase">OR</span>
@@ -316,6 +446,14 @@
                                 <div class="sm:col-span-2">
                                     <label class="mb-1 block font-semibold text-slate-700">Client Company Name *</label>
                                     <input type="text" name="new_client_name" x-model="newClientName" placeholder="e.g. Millennium Energy Global Pvt Ltd" class="field text-xs">
+                                    <div x-show="existingClientMatch !== null" x-cloak class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                                        <span>
+                                            ⚠️ Client <strong x-text="existingClientMatch?.company_name"></strong> (<span x-text="existingClientMatch?.client_code"></span>) already exists!
+                                        </span>
+                                        <button type="button" @click="useExistingClientMatch()" class="rounded-md bg-amber-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-amber-700">
+                                            Use Existing Client →
+                                        </button>
+                                    </div>
                                 </div>
                                 <div>
                                     <label class="mb-1 block font-semibold text-slate-700">Industry</label>
@@ -343,12 +481,84 @@
 
                         <div class="grid grid-cols-1 gap-4 sm:grid-cols-3 text-xs">
                             <div class="sm:col-span-2">
-                                <label class="mb-1 block font-semibold text-slate-700">Job Title / Designation *</label>
-                                <input type="text" name="title" x-model="title" required placeholder="e.g. Sales Engineer & Business Development" class="field text-xs">
+                                <div class="mb-1 flex items-center justify-between gap-2">
+                                    <label class="block font-semibold text-slate-700">Job Title / Designation *</label>
+                                    <span x-show="checkingDuplicates" x-cloak class="text-[10px] font-semibold text-violet-600">Checking existing openings...</span>
+                                    <span x-show="!checkingDuplicates && title.trim().length >= 3 && duplicateMatches.length === 0 && (clientId || newClientName.trim())" x-cloak class="text-[10px] font-semibold text-emerald-600">✓ Unique opening for this client</span>
+                                </div>
+                                <input type="text" name="title" x-model="title" required placeholder="e.g. Sales Engineer & Business Development" class="field text-xs"
+                                       :class="hasExactActiveDuplicate ? 'border-rose-400 bg-rose-50/40 ring-1 ring-rose-300' : (duplicateMatches.length > 0 ? 'border-amber-400 bg-amber-50/30' : '')">
                             </div>
                             <div>
                                 <label class="mb-1 block font-semibold text-slate-700">No. of Vacancies / Openings *</label>
                                 <input type="number" name="openings_count" x-model="openingsCount" min="1" max="500" required class="field text-xs">
+                            </div>
+
+                            <!-- LIVE DUPLICATE JOB OPENING TRACKER BANNER -->
+                            <div x-show="duplicateMatches.length > 0" x-cloak class="sm:col-span-3 rounded-xl border p-4 shadow-xs"
+                                 :class="hasExactActiveDuplicate ? 'border-rose-300 bg-rose-50/90' : 'border-amber-300 bg-amber-50/90'">
+                                <div class="flex flex-wrap items-start justify-between gap-2">
+                                    <div>
+                                        <div class="text-xs font-extrabold"
+                                             :class="hasExactActiveDuplicate ? 'text-rose-900' : 'text-amber-900'"
+                                             x-text="hasExactActiveDuplicate ? '🚫 Duplicate Job Opening Already Bani Hui Hai! Dobara Mat Banao' : '⚠️ Similar Job Opening Already Exists for This Client'"></div>
+                                        <p class="mt-0.5 text-[11px]"
+                                           :class="hasExactActiveDuplicate ? 'text-rose-800' : 'text-amber-800'"
+                                           x-text="hasExactActiveDuplicate ? 'Ye opening pehle se active hai. Duplicate banane se team ka data split ho jayega — neeche di gayi existing opening ko open karo:' : 'Neeche milti-julti opening pehle se maujood hai. Check kar lo ki kahin aap same role dobara to nahi bana rahe:'"></p>
+                                    </div>
+                                    <span class="shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase"
+                                          :class="hasExactActiveDuplicate ? 'bg-rose-600 text-white' : 'bg-amber-500 text-white'"
+                                          x-text="duplicateMatches.length + ' Match' + (duplicateMatches.length > 1 ? 'es' : '')"></span>
+                                </div>
+
+                                <div class="mt-3 space-y-2">
+                                    <template x-for="dup in duplicateMatches" :key="dup.id">
+                                        <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white p-3"
+                                             :class="dup.match_level === 'exact' && dup.is_active ? 'border-rose-200' : 'border-amber-200'">
+                                            <div class="min-w-0 flex-1 space-y-1">
+                                                <div class="flex flex-wrap items-center gap-1.5">
+                                                    <span class="rounded bg-violet-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-violet-800" x-text="dup.job_code"></span>
+                                                    <span class="font-bold text-slate-900" x-text="dup.title"></span>
+                                                    <span class="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                                                          :class="dup.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'"
+                                                          x-text="dup.is_active ? ('Active · ' + dup.status_label) : ('Closed · ' + dup.status_label)"></span>
+                                                </div>
+                                                <div class="text-[11px] font-semibold"
+                                                     :class="dup.match_level === 'exact' ? 'text-rose-700' : 'text-amber-700'"
+                                                     x-text="dup.match_reason"></div>
+                                                <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-500">
+                                                    <span x-text="'🏢 ' + dup.client_name"></span>
+                                                    <span x-text="'📍 ' + dup.location + ' (' + dup.work_mode + ')'"></span>
+                                                    <span x-text="'👥 ' + dup.openings_count + ' Opening(s) (' + dup.remaining_count + ' left)'"></span>
+                                                    <span x-text="'✍️ Created by ' + dup.created_by_name + (dup.created_at_label ? ' on ' + dup.created_at_label : '')"></span>
+                                                </div>
+                                                <div x-show="dup.assigned_recruiters && dup.assigned_recruiters.length > 0" class="text-[10px] text-slate-500">
+                                                    <span class="font-semibold text-slate-600">Assigned to:</span>
+                                                    <span x-text="dup.assigned_recruiters.join(', ')"></span>
+                                                </div>
+                                            </div>
+                                            <div class="flex shrink-0 items-center gap-2">
+                                                <template x-if="dup.can_open && dup.open_url">
+                                                    <a :href="dup.open_url" target="_blank" class="rounded-lg bg-violet-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-2xs hover:bg-violet-700">
+                                                        Open Existing Job →
+                                                    </a>
+                                                </template>
+                                                <template x-if="!dup.can_open">
+                                                    <span class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px] font-semibold text-slate-600">
+                                                        Already Created · Ask Admin/TL to Assign
+                                                    </span>
+                                                </template>
+                                            </div>
+                                        </div>
+                                    </template>
+                                </div>
+
+                                @if(!$isEdit)
+                                    <label x-show="hasExactActiveDuplicate" class="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-rose-200 bg-white/90 px-3 py-2 text-[11px] font-semibold text-rose-900">
+                                        <input type="checkbox" x-model="allowDuplicateConfirm" class="mt-0.5 size-4 rounded border-rose-400 text-rose-600 focus:ring-rose-500">
+                                        <span>Maine upar wali existing job opening check kar li hai, phir bhi mujhe ek alag new opening create karni hai.</span>
+                                    </label>
+                                @endif
                             </div>
 
                             <div>
@@ -736,6 +946,22 @@
                                 <div class="mt-0.5 font-semibold text-slate-800" x-text="selectedRecruiters.length + ' Recruiter(s) · ' + (commercialType === 'percentage' ? feePct + '% Fee' : '₹' + flatFee + ' Flat')"></div>
                             </div>
                         </div>
+
+                        @if(!$isEdit)
+                            <div x-show="hasExactActiveDuplicate" x-cloak class="rounded-xl border border-rose-300 bg-rose-50 p-4 text-xs">
+                                <div class="font-extrabold text-rose-900">🚫 Duplicate Active Opening Warning</div>
+                                <p class="mt-1 text-[11px] text-rose-800">
+                                    Is client ke liye same job title pehle se active hai (<span class="font-bold" x-text="duplicateMatches[0]?.job_code + ' — ' + duplicateMatches[0]?.title"></span>, created by <span class="font-bold" x-text="duplicateMatches[0]?.created_by_name"></span>).
+                                    <template x-if="duplicateMatches[0]?.can_open && duplicateMatches[0]?.open_url">
+                                        <a :href="duplicateMatches[0].open_url" target="_blank" class="ml-1 font-bold text-violet-700 underline">Open Existing Job →</a>
+                                    </template>
+                                </p>
+                                <label class="mt-2.5 flex cursor-pointer items-center gap-2 font-semibold text-rose-900">
+                                    <input type="checkbox" x-model="allowDuplicateConfirm" class="size-4 rounded border-rose-400 text-rose-600">
+                                    <span>Confirm: I still want to publish a separate opening</span>
+                                </label>
+                            </div>
+                        @endif
                     </div>
                 </div>
 

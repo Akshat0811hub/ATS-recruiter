@@ -92,6 +92,7 @@ Route::middleware(['auth'])->group(function () {
 
         // Job Requirements & Assignments (dynamically governed by Settings -> Access Control)
         Route::get('/jobs', [JobRequirementController::class, 'index'])->name('jobs.index');
+        Route::get('/jobs/check-duplicates', [JobRequirementController::class, 'checkDuplicates'])->name('jobs.check-duplicates');
         Route::middleware(['role_or_permission:jobs.create'])->group(function () {
             Route::get('/jobs/create', [JobRequirementController::class, 'create'])->name('jobs.create');
             Route::post('/jobs', [JobRequirementController::class, 'store'])->name('jobs.store');

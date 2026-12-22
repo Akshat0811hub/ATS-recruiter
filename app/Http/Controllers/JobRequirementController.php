@@ -17,6 +17,7 @@ use App\Models\Team;
 use App\Models\User;
 use App\Services\AuditService;
 use App\Services\EmailService;
+use App\Services\JobDuplicateService;
 use App\Services\RecruitmentAccess;
 use App\Services\StorageManagementService;
 use Illuminate\Http\Request;
@@ -41,7 +42,8 @@ class JobRequirementController extends Controller
 
     public function __construct(
         private readonly StorageManagementService $storageService,
-        private readonly EmailService $emailService
+        private readonly EmailService $emailService,
+        private readonly JobDuplicateService $jobDuplicateService
     ) {}
 
     public function index(Request $request)
@@ -151,6 +153,10 @@ class JobRequirementController extends Controller
             ->orderBy('name')
             ->get(['id', 'name']);
 
+        $duplicateJobGroups = (! $showArchived && ($user->isSuperAdmin() || $user->hasPermission('jobs.create') || $user->hasPermission('jobs.update')))
+            ? $this->jobDuplicateService->findActiveDuplicateGroups()
+            : collect();
+
         return response()->view('jobs.index', compact(
             'jobs',
             'clients',
@@ -159,8 +165,75 @@ class JobRequirementController extends Controller
             'accountManagers',
             'activeTotalCount',
             'archivedTotalCount',
-            'showArchived'
+            'showArchived',
+            'duplicateJobGroups'
         ))->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    }
+
+    /**
+     * Real-time duplicate job opening tracker endpoint called from the Add/Edit Job wizard.
+     */
+    public function checkDuplicates(Request $request)
+    {
+        $clientId = $request->integer('client_id') ?: null;
+        $clientName = trim((string) $request->query('client_name', ''));
+        $title = trim((string) $request->query('title', ''));
+        $location = trim((string) $request->query('location', ''));
+        $excludeJobId = $request->integer('exclude_job_id') ?: null;
+
+        $duplicates = $this->jobDuplicateService->findDuplicates(
+            $clientId,
+            $clientName !== '' ? $clientName : null,
+            $title !== '' ? $title : null,
+            $location !== '' ? $location : null,
+            $excludeJobId
+        );
+
+        $existingClient = ($clientId === null && $clientName !== '')
+            ? $this->jobDuplicateService->findMatchingClientByName($clientName)
+            : null;
+
+        $effectiveClientId = $clientId ?: ($existingClient['id'] ?? null);
+        $clientActiveJobs = collect();
+        $clientActiveCount = 0;
+
+        if ($effectiveClientId) {
+            $activeClientQuery = JobRequirement::query()
+                ->with('creator:id,name')
+                ->where('client_id', $effectiveClientId)
+                ->whereNotIn('status', JobDuplicateService::INACTIVE_STATUSES)
+                ->when($excludeJobId, fn ($q) => $q->where('id', '!=', $excludeJobId));
+
+            $clientActiveCount = (clone $activeClientQuery)->count();
+            $clientActiveJobs = (clone $activeClientQuery)
+                ->orderByDesc('id')
+                ->limit(6)
+                ->get(['id', 'job_code', 'title', 'location', 'openings_count', 'status', 'created_by', 'created_at'])
+                ->map(fn (JobRequirement $j): array => [
+                    'id' => $j->id,
+                    'job_code' => $j->job_code,
+                    'title' => $j->title,
+                    'location' => $j->location ?: 'N/A',
+                    'openings_count' => (int) $j->openings_count,
+                    'created_by_name' => $j->creator?->name ?? 'Team',
+                    'created_at_label' => $j->created_at?->timezone('Asia/Kolkata')->format('d M Y') ?? '',
+                    'can_open' => RecruitmentAccess::allows($j),
+                    'open_url' => RecruitmentAccess::allows($j) ? route('jobs.show', $j) : null,
+                ])
+                ->values();
+        }
+
+        $hasExactActive = $duplicates->contains(
+            fn (array $m): bool => ($m['match_level'] ?? '') === 'exact' && (bool) ($m['is_active'] ?? false)
+        );
+
+        return response()->json([
+            'duplicates' => $duplicates->values()->all(),
+            'has_exact_active' => $hasExactActive,
+            'existing_client' => $existingClient,
+            'client_active_jobs_count' => $clientActiveCount,
+            'client_active_jobs' => $clientActiveJobs->all(),
+        ])->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
 
     public function create(Request $request)
@@ -276,7 +349,31 @@ class JobRequirementController extends Controller
             'replacement_period_days' => ['nullable', 'integer', 'min:0', 'max:365'],
             'payment_terms_days' => ['nullable', 'integer', 'min:0', 'max:365'],
             'commercial_notes' => ['nullable', 'string', 'max:500'],
+            'allow_duplicate_confirm' => ['nullable', 'boolean'],
         ]);
+
+        // Server-side Duplicate Job Opening Guard: prevent accidental double-creation unless explicitly confirmed
+        $duplicateMatches = $this->jobDuplicateService->findDuplicates(
+            $creatingNewClient ? null : (int) ($data['client_id'] ?? 0),
+            $creatingNewClient ? trim((string) ($data['new_client_name'] ?? '')) : null,
+            trim((string) $data['title']),
+            trim((string) ($data['location'] ?? ''))
+        );
+
+        $exactActiveDuplicates = $duplicateMatches->filter(
+            fn (array $m): bool => ($m['match_level'] ?? '') === 'exact' && (bool) ($m['is_active'] ?? false)
+        )->values();
+
+        if ($exactActiveDuplicates->isNotEmpty() && ! $request->boolean('allow_duplicate_confirm')) {
+            $first = $exactActiveDuplicates->first();
+
+            return back()
+                ->withInput()
+                ->with('duplicate_job_matches', $exactActiveDuplicates->all())
+                ->withErrors([
+                    'title' => "Duplicate Opening Detected! [{$first['job_code']}] {$first['title']} for {$first['client_name']} is already open (created by {$first['created_by_name']}). Dobara mat banao — open the existing job instead, or tick the duplicate confirmation box below if you really need a separate opening.",
+                ]);
+        }
 
         return DB::transaction(function () use ($request, $data, $creatingNewClient) {
             if ($creatingNewClient) {
