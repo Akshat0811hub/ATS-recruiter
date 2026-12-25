@@ -775,8 +775,21 @@ class ExportImportService
         $targetClientId = isset($options['client_id']) && (int) $options['client_id'] > 0
             ? (int) $options['client_id']
             : ($targetJob?->client_id);
+        $newClientName = trim((string) ($options['new_client_name'] ?? ''));
         $targetClient = $targetClientId ? Client::find($targetClientId) : null;
         $autoCreateMissingJobs = (bool) ($options['auto_create_missing_jobs'] ?? false);
+        $createdClientId = null;
+
+        // If user typed a company name instead of choosing an existing client, match existing by normalized name first!
+        if ($targetJob === null && $targetClient === null && $newClientName !== '') {
+            $normNewClient = JobDuplicateService::normalizeText($newClientName);
+            foreach (Client::query()->get() as $existingClient) {
+                if (JobDuplicateService::normalizeText($existingClient->company_name) === $normNewClient) {
+                    $targetClient = $existingClient;
+                    break;
+                }
+            }
+        }
 
         $allowedStages = array_keys(self::importStageOptions());
         $requestedStage = trim((string) ($options['target_stage'] ?? 'sourced'));
@@ -851,6 +864,29 @@ class ExportImportService
 
         DB::beginTransaction();
         try {
+            // Auto-create brand-new Client inside the transaction if user typed a company name not yet in ATS
+            if ($targetJob === null && $targetClient === null && $newClientName !== '') {
+                $cleanCompanyName = preg_replace('/\s+/u', ' ', $newClientName) ?? $newClientName;
+                $slugDomain = Str::slug($cleanCompanyName) ?: 'client';
+                $targetClient = Client::create([
+                    'company_name' => $cleanCompanyName,
+                    'city' => 'India',
+                    'country' => 'India',
+                    'primary_hr_name' => 'HR Team',
+                    'primary_hr_email' => "hr@{$slugDomain}.com",
+                    'primary_hr_phone' => '0000000000',
+                    'account_manager_id' => $actorId,
+                    'placement_fee_percentage' => 8.33,
+                    'currency' => 'INR',
+                    'replacement_period_days' => 90,
+                    'payment_terms_days' => 30,
+                    'status' => 'active',
+                    'created_by' => $actorId,
+                ]);
+                $createdClientId = (int) $targetClient->id;
+                $autoCreateMissingJobs = true;
+            }
+
             foreach ($rows as $index => $row) {
                 $rowNumber = $index + 2; // Account for header row
                 $fullName = self::cleanImportedCell($row['full_name'] ?? $row['candidate_name'] ?? $row['candidate'] ?? $row['name'] ?? null);
@@ -1176,6 +1212,7 @@ class ExportImportService
             $rollbackMetadata = [
                 'client_id' => $targetClient?->id,
                 'client_name' => $targetClient?->company_name,
+                'created_client_id' => $createdClientId,
                 'target_stage' => $targetStage,
                 'target_stage_label' => $targetStageLabel,
                 'created_candidate_ids' => array_values(array_unique($createdCandidateIds)),
@@ -1206,6 +1243,8 @@ class ExportImportService
             $log->setAttribute('applications_created', $applicationsCreated);
             $log->setAttribute('jobs_created', count($createdJobIds));
             $log->setAttribute('jobs_matched', count($jobsSummary));
+            $log->setAttribute('client_created', $createdClientId !== null);
+            $log->setAttribute('client_name', $targetClient?->company_name);
 
             AuditService::log('candidates.imported', $log, $log->id, null, [
                 'file_name' => $fileName,
@@ -1231,9 +1270,9 @@ class ExportImportService
 
     /**
      * Cleanly undo a previous candidate bulk import batch using its exact rollback_metadata IDs.
-     * Never deletes pre-existing candidates or jobs that still have non-batch applications.
+     * Never deletes pre-existing candidates, jobs, or clients that still have non-batch records.
      *
-     * @return array{already_reverted: bool, applications_removed: int, candidates_removed: int, jobs_removed: int}
+     * @return array{already_reverted: bool, applications_removed: int, candidates_removed: int, jobs_removed: int, clients_removed: int}
      */
     public function undoCandidateImport(ImportExportLog $log): array
     {
@@ -1246,6 +1285,7 @@ class ExportImportService
                     'applications_removed' => 0,
                     'candidates_removed' => 0,
                     'jobs_removed' => 0,
+                    'clients_removed' => 0,
                 ];
             }
 
@@ -1257,6 +1297,7 @@ class ExportImportService
             $assignIds = array_map('intval', (array) ($meta['created_assignment_ids'] ?? []));
             $resumeIds = array_map('intval', (array) ($meta['created_resume_version_ids'] ?? []));
             $storageIds = array_map('intval', (array) ($meta['created_storage_record_ids'] ?? []));
+            $createdClientId = isset($meta['created_client_id']) ? (int) $meta['created_client_id'] : 0;
 
             if ($historyIds !== []) {
                 StatusHistory::whereIn('id', $historyIds)->delete();
@@ -1315,6 +1356,15 @@ class ExportImportService
                 }
             }
 
+            $clientsRemoved = 0;
+            if ($createdClientId > 0) {
+                $hasRemainingJobs = JobRequirement::withTrashed()->where('client_id', $createdClientId)->exists();
+                $hasRemainingApps = CandidateApplication::withTrashed()->where('client_id', $createdClientId)->exists();
+                if (! $hasRemainingJobs && ! $hasRemainingApps) {
+                    $clientsRemoved = Client::withTrashed()->whereKey($createdClientId)->forceDelete();
+                }
+            }
+
             $locked->update([
                 'status' => 'reverted',
                 'reverted_at' => now(),
@@ -1326,6 +1376,7 @@ class ExportImportService
                 'applications_removed' => $appsRemoved,
                 'candidates_removed' => $candidatesRemoved,
                 'jobs_removed' => $jobsRemoved,
+                'clients_removed' => $clientsRemoved,
             ]);
 
             return [
@@ -1333,6 +1384,7 @@ class ExportImportService
                 'applications_removed' => $appsRemoved,
                 'candidates_removed' => $candidatesRemoved,
                 'jobs_removed' => $jobsRemoved,
+                'clients_removed' => $clientsRemoved,
             ];
         });
     }

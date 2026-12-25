@@ -105,7 +105,7 @@
                             <div class="flex flex-wrap items-center gap-2">
                                 <span class="font-bold text-slate-900">{{ $impLog->file_name }}</span>
                                 @if(!empty($meta['client_name']))
-                                    <span class="rounded bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">{{ $meta['client_name'] }}</span>
+                                    <span class="rounded bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">{{ $meta['client_name'] }}{{ !empty($meta['created_client_id']) ? ' (New Company)' : '' }}</span>
                                 @endif
                                 @if(!empty($meta['target_stage_label']))
                                     <span class="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">Stage: {{ $meta['target_stage_label'] }}</span>
@@ -250,7 +250,12 @@
                 </div>
             @endif
             <form method="POST" action="{{ route('candidates.import') }}" enctype="multipart/form-data"
-                  x-data="{ importMode: @js(old('import_mode', 'client_designation')), targetStage: @js(old('target_stage', 'submitted')) }"
+                  x-data="{
+                      importMode: @js(old('import_mode', 'client_designation')),
+                      targetStage: @js(old('target_stage', 'submitted')),
+                      selectedClientId: @js((string) old('client_id', '')),
+                      newClientName: @js((string) old('new_client_name', ''))
+                  }"
                   class="mt-4 space-y-4">
                 @csrf
                 <input type="hidden" name="_form" value="candidate_import">
@@ -279,20 +284,36 @@
                     </button>
                 </div>
 
-                <!-- Mode A: Client + Auto-Map Job Designations -->
+                <!-- Mode A: Client (Existing OR Brand-New Company Name) + Auto-Map Job Designations -->
                 <div x-show="importMode === 'client_designation'" class="space-y-3 rounded-xl border border-violet-200 bg-violet-50/40 p-3.5">
                     <div>
-                        <label class="block font-semibold mb-1 text-slate-800">Select Client Company *</label>
-                        <select name="client_id" :required="importMode === 'client_designation'" class="field text-xs">
-                            <option value="">-- Choose Client (e.g. RMES India Private Limited) --</option>
+                        <label class="block font-semibold mb-1 text-slate-800">Select Existing Client Company</label>
+                        <select name="client_id" x-model="selectedClientId" @change="if (selectedClientId) newClientName = ''" :required="importMode === 'client_designation' && !newClientName.trim()" class="field text-xs">
+                            <option value="">-- Choose Existing Client --</option>
                             @foreach($clients ?? [] as $cl)
                                 <option value="{{ $cl->id }}" @selected(old('client_id') == $cl->id)>{{ $cl->company_name }} ({{ $cl->client_code }})</option>
                             @endforeach
                         </select>
                     </div>
+                    <div class="relative flex items-center py-0.5">
+                        <div class="grow border-t border-violet-200"></div>
+                        <span class="mx-2.5 shrink-0 text-[10px] font-bold uppercase text-violet-500">OR Type New Company Name</span>
+                        <div class="grow border-t border-violet-200"></div>
+                    </div>
+                    <div>
+                        <label class="block font-semibold mb-1 text-slate-800">Company Not in ATS Yet? Just Type Company Name</label>
+                        <input type="text"
+                               name="new_client_name"
+                               x-model="newClientName"
+                               @input="if (newClientName.trim()) selectedClientId = ''"
+                               :required="importMode === 'client_designation' && !selectedClientId"
+                               placeholder="e.g. RMES India Private Limited (auto-creates company + all job openings + candidates + resumes)"
+                               class="field text-xs bg-white">
+                        <p class="mt-1 text-[10px] text-slate-500">Agar ye company ATS me nahi hai to apne aap create ho jayegi; agar pehle se exist karti hai to usi me map ho jayega. <strong>Undo</strong> karne par new company bhi hat jayegi.</p>
+                    </div>
                     <label class="flex cursor-pointer items-start gap-2 rounded-lg border border-violet-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-700">
                         <input type="checkbox" name="auto_create_missing_jobs" value="1" checked class="mt-0.5 size-4 rounded border-slate-300 text-violet-600">
-                        <span>Auto-create missing Job Openings under this client if a Job Designation isn't created yet <span class="font-normal text-slate-500">(also fully removed on Undo)</span></span>
+                        <span>Auto-create missing Job Openings under this company if a Job Designation isn't created yet <span class="font-normal text-slate-500">(also fully removed on Undo)</span></span>
                     </label>
                 </div>
 

@@ -42,6 +42,7 @@ class ImportExportLog extends Model
 
         return ! empty($meta['created_candidate_ids'])
             || ! empty($meta['created_application_ids'])
-            || ! empty($meta['created_job_ids']);
+            || ! empty($meta['created_job_ids'])
+            || ! empty($meta['created_client_id']);
     }
 }

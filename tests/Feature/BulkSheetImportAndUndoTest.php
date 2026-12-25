@@ -176,4 +176,85 @@ class BulkSheetImportAndUndoTest extends TestCase
             ->assertRedirect()
             ->assertSessionHas('status');
     }
+
+    public function test_typing_brand_new_company_name_auto_creates_company_jobs_candidates_resumes_and_undo_removes_all(): void
+    {
+        $csvContent = implode("\n", [
+            'Job ID,Job Designation,Recruiter,Candidate,Candidate Resume,Mobile Number,Candidate Status,Hiring Type',
+            '90001,Solar Design Engineer,Sakshi Kaur,Aarav Patel,https://app.intellohire.com/public/file/sol1/resume/cv,9811122201,In process by client,PERMANENT',
+            '90002,Site Supervisor,Sakshi Kaur,Vikram Singh,https://app.intellohire.com/public/file/sol2/resume/cv,9811122202,In process by client,PERMANENT',
+        ]);
+
+        $upload = UploadedFile::fake()->createWithContent('new_company_sheet.csv', $csvContent);
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('candidates.import'), [
+                'import_file' => $upload,
+                'import_mode' => 'client_designation',
+                'new_client_name' => 'Nova Solar Energy Pvt Ltd',
+                'target_stage' => 'submitted',
+                'auto_create_missing_jobs' => 1,
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('last_import_log_id');
+
+        $newClient = Client::where('company_name', 'Nova Solar Energy Pvt Ltd')->first();
+        $this->assertNotNull($newClient);
+        $this->assertSame(2, JobRequirement::where('client_id', $newClient->id)->count());
+        $this->assertSame(2, CandidateApplication::where('client_id', $newClient->id)->where('pipeline_stage', 'submitted')->count());
+
+        $aarav = Candidate::where('mobile_number', '9811122201')->firstOrFail();
+        $this->assertSame('https://app.intellohire.com/public/file/sol1/resume/cv', $aarav->custom_fields_data['external_resume_url'] ?? null);
+
+        // Undo removes applications, candidates, auto-created jobs, AND the auto-created Company!
+        $log = ImportExportLog::orderByDesc('id')->firstOrFail();
+        $this->assertSame($newClient->id, $log->rollback_metadata['created_client_id'] ?? null);
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('candidates.import-undo', $log))
+            ->assertRedirect()
+            ->assertSessionHas('success');
+
+        $this->assertNull(Client::withTrashed()->find($newClient->id));
+        $this->assertSame(0, JobRequirement::withTrashed()->where('client_id', $newClient->id)->count());
+        $this->assertSame(0, CandidateApplication::withTrashed()->count());
+        $this->assertSame(0, Candidate::withTrashed()->count());
+    }
+
+    public function test_typing_existing_company_name_reuses_client_without_duplicating(): void
+    {
+        $csvContent = implode("\n", [
+            'Job Designation,Recruiter,Candidate,Mobile Number',
+            'Proposal Engineer,Sakshi Kaur,Meera Nair,9811122299',
+        ]);
+
+        $upload = UploadedFile::fake()->createWithContent('reuse_client.csv', $csvContent);
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('candidates.import'), [
+                'import_file' => $upload,
+                'import_mode' => 'client_designation',
+                'new_client_name' => '  rmes   india private limited  ',
+                'target_stage' => 'submitted',
+                'auto_create_missing_jobs' => 1,
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        // Still only 1 RMES client (no duplicate created)
+        $this->assertSame(1, Client::where('company_name', 'like', '%RMES%')->count());
+        $this->assertSame(1, JobRequirement::where('client_id', $this->rmesClient->id)->where('title', 'Proposal Engineer')->count());
+
+        // Undo removes auto-created job & candidate, but preserves the pre-existing RMES client!
+        $log = ImportExportLog::orderByDesc('id')->firstOrFail();
+        $this->assertNull($log->rollback_metadata['created_client_id'] ?? null);
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('candidates.import-undo', $log))
+            ->assertRedirect();
+
+        $this->assertNotNull(Client::find($this->rmesClient->id));
+        $this->assertSame(0, JobRequirement::withTrashed()->where('client_id', $this->rmesClient->id)->count());
+    }
 }

@@ -1095,13 +1095,17 @@ class CandidateController extends Controller
     {
         $maxKb = max(10240, $this->storageService->getMaxFileUploadKb());
         $maxMb = round($maxKb / 1024, 1);
-        $importMode = $request->input('import_mode', $request->filled('client_id') ? 'client_designation' : 'single_job');
+        $importMode = $request->input(
+            'import_mode',
+            ($request->filled('client_id') || $request->filled('new_client_name')) ? 'client_designation' : 'single_job'
+        );
         $allowedStages = array_keys(ExportImportService::importStageOptions());
 
         $request->validate([
             'import_file' => ['required', 'file', 'extensions:csv,txt,xlsx,pdf', "max:{$maxKb}"],
             'import_mode' => ['nullable', 'in:single_job,client_designation'],
-            'client_id' => [$importMode === 'client_designation' ? 'required' : 'nullable', 'exists:clients,id'],
+            'client_id' => [$importMode === 'client_designation' ? 'required_without:new_client_name' : 'nullable', 'nullable', 'exists:clients,id'],
+            'new_client_name' => [$importMode === 'client_designation' ? 'required_without:client_id' : 'nullable', 'nullable', 'string', 'max:180'],
             'job_requirement_id' => ['nullable', 'exists:job_requirements,id'],
             'target_stage' => ['nullable', 'in:'.implode(',', $allowedStages)],
             'auto_create_missing_jobs' => ['nullable', 'boolean'],
@@ -1109,7 +1113,8 @@ class CandidateController extends Controller
             'import_file.required' => 'Select a CSV, Excel (.xlsx), TXT, or PDF file before starting the import.',
             'import_file.extensions' => 'Upload a valid .csv, .txt, .xlsx, or .pdf candidate sheet.',
             'import_file.max' => "The import file must be {$maxMb} MB or smaller.",
-            'client_id.required' => 'Select the Client company (e.g. RMES India Private Limited) to map candidates by Job Designation.',
+            'client_id.required_without' => 'Select an existing Client company OR type a new Company Name (e.g. RMES India Private Limited).',
+            'new_client_name.required_without' => 'Select an existing Client company OR type a new Company Name (e.g. RMES India Private Limited).',
         ]);
 
         $file = $request->file('import_file');
@@ -1147,7 +1152,10 @@ class CandidateController extends Controller
         $jobId = ($importMode !== 'client_designation' && $request->filled('job_requirement_id'))
             ? (int) $request->input('job_requirement_id')
             : null;
-        $clientId = ($importMode === 'client_designation' && $request->filled('client_id'))
+        $newClientName = ($importMode === 'client_designation' && $request->filled('new_client_name'))
+            ? trim((string) $request->input('new_client_name'))
+            : '';
+        $clientId = ($importMode === 'client_designation' && $newClientName === '' && $request->filled('client_id'))
             ? (int) $request->input('client_id')
             : null;
         $targetStage = trim((string) $request->input('target_stage', $importMode === 'client_designation' ? 'submitted' : 'sourced'));
@@ -1158,6 +1166,7 @@ class CandidateController extends Controller
             $jobId,
             [
                 'client_id' => $clientId,
+                'new_client_name' => $newClientName !== '' ? $newClientName : null,
                 'target_stage' => $targetStage,
                 'auto_create_missing_jobs' => $request->boolean('auto_create_missing_jobs', $importMode === 'client_designation'),
             ]
@@ -1167,12 +1176,17 @@ class CandidateController extends Controller
         $appsCreated = (int) ($log->getAttribute('applications_created') ?? 0);
         $jobsCreated = (int) ($log->getAttribute('jobs_created') ?? 0);
         $jobsMatched = (int) ($log->getAttribute('jobs_matched') ?? 0);
+        $clientCreated = (bool) ($log->getAttribute('client_created') ?? false);
+        $clientName = (string) ($log->getAttribute('client_name') ?? '');
         $stageLabel = ExportImportService::importStageOptions()[$targetStage] ?? 'Candidate Leads';
 
         session()->flash('import_errors', $log->error_details ?? []);
         session()->flash('last_import_log_id', $log->id);
 
         $parts = ["{$log->processed_rows} rows processed"];
+        if ($clientCreated && $clientName !== '') {
+            $parts[] = "new company [{$clientName}] auto-created";
+        }
         if ($appsCreated > 0) {
             $parts[] = "{$appsCreated} placed in {$stageLabel}";
         }
@@ -1208,9 +1222,13 @@ class CandidateController extends Controller
             return back()->with('status', "Import batch [{$importLog->file_name}] was already undone earlier.");
         }
 
+        $clientRemovedText = ! empty($result['clients_removed'])
+            ? ", and {$result['clients_removed']} auto-created company"
+            : '';
+
         return back()->with(
             'success',
-            "Import undone for [{$importLog->file_name}]: removed {$result['applications_removed']} job application(s), {$result['candidates_removed']} candidate profile(s), and {$result['jobs_removed']} auto-created job opening(s)."
+            "Import undone for [{$importLog->file_name}]: removed {$result['applications_removed']} job application(s), {$result['candidates_removed']} candidate profile(s), {$result['jobs_removed']} auto-created job opening(s){$clientRemovedText}."
         );
     }
 
