@@ -7,6 +7,8 @@ use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\CandidateNote;
 use App\Models\CandidateSkill;
+use App\Models\Client;
+use App\Models\ImportExportLog;
 use App\Models\JobRequirement;
 use App\Models\ResumeVersion;
 use App\Models\SystemSetting;
@@ -104,10 +106,21 @@ class CandidateController extends Controller
             ->whereNotIn('status', ['successfully_closed', 'cancelled'])
             ->orderByDesc('id')
             ->get();
+        $clients = RecruitmentAccess::query(Client::class)
+            ->orderBy('company_name')
+            ->get(['id', 'client_code', 'company_name', 'city']);
+        $recentImportLogs = Auth::user()->hasRole(['super_admin', 'manager', 'team_leader'])
+            ? ImportExportLog::with(['user:id,name', 'revertedBy:id,name'])
+                ->where('operation_type', 'import')
+                ->where('entity_type', 'candidates')
+                ->orderByDesc('id')
+                ->limit(8)
+                ->get()
+            : collect();
         $sources = SystemSetting::getValue('candidate_sources', ['Direct Sourcing', 'Naukri', 'LinkedIn Recruiter', 'Employee Referral']);
         $totalOrganisationCandidates = Auth::user()->isSuperAdmin() ? Candidate::count() : null;
 
-        return view('candidates.index', compact('candidates', 'recruiters', 'activeJobs', 'sources', 'totalOrganisationCandidates'));
+        return view('candidates.index', compact('candidates', 'recruiters', 'activeJobs', 'clients', 'recentImportLogs', 'sources', 'totalOrganisationCandidates'));
     }
 
     public function checkDuplicates(Request $request)
@@ -1082,13 +1095,21 @@ class CandidateController extends Controller
     {
         $maxKb = max(10240, $this->storageService->getMaxFileUploadKb());
         $maxMb = round($maxKb / 1024, 1);
+        $importMode = $request->input('import_mode', $request->filled('client_id') ? 'client_designation' : 'single_job');
+        $allowedStages = array_keys(ExportImportService::importStageOptions());
+
         $request->validate([
             'import_file' => ['required', 'file', 'extensions:csv,txt,xlsx,pdf', "max:{$maxKb}"],
+            'import_mode' => ['nullable', 'in:single_job,client_designation'],
+            'client_id' => [$importMode === 'client_designation' ? 'required' : 'nullable', 'exists:clients,id'],
             'job_requirement_id' => ['nullable', 'exists:job_requirements,id'],
+            'target_stage' => ['nullable', 'in:'.implode(',', $allowedStages)],
+            'auto_create_missing_jobs' => ['nullable', 'boolean'],
         ], [
             'import_file.required' => 'Select a CSV, Excel (.xlsx), TXT, or PDF file before starting the import.',
             'import_file.extensions' => 'Upload a valid .csv, .txt, .xlsx, or .pdf candidate sheet.',
             'import_file.max' => "The import file must be {$maxMb} MB or smaller.",
+            'client_id.required' => 'Select the Client company (e.g. RMES India Private Limited) to map candidates by Job Designation.',
         ]);
 
         $file = $request->file('import_file');
@@ -1099,13 +1120,22 @@ class CandidateController extends Controller
         $headers = $extracted['headers'];
         $rows = $extracted['rows'];
 
-        $hasNameColumn = count(array_intersect(['full_name', 'candidate_name', 'name'], $headers)) > 0;
+        $hasNameColumn = count(array_intersect(['full_name', 'candidate_name', 'candidate', 'name'], $headers)) > 0;
         $hasPhoneColumn = count(array_intersect(['mobile_number', 'mobile', 'phone', 'phone_number', 'contact', 'contact_number'], $headers)) > 0;
 
         if (! $hasNameColumn || ! $hasPhoneColumn) {
             return back()->withErrors([
-                'import_file' => 'The uploaded file must include Candidate Name (or full_name) and Phone (or mobile_number) columns. Download the CSV template to see the expected format.',
+                'import_file' => 'The uploaded file must include Candidate / Candidate Name (or full_name) and Mobile Number / Phone columns.',
             ])->withInput();
+        }
+
+        if ($importMode === 'client_designation') {
+            $hasDesignationColumn = count(array_intersect(['job_designation', 'job_title', 'opening', 'position'], $headers)) > 0;
+            if (! $hasDesignationColumn) {
+                return back()->withErrors([
+                    'import_file' => 'To auto-map jobs by designation under a Client, the sheet must include a "Job Designation" (or job_title) column.',
+                ])->withInput();
+            }
         }
 
         if (empty($rows)) {
@@ -1114,17 +1144,73 @@ class CandidateController extends Controller
             ])->withInput();
         }
 
-        $jobId = $request->filled('job_requirement_id') ? (int) $request->input('job_requirement_id') : null;
-        $log = $this->exportImportService->importCandidatesFromRows($rows, $file->getClientOriginalName(), $jobId);
+        $jobId = ($importMode !== 'client_designation' && $request->filled('job_requirement_id'))
+            ? (int) $request->input('job_requirement_id')
+            : null;
+        $clientId = ($importMode === 'client_designation' && $request->filled('client_id'))
+            ? (int) $request->input('client_id')
+            : null;
+        $targetStage = trim((string) $request->input('target_stage', $importMode === 'client_designation' ? 'submitted' : 'sourced'));
+
+        $log = $this->exportImportService->importCandidatesFromRows(
+            $rows,
+            $file->getClientOriginalName(),
+            $jobId,
+            [
+                'client_id' => $clientId,
+                'target_stage' => $targetStage,
+                'auto_create_missing_jobs' => $request->boolean('auto_create_missing_jobs', $importMode === 'client_designation'),
+            ]
+        );
+
         $resumesLinked = (int) ($log->getAttribute('resumes_linked') ?? 0);
+        $appsCreated = (int) ($log->getAttribute('applications_created') ?? 0);
+        $jobsCreated = (int) ($log->getAttribute('jobs_created') ?? 0);
+        $jobsMatched = (int) ($log->getAttribute('jobs_matched') ?? 0);
+        $stageLabel = ExportImportService::importStageOptions()[$targetStage] ?? 'Candidate Leads';
 
         session()->flash('import_errors', $log->error_details ?? []);
+        session()->flash('last_import_log_id', $log->id);
 
-        $resumeSummary = $resumesLinked > 0 ? " ({$resumesLinked} resume".($resumesLinked === 1 ? '' : 's').' linked)' : '';
+        $parts = ["{$log->processed_rows} rows processed"];
+        if ($appsCreated > 0) {
+            $parts[] = "{$appsCreated} placed in {$stageLabel}";
+        }
+        if ($jobsMatched > 0) {
+            $parts[] = "{$jobsMatched} job opening(s) linked".($jobsCreated > 0 ? " ({$jobsCreated} newly created)" : '');
+        }
+        if ($resumesLinked > 0) {
+            $parts[] = "{$resumesLinked} resume link(s) attached";
+        }
+        if ($log->duplicate_rows > 0) {
+            $parts[] = "{$log->duplicate_rows} duplicates skipped";
+        }
+        if ($log->failed_rows > 0) {
+            $parts[] = "{$log->failed_rows} invalid rows";
+        }
 
         return back()->with(
             'success',
-            "Import completed: {$log->processed_rows} imported{$resumeSummary}, {$log->duplicate_rows} duplicates skipped, {$log->failed_rows} invalid rows."
+            'Import completed: '.implode(', ', $parts).'. You can undo this entire batch anytime using the "Undo This Import" button below.'
+        );
+    }
+
+    public function undoImport(ImportExportLog $importLog)
+    {
+        abort_unless(
+            $importLog->operation_type === 'import' && $importLog->entity_type === 'candidates',
+            404
+        );
+
+        $result = $this->exportImportService->undoCandidateImport($importLog);
+
+        if ($result['already_reverted']) {
+            return back()->with('status', "Import batch [{$importLog->file_name}] was already undone earlier.");
+        }
+
+        return back()->with(
+            'success',
+            "Import undone for [{$importLog->file_name}]: removed {$result['applications_removed']} job application(s), {$result['candidates_removed']} candidate profile(s), and {$result['jobs_removed']} auto-created job opening(s)."
         );
     }
 

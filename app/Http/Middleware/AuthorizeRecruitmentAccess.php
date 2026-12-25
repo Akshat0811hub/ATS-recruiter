@@ -33,7 +33,7 @@ class AuthorizeRecruitmentAccess
             $name === 'candidates.calls.store' => 'calls.record',
             $name === 'candidates.store' => 'candidates.create',
             $name === 'candidates.export' => 'candidates.export',
-            $name === 'candidates.import', $name === 'candidates.import-template' => 'candidates.import',
+            $name === 'candidates.import', $name === 'candidates.import-template', $name === 'candidates.import-undo' => 'candidates.import',
             $name === 'candidates.merge' => 'candidates.merge',
             str_starts_with($name, 'candidates.') => $request->isMethod('GET') ? 'candidates.view' : 'candidates.update',
             str_starts_with($name, 'tasks.') => 'tasks.manage',

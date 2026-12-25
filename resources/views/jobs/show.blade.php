@@ -232,9 +232,14 @@
             'current_ctc' => $cand?->current_ctc ? '₹' . number_format(((float) $cand->current_ctc) / 100000, 2) . ' L' : '—',
             'expected_ctc' => $cand?->expected_ctc ? '₹' . number_format(((float) $cand->expected_ctc) / 100000, 2) . ' L' : '—',
             'notice' => $cand?->notice_period_days !== null ? $cand->notice_period_days . ' Days' : '—',
-            'resume_url' => $cand?->primaryResume ? route('documents.download', $cand->primaryResume->storage_record_id) : null,
-            'resume_preview_url' => $cand?->primaryResume ? route('documents.preview', $cand->primaryResume->storage_record_id) : null,
-            'resume_filename' => $cand?->primaryResume?->original_filename,
+            'resume_url' => $cand?->primaryResume
+                ? route('documents.download', $cand->primaryResume->storage_record_id)
+                : (is_array($cand?->custom_fields_data) ? ($cand->custom_fields_data['external_resume_url'] ?? null) : null),
+            'resume_preview_url' => $cand?->primaryResume
+                ? route('documents.preview', $cand->primaryResume->storage_record_id)
+                : (is_array($cand?->custom_fields_data) ? ($cand->custom_fields_data['external_resume_url'] ?? null) : null),
+            'resume_is_external' => ! $cand?->primaryResume && ! empty($cand?->custom_fields_data['external_resume_url']),
+            'resume_filename' => $cand?->primaryResume?->original_filename ?? (! empty($cand?->custom_fields_data['external_resume_url']) ? 'External Resume Link' : null),
             'profile_url' => $cand ? route('candidates.show', $cand) : '#',
             'edit_payload' => $buildCandidateEditPayload($cand),
         ];
@@ -987,11 +992,18 @@
                     <div class="flex flex-wrap items-center justify-between gap-2 border-y border-slate-100 py-2.5 text-[11px] font-bold uppercase">
                         <div class="flex flex-wrap items-center gap-3">
                             <button type="button"
-                                    x-show="selectedApp.resume_preview_url"
+                                    x-show="selectedApp.resume_preview_url && !selectedApp.resume_is_external"
                                     @click="resumeModal = { title: selectedApp.full_name + ' — Resume', filename: selectedApp.resume_filename, preview_url: selectedApp.resume_preview_url, download_url: selectedApp.resume_url }"
                                     class="text-violet-700 hover:underline">
                                 👁 VIEW RESUME
                             </button>
+                            <a x-show="selectedApp.resume_preview_url && selectedApp.resume_is_external"
+                               :href="selectedApp.resume_preview_url"
+                               target="_blank"
+                               rel="noopener noreferrer"
+                               class="text-violet-700 hover:underline">
+                                👁 VIEW RESUME ↗
+                            </a>
                             <span x-show="!selectedApp.resume_preview_url" class="text-slate-300">NO RESUME</span>
                             <button type="button"
                                     @click="editCandidate = JSON.parse(JSON.stringify(selectedApp.edit_payload))"

@@ -126,6 +126,7 @@ Route::middleware(['auth'])->group(function () {
         Route::delete('/whatsapp/scheduled/{message}', [WhatsAppController::class, 'cancel'])->name('whatsapp.scheduled.cancel');
         Route::get('/candidates/import-template', [CandidateController::class, 'downloadImportTemplate'])->name('candidates.import-template');
         Route::post('/candidates/import', [CandidateController::class, 'import'])->middleware('role_or_permission:candidates.import,super_admin,manager,team_leader')->name('candidates.import');
+        Route::post('/candidates/imports/{importLog}/undo', [CandidateController::class, 'undoImport'])->middleware('role_or_permission:candidates.import,super_admin,manager,team_leader')->name('candidates.import-undo');
         Route::get('/candidates/export', [CandidateController::class, 'export'])->middleware('role_or_permission:candidates.export,super_admin,manager')->name('candidates.export');
         Route::post('/candidates', [CandidateController::class, 'store'])->name('candidates.store');
         Route::get('/candidates/{candidate}', [CandidateController::class, 'show'])->name('candidates.show');

@@ -103,6 +103,11 @@
                        class="rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50">
                         ⬇ Download
                     </a>
+                @elseif(!empty($custom['external_resume_url']))
+                    <a href="{{ $custom['external_resume_url'] }}" target="_blank" rel="noopener noreferrer"
+                       class="rounded-lg bg-violet-600 px-3.5 py-2 font-semibold text-white shadow-xs transition hover:bg-violet-700">
+                        👁 View Resume ↗
+                    </a>
                 @endif
                 <button type="button"
                         @click="editCandidate = {{ Js::from($editPayload) }}"

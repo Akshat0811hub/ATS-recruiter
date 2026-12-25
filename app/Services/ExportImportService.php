@@ -5,9 +5,16 @@ namespace App\Services;
 use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\CandidateSkill;
+use App\Models\Client;
+use App\Models\ClientSubmission;
 use App\Models\ImportExportLog;
+use App\Models\JobAssignment;
 use App\Models\JobRequirement;
 use App\Models\ResumeVersion;
+use App\Models\ScreeningRecord;
+use App\Models\StatusHistory;
+use App\Models\StorageRecord;
+use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -130,7 +137,10 @@ class ExportImportService
             $rowAssoc = [];
             foreach ($headers as $idx => $key) {
                 if ($key !== '') {
-                    $rowAssoc[$key] = $data[$idx] ?? null;
+                    $cellVal = $data[$idx] ?? null;
+                    if (! array_key_exists($key, $rowAssoc) || (trim((string) ($rowAssoc[$key] ?? '')) === '' && trim((string) ($cellVal ?? '')) !== '')) {
+                        $rowAssoc[$key] = $cellVal;
+                    }
                 }
             }
             $rows[] = $rowAssoc;
@@ -263,7 +273,10 @@ class ExportImportService
                 $assoc = [];
                 foreach ($headers as $idx => $key) {
                     if ($key !== '') {
-                        $assoc[$key] = $data[$idx] ?? null;
+                        $cellVal = $data[$idx] ?? null;
+                        if (! array_key_exists($key, $assoc) || (trim((string) ($assoc[$key] ?? '')) === '' && trim((string) ($cellVal ?? '')) !== '')) {
+                            $assoc[$key] = $cellVal;
+                        }
                     }
                 }
                 $rows[] = $assoc;
@@ -719,30 +732,128 @@ class ExportImportService
     }
 
     /**
+     * Allowed target pipeline stages for bulk candidate imports.
+     *
+     * @return array<string, string>
+     */
+    public static function importStageOptions(): array
+    {
+        return [
+            'submitted' => 'Screening (Client)',
+            'screened' => 'Internal Screening',
+            'sourced' => 'Candidate Leads',
+            'interview_scheduled' => 'Round 1 (Interview)',
+            'interview_in_progress' => 'Round 2 / Final Interview',
+            'joined' => 'Joined',
+        ];
+    }
+
+    /**
      * Process candidate import rows in memory-safe batches for shared hosting.
-     * Supports IntelloHire & standard headers, auto-downloads & links remote Resume PDFs,
-     * never overwrites existing candidates silently, and optionally attaches imported candidates to a job.
+     * Supports single-job attachment OR multi-job auto-mapping by Job Designation under a selected Client,
+     * places imported applications in the chosen pipeline stage (e.g. Screening (Client)),
+     * matches recruiters by name, links remote Resume URLs without timing out on large sheets,
+     * and records full rollback metadata for 1-click Undo.
+     *
+     * @param  array<string, mixed>  $options
      */
     public function importCandidatesFromRows(
         array $rows,
         string $fileName = 'candidates_import.csv',
-        ?int $jobRequirementId = null
+        ?int $jobRequirementId = null,
+        array $options = []
     ): ImportExportLog {
         $totalRows = count($rows);
         $processed = 0;
+        $applicationsCreated = 0;
         $duplicates = 0;
         $failed = 0;
         $resumesLinked = 0;
         $errors = [];
 
-        $targetJob = $jobRequirementId ? JobRequirement::find($jobRequirementId) : null;
+        $targetJob = $jobRequirementId ? JobRequirement::with('client')->find($jobRequirementId) : null;
+        $targetClientId = isset($options['client_id']) && (int) $options['client_id'] > 0
+            ? (int) $options['client_id']
+            : ($targetJob?->client_id);
+        $targetClient = $targetClientId ? Client::find($targetClientId) : null;
+        $autoCreateMissingJobs = (bool) ($options['auto_create_missing_jobs'] ?? false);
+
+        $allowedStages = array_keys(self::importStageOptions());
+        $requestedStage = trim((string) ($options['target_stage'] ?? 'sourced'));
+        $targetStage = in_array($requestedStage, $allowedStages, true) ? $requestedStage : 'sourced';
+        $targetStageLabel = self::importStageOptions()[$targetStage] ?? 'Candidate Leads';
+
+        // Avoid shared-hosting HTTP timeout on huge sheets (>25 resume URLs): link URLs immediately instead of blocking on 490 downloads.
+        $resumeUrlCount = 0;
+        foreach ($rows as $r) {
+            $u = self::cleanImportedCell($r['candidate_resume'] ?? $r['resume'] ?? $r['resume_url'] ?? $r['resume_link'] ?? $r['cv'] ?? $r['cv_url'] ?? $r['cv_link'] ?? null);
+            if ($u !== null && preg_match('/^https?:\/\//i', $u)) {
+                $resumeUrlCount++;
+            }
+        }
+        $downloadRemoteResumes = array_key_exists('download_remote_resumes', $options)
+            ? (bool) $options['download_remote_resumes']
+            : ($resumeUrlCount <= 25);
+
         $actorId = Auth::id();
+
+        // Preload users for fast recruiter name matching (exact full name or unique first name)
+        $usersByFullName = [];
+        $usersByFirstName = [];
+        $firstNameCollisions = [];
+        foreach (User::query()->where('is_active', true)->get(['id', 'name']) as $u) {
+            $normFull = JobDuplicateService::normalizeText($u->name);
+            if ($normFull !== '') {
+                $usersByFullName[$normFull] = (int) $u->id;
+                $first = explode(' ', $normFull)[0] ?? '';
+                if ($first !== '') {
+                    if (isset($usersByFirstName[$first]) && $usersByFirstName[$first] !== (int) $u->id) {
+                        $firstNameCollisions[$first] = true;
+                    } else {
+                        $usersByFirstName[$first] = (int) $u->id;
+                    }
+                }
+            }
+        }
+
+        // Preload client jobs for fast designation matching
+        $clientJobsByNorm = [];
+        $clientJobsByCompact = [];
+        if ($targetJob === null && $targetClient !== null) {
+            $existingClientJobs = JobRequirement::query()
+                ->where('client_id', $targetClient->id)
+                ->orderByRaw("CASE WHEN status IN ('successfully_closed', 'cancelled') THEN 1 ELSE 0 END ASC")
+                ->orderByDesc('id')
+                ->get();
+
+            foreach ($existingClientJobs as $cj) {
+                $normTitle = JobDuplicateService::normalizeText($cj->title);
+                $compactTitle = preg_replace('/[^a-z0-9]+/', '', $normTitle) ?? '';
+                if ($normTitle !== '' && ! isset($clientJobsByNorm[$normTitle])) {
+                    $clientJobsByNorm[$normTitle] = $cj;
+                }
+                if ($compactTitle !== '' && ! isset($clientJobsByCompact[$compactTitle])) {
+                    $clientJobsByCompact[$compactTitle] = $cj;
+                }
+            }
+        }
+
+        // Rollback trackers (exact IDs created by THIS import batch only!)
+        $createdCandidateIds = [];
+        $createdApplicationIds = [];
+        $createdJobIds = [];
+        $createdAssignmentIds = [];
+        $createdResumeVersionIds = [];
+        $createdStorageRecordIds = [];
+        $createdStatusHistoryIds = [];
+        $jobsSummary = [];
+        $assignedJobRecruiters = [];
 
         DB::beginTransaction();
         try {
             foreach ($rows as $index => $row) {
                 $rowNumber = $index + 2; // Account for header row
-                $fullName = self::cleanImportedCell($row['full_name'] ?? $row['candidate_name'] ?? $row['name'] ?? null);
+                $fullName = self::cleanImportedCell($row['full_name'] ?? $row['candidate_name'] ?? $row['candidate'] ?? $row['name'] ?? null);
                 $mobile = self::cleanImportedCell($row['mobile_number'] ?? $row['mobile'] ?? $row['phone'] ?? $row['phone_number'] ?? $row['contact'] ?? $row['contact_number'] ?? null);
                 $email = self::cleanImportedCell($row['email'] ?? $row['email_address'] ?? $row['email_id'] ?? null);
 
@@ -760,10 +871,73 @@ class ExportImportService
                     continue;
                 }
 
+                // Resolve target Job Requirement for this row (single selected job OR Client + Job Designation column)
+                $rowJob = $targetJob;
+                $rawJobDesignation = self::cleanImportedCell($row['job_designation'] ?? $row['job_title'] ?? $row['opening'] ?? $row['position'] ?? null);
+                $cleanJobDesignation = $rawJobDesignation !== null
+                    ? (preg_replace('/\s+/u', ' ', trim($rawJobDesignation)) ?? trim($rawJobDesignation))
+                    : null;
+
+                if ($rowJob === null && $targetClient !== null && $cleanJobDesignation !== null) {
+                    $normDesig = JobDuplicateService::normalizeText($cleanJobDesignation);
+                    $compactDesig = preg_replace('/[^a-z0-9]+/', '', $normDesig) ?? '';
+
+                    $rowJob = $clientJobsByNorm[$normDesig]
+                        ?? ($compactDesig !== '' ? ($clientJobsByCompact[$compactDesig] ?? null) : null);
+
+                    if ($rowJob === null && $autoCreateMissingJobs) {
+                        $hiringTypeRaw = strtolower((string) (self::cleanImportedCell($row['hiring_type'] ?? null) ?? ''));
+                        $employmentType = str_contains($hiringTypeRaw, 'contract') ? 'contract' : 'full_time';
+
+                        $rowJob = JobRequirement::create([
+                            'client_id' => $targetClient->id,
+                            'title' => $cleanJobDesignation,
+                            'location' => $targetClient->city ?: 'India',
+                            'country' => $targetClient->country ?: 'India',
+                            'work_mode' => 'onsite',
+                            'employment_type' => $employmentType,
+                            'openings_count' => 1,
+                            'remaining_count' => 1,
+                            'priority' => 'medium',
+                            'status' => 'assigned',
+                            'created_by' => $actorId,
+                            'internal_instructions' => "Auto-created from bulk sheet import ({$fileName}).",
+                        ]);
+
+                        $createdJobIds[] = (int) $rowJob->id;
+                        if ($normDesig !== '') {
+                            $clientJobsByNorm[$normDesig] = $rowJob;
+                        }
+                        if ($compactDesig !== '') {
+                            $clientJobsByCompact[$compactDesig] = $rowJob;
+                        }
+                    }
+
+                    if ($rowJob === null) {
+                        $failed++;
+                        $errors[] = "Row {$rowNumber} ({$fullName}): No job opening matched '{$cleanJobDesignation}' under {$targetClient->company_name}.";
+
+                        continue;
+                    }
+                }
+
+                // Resolve recruiter attribution from Excel Recruiter column (fallback to importing actor)
+                $rowRecruiterRaw = self::cleanImportedCell($row['recruiter'] ?? $row['recruiter_name'] ?? $row['sourced_by'] ?? $row['owner'] ?? null);
+                $rowRecruiterId = $actorId;
+                if ($rowRecruiterRaw !== null) {
+                    $normRec = JobDuplicateService::normalizeText($rowRecruiterRaw);
+                    $firstRec = explode(' ', $normRec)[0] ?? '';
+                    if (isset($usersByFullName[$normRec])) {
+                        $rowRecruiterId = $usersByFullName[$normRec];
+                    } elseif ($firstRec !== '' && isset($usersByFirstName[$firstRec]) && ! isset($firstNameCollisions[$firstRec])) {
+                        $rowRecruiterId = $usersByFirstName[$firstRec];
+                    }
+                }
+
                 $totalExpRaw = self::cleanImportedCell($row['total_experience'] ?? $row['total_experience_(yrs)'] ?? $row['experience'] ?? $row['exp'] ?? null);
                 $relevantExpRaw = self::cleanImportedCell($row['relevant_experience'] ?? $row['relevant_experience_(yrs)'] ?? null);
                 $currentCtcRaw = self::cleanImportedCell($row['current_ctc'] ?? $row['current_salary'] ?? $row['current_ctc_(lpa)'] ?? $row['current_ctc_(lacs)'] ?? null);
-                $expectedCtcRaw = self::cleanImportedCell($row['expected_ctc'] ?? $row['expected_salary'] ?? $row['expected_ctc_(lpa)'] ?? $row['expected_ctc_(lacs)'] ?? null);
+                $expectedCtcRaw = self::cleanImportedCell($row['expected_ctc'] ?? $row['expected_salary'] ?? $row['offered_ctc'] ?? $row['expected_ctc_(lpa)'] ?? $row['expected_ctc_(lacs)'] ?? null);
                 $noticeDaysRaw = self::cleanImportedCell($row['notice_period_days'] ?? $row['notice_period_(days)'] ?? $row['notice_period'] ?? $row['notice'] ?? null);
 
                 $parsedTotalExp = self::parseExperienceValue($totalExpRaw);
@@ -792,110 +966,227 @@ class ExportImportService
                     continue;
                 }
 
+                $resumeUrl = self::cleanImportedCell($row['candidate_resume'] ?? $row['resume'] ?? $row['resume_url'] ?? $row['resume_link'] ?? $row['cv'] ?? $row['cv_url'] ?? $row['cv_link'] ?? null);
+
                 $existingDuplicates = $this->duplicateService->findDuplicates($mobile, $email);
+                $candidate = null;
+                $candidateWasCreated = false;
+
                 if ($existingDuplicates->isNotEmpty()) {
-                    $duplicates++;
-                    $errors[] = "Row {$rowNumber}: Duplicate skipped; a candidate with matching contact details already exists.";
+                    if ($rowJob === null) {
+                        $duplicates++;
+                        $errors[] = "Row {$rowNumber}: Duplicate skipped; a candidate with matching contact details already exists.";
 
-                    continue;
-                }
+                        continue;
+                    }
 
-                $consentInput = strtolower((string) (self::cleanImportedCell($row['consent_status'] ?? null) ?? 'pending'));
-                $consentStatus = in_array($consentInput, ['granted', 'pending', 'withdrawn'], true) ? $consentInput : 'pending';
+                    // Reuse existing candidate so multi-job rows in the same sheet (or pre-existing ATS candidates) can still be attached to the target job!
+                    $candidate = $existingDuplicates->first();
+                    $alreadyAppliedToJob = CandidateApplication::withTrashed()
+                        ->where('candidate_id', $candidate->id)
+                        ->where('job_requirement_id', $rowJob->id)
+                        ->exists();
 
-                $totalExperience = $parsedTotalExp !== null ? $parsedTotalExp : 0.0;
-                $relevantExperience = $parsedRelExp !== null ? $parsedRelExp : $totalExperience;
+                    if ($alreadyAppliedToJob) {
+                        $duplicates++;
+                        $errors[] = "Row {$rowNumber} ({$fullName}): Already added to {$rowJob->title} ({$rowJob->job_code}); skipped duplicate.";
 
-                $employer = self::cleanImportedCell($row['current_employer'] ?? $row['last_company'] ?? $row['current_company'] ?? $row['company'] ?? $row['company_name'] ?? null);
-                $designation = self::cleanImportedCell($row['current_designation'] ?? $row['profile'] ?? $row['designation'] ?? $row['role'] ?? $row['job_title'] ?? $row['title'] ?? null);
-                $location = self::cleanImportedCell($row['current_location'] ?? $row['location'] ?? $row['city'] ?? $row['current_city'] ?? null);
-                $preferredLocation = self::cleanImportedCell($row['preferred_location'] ?? $row['looking_for_jobs_in'] ?? $row['preferred_city'] ?? null);
-                $resumeUrl = self::cleanImportedCell($row['resume'] ?? $row['resume_url'] ?? $row['resume_link'] ?? $row['cv'] ?? $row['cv_url'] ?? $row['cv_link'] ?? null);
+                        continue;
+                    }
 
-                $customFieldsData = [];
-                if ($employer !== null || $designation !== null) {
-                    $customFieldsData['experiences'] = [[
-                        'company' => $employer ?? '',
-                        'title' => $designation ?? '',
-                        'location' => $location ?? '',
-                        'from' => '',
-                        'until' => '',
-                    ]];
-                }
-                if ($resumeUrl !== null && preg_match('/^https?:\/\//i', $resumeUrl)) {
-                    $customFieldsData['external_resume_url'] = $resumeUrl;
-                }
+                    // Preserve external resume link on existing candidate if they didn't have one yet
+                    if ($resumeUrl !== null && preg_match('/^https?:\/\//i', $resumeUrl)) {
+                        $existingCustom = is_array($candidate->custom_fields_data) ? $candidate->custom_fields_data : [];
+                        if (empty($existingCustom['external_resume_url']) && ! $candidate->primaryResume) {
+                            $existingCustom['external_resume_url'] = $resumeUrl;
+                            Candidate::find($candidate->id)?->update(['custom_fields_data' => $existingCustom]);
+                        }
+                    }
+                } else {
+                    $consentInput = strtolower((string) (self::cleanImportedCell($row['consent_status'] ?? null) ?? 'pending'));
+                    $consentStatus = in_array($consentInput, ['granted', 'pending', 'withdrawn'], true) ? $consentInput : 'pending';
 
-                $candidate = Candidate::create([
-                    'full_name' => $fullName,
-                    'mobile_number' => $mobile,
-                    'alternate_number' => self::cleanImportedCell($row['alternate_number'] ?? null),
-                    'email' => $email,
-                    'current_location' => $location,
-                    'preferred_location' => $preferredLocation,
-                    'country' => self::cleanImportedCell($row['country'] ?? null) ?? 'India',
-                    'current_employer' => $employer,
-                    'current_designation' => $designation,
-                    'total_experience' => $totalExperience,
-                    'relevant_experience' => $relevantExperience,
-                    'qualifications' => self::cleanImportedCell($row['qualifications'] ?? $row['education'] ?? null),
-                    'industry' => self::cleanImportedCell($row['industry'] ?? null),
-                    'current_ctc' => $parsedCurrentCtc,
-                    'expected_ctc' => $parsedExpectedCtc,
-                    'currency' => self::cleanImportedCell($row['currency'] ?? null) ?? 'INR',
-                    'notice_period_days' => $parsedNoticeDays,
-                    'source' => self::cleanImportedCell($row['source'] ?? null) ?? 'Bulk Import',
-                    'consent_status' => $consentStatus,
-                    'consent_recorded_at' => $consentStatus === 'granted' ? now() : null,
-                    'assigned_recruiter_id' => $actorId,
-                    'created_by' => $actorId,
-                    'remarks' => self::cleanImportedCell($row['remarks'] ?? null),
-                    'custom_fields_data' => $customFieldsData !== [] ? $customFieldsData : null,
-                ]);
+                    $totalExperience = $parsedTotalExp !== null ? $parsedTotalExp : 0.0;
+                    $relevantExperience = $parsedRelExp !== null ? $parsedRelExp : $totalExperience;
 
-                if (! empty($row['skills'])) {
-                    $skillsList = is_array($row['skills'])
-                        ? $row['skills']
-                        : array_filter(array_map('trim', explode(',', (string) $row['skills'])));
+                    $employer = self::cleanImportedCell($row['current_employer'] ?? $row['last_company'] ?? $row['current_company'] ?? $row['company'] ?? $row['company_name'] ?? null);
+                    $designation = self::cleanImportedCell($row['current_designation'] ?? $row['profile'] ?? $row['designation'] ?? $row['role'] ?? $cleanJobDesignation ?? $row['title'] ?? null);
+                    $location = self::cleanImportedCell($row['current_location'] ?? $row['location'] ?? $row['city'] ?? $row['current_city'] ?? null);
+                    $preferredLocation = self::cleanImportedCell($row['preferred_location'] ?? $row['looking_for_jobs_in'] ?? $row['preferred_city'] ?? null);
 
-                    foreach (array_unique($skillsList) as $skillName) {
-                        $cleanedSkill = self::cleanImportedCell($skillName);
-                        if ($cleanedSkill !== null) {
-                            CandidateSkill::firstOrCreate([
-                                'candidate_id' => $candidate->id,
-                                'skill_name' => $cleanedSkill,
-                            ]);
+                    $remarkParts = [];
+                    if ($baseRemark = self::cleanImportedCell($row['remarks'] ?? null)) {
+                        $remarkParts[] = $baseRemark;
+                    }
+                    if ($sheetStatus = self::cleanImportedCell($row['candidate_status'] ?? null)) {
+                        $remarkParts[] = "Sheet Status: {$sheetStatus}";
+                    }
+                    if ($sheetFeedback = self::cleanImportedCell($row['feedback'] ?? null)) {
+                        $remarkParts[] = "Feedback: {$sheetFeedback}";
+                    }
+                    if ($rowRecruiterRaw !== null) {
+                        $remarkParts[] = "Sheet Recruiter: {$rowRecruiterRaw}";
+                    }
+
+                    $customFieldsData = [];
+                    if ($employer !== null || $designation !== null) {
+                        $customFieldsData['experiences'] = [[
+                            'company' => $employer ?? '',
+                            'title' => $designation ?? '',
+                            'location' => $location ?? '',
+                            'from' => '',
+                            'until' => '',
+                        ]];
+                    }
+                    if ($resumeUrl !== null && preg_match('/^https?:\/\//i', $resumeUrl)) {
+                        $customFieldsData['external_resume_url'] = $resumeUrl;
+                    }
+
+                    $candidate = Candidate::create([
+                        'full_name' => $fullName,
+                        'mobile_number' => $mobile,
+                        'alternate_number' => self::cleanImportedCell($row['alternate_number'] ?? null),
+                        'email' => $email,
+                        'current_location' => $location,
+                        'preferred_location' => $preferredLocation,
+                        'country' => self::cleanImportedCell($row['country'] ?? null) ?? 'India',
+                        'current_employer' => $employer,
+                        'current_designation' => $designation,
+                        'total_experience' => $totalExperience,
+                        'relevant_experience' => $relevantExperience,
+                        'qualifications' => self::cleanImportedCell($row['qualifications'] ?? $row['education'] ?? null),
+                        'industry' => self::cleanImportedCell($row['industry'] ?? null),
+                        'current_ctc' => $parsedCurrentCtc,
+                        'expected_ctc' => $parsedExpectedCtc,
+                        'currency' => self::cleanImportedCell($row['currency'] ?? null) ?? 'INR',
+                        'notice_period_days' => $parsedNoticeDays,
+                        'source' => self::cleanImportedCell($row['source'] ?? null) ?? 'Bulk Import',
+                        'current_stage' => $rowJob !== null ? $targetStage : 'sourced',
+                        'consent_status' => $consentStatus,
+                        'consent_recorded_at' => $consentStatus === 'granted' ? now() : null,
+                        'assigned_recruiter_id' => $rowRecruiterId,
+                        'created_by' => $actorId,
+                        'remarks' => $remarkParts !== [] ? implode(' | ', $remarkParts) : null,
+                        'custom_fields_data' => $customFieldsData !== [] ? $customFieldsData : null,
+                    ]);
+
+                    $createdCandidateIds[] = (int) $candidate->id;
+                    $candidateWasCreated = true;
+
+                    if (! empty($row['skills'])) {
+                        $skillsList = is_array($row['skills'])
+                            ? $row['skills']
+                            : array_filter(array_map('trim', explode(',', (string) $row['skills'])));
+
+                        foreach (array_unique($skillsList) as $skillName) {
+                            $cleanedSkill = self::cleanImportedCell($skillName);
+                            if ($cleanedSkill !== null) {
+                                CandidateSkill::firstOrCreate([
+                                    'candidate_id' => $candidate->id,
+                                    'skill_name' => $cleanedSkill,
+                                ]);
+                            }
+                        }
+                    }
+
+                    if ($resumeUrl !== null && preg_match('/^https?:\/\//i', $resumeUrl)) {
+                        if ($downloadRemoteResumes) {
+                            $attachedMeta = $this->attachResumeFromUrl($candidate, $resumeUrl);
+                            if ($attachedMeta !== null) {
+                                $resumesLinked++;
+                                $createdResumeVersionIds[] = $attachedMeta['resume_version_id'];
+                                $createdStorageRecordIds[] = $attachedMeta['storage_record_id'];
+                            } else {
+                                $errors[] = "Row {$rowNumber} ({$fullName}): Candidate imported, but resume URL could not be downloaded automatically (link saved on profile).";
+                            }
+                        } else {
+                            // External resume URL is saved on profile and opens directly from View Resume!
+                            $resumesLinked++;
                         }
                     }
                 }
 
-                if ($resumeUrl !== null && preg_match('/^https?:\/\//i', $resumeUrl)) {
-                    $attached = $this->attachResumeFromUrl($candidate, $resumeUrl);
-                    if ($attached) {
-                        $resumesLinked++;
-                    } else {
-                        $errors[] = "Row {$rowNumber} ({$fullName}): Candidate imported, but resume URL could not be downloaded automatically (link saved on profile).";
+                if ($rowJob !== null) {
+                    $application = CandidateApplication::create([
+                        'candidate_id' => $candidate->id,
+                        'job_requirement_id' => $rowJob->id,
+                        'client_id' => $rowJob->client_id,
+                        'recruiter_id' => $rowRecruiterId,
+                        'pipeline_stage' => $targetStage,
+                        'is_active' => true,
+                        'stage_updated_at' => now(),
+                    ]);
+
+                    $createdApplicationIds[] = (int) $application->id;
+                    $applicationsCreated++;
+
+                    if ($targetStage !== 'sourced') {
+                        $history = StatusHistory::create([
+                            'trackable_type' => CandidateApplication::class,
+                            'trackable_id' => $application->id,
+                            'from_status' => 'sourced',
+                            'to_status' => $targetStage,
+                            'changed_by' => $actorId,
+                            'reason' => "Bulk imported directly into {$targetStageLabel} ({$fileName})",
+                        ]);
+                        $createdStatusHistoryIds[] = (int) $history->id;
                     }
+
+                    // Ensure matched recruiter is assigned to auto-created jobs so they can see their cards
+                    if (in_array((int) $rowJob->id, $createdJobIds, true) && $rowRecruiterId) {
+                        $assignKey = $rowJob->id.'_'.$rowRecruiterId;
+                        if (! isset($assignedJobRecruiters[$assignKey])) {
+                            $assignedJobRecruiters[$assignKey] = true;
+                            $assignment = JobAssignment::firstOrCreate(
+                                [
+                                    'job_requirement_id' => $rowJob->id,
+                                    'recruiter_id' => $rowRecruiterId,
+                                ],
+                                [
+                                    'assigned_by' => $actorId,
+                                    'status' => 'active',
+                                    'is_primary' => false,
+                                    'submission_target' => 5,
+                                    'priority' => 'medium',
+                                ]
+                            );
+                            if ($assignment->wasRecentlyCreated) {
+                                $createdAssignmentIds[] = (int) $assignment->id;
+                            }
+                        }
+                    }
+
+                    if (! isset($jobsSummary[$rowJob->id])) {
+                        $jobsSummary[$rowJob->id] = [
+                            'job_id' => (int) $rowJob->id,
+                            'job_code' => $rowJob->job_code,
+                            'title' => $rowJob->title,
+                            'count' => 0,
+                            'was_created' => in_array((int) $rowJob->id, $createdJobIds, true),
+                        ];
+                    }
+                    $jobsSummary[$rowJob->id]['count']++;
                 }
 
-                if ($targetJob !== null) {
-                    CandidateApplication::firstOrCreate(
-                        [
-                            'candidate_id' => $candidate->id,
-                            'job_requirement_id' => $targetJob->id,
-                        ],
-                        [
-                            'client_id' => $targetJob->client_id,
-                            'recruiter_id' => $actorId,
-                            'pipeline_stage' => 'sourced',
-                            'is_active' => true,
-                            'stage_updated_at' => now(),
-                        ]
-                    );
+                if ($candidateWasCreated || $rowJob !== null) {
+                    $processed++;
                 }
-
-                $processed++;
             }
+
+            $rollbackMetadata = [
+                'client_id' => $targetClient?->id,
+                'client_name' => $targetClient?->company_name,
+                'target_stage' => $targetStage,
+                'target_stage_label' => $targetStageLabel,
+                'created_candidate_ids' => array_values(array_unique($createdCandidateIds)),
+                'created_application_ids' => array_values(array_unique($createdApplicationIds)),
+                'created_job_ids' => array_values(array_unique($createdJobIds)),
+                'created_assignment_ids' => array_values(array_unique($createdAssignmentIds)),
+                'created_resume_version_ids' => array_values(array_unique($createdResumeVersionIds)),
+                'created_storage_record_ids' => array_values(array_unique($createdStorageRecordIds)),
+                'created_status_history_ids' => array_values(array_unique($createdStatusHistoryIds)),
+                'jobs_summary' => array_values($jobsSummary),
+            ];
 
             $log = ImportExportLog::create([
                 'operation_type' => 'import',
@@ -907,15 +1198,23 @@ class ExportImportService
                 'duplicate_rows' => $duplicates,
                 'failed_rows' => $failed,
                 'error_details' => array_slice($errors, 0, 100),
+                'rollback_metadata' => $rollbackMetadata,
                 'status' => ($failed > 0 || $duplicates > 0) ? 'completed_with_warnings' : 'completed',
             ]);
 
             $log->setAttribute('resumes_linked', $resumesLinked);
+            $log->setAttribute('applications_created', $applicationsCreated);
+            $log->setAttribute('jobs_created', count($createdJobIds));
+            $log->setAttribute('jobs_matched', count($jobsSummary));
 
             AuditService::log('candidates.imported', $log, $log->id, null, [
                 'file_name' => $fileName,
+                'client_name' => $targetClient?->company_name,
+                'target_stage' => $targetStage,
                 'total_rows' => $totalRows,
                 'processed_rows' => $processed,
+                'applications_created' => $applicationsCreated,
+                'jobs_created' => count($createdJobIds),
                 'resumes_linked' => $resumesLinked,
                 'duplicate_rows' => $duplicates,
                 'failed_rows' => $failed,
@@ -931,12 +1230,122 @@ class ExportImportService
     }
 
     /**
-     * Safely download a remote resume file (SSRF-guarded) and attach it as the candidate's primary ResumeVersion.
+     * Cleanly undo a previous candidate bulk import batch using its exact rollback_metadata IDs.
+     * Never deletes pre-existing candidates or jobs that still have non-batch applications.
+     *
+     * @return array{already_reverted: bool, applications_removed: int, candidates_removed: int, jobs_removed: int}
      */
-    private function attachResumeFromUrl(Candidate $candidate, string $url): bool
+    public function undoCandidateImport(ImportExportLog $log): array
+    {
+        return DB::transaction(function () use ($log): array {
+            $locked = ImportExportLog::lockForUpdate()->findOrFail($log->id);
+
+            if ($locked->reverted_at !== null || $locked->status === 'reverted') {
+                return [
+                    'already_reverted' => true,
+                    'applications_removed' => 0,
+                    'candidates_removed' => 0,
+                    'jobs_removed' => 0,
+                ];
+            }
+
+            $meta = is_array($locked->rollback_metadata) ? $locked->rollback_metadata : [];
+            $historyIds = array_map('intval', (array) ($meta['created_status_history_ids'] ?? []));
+            $appIds = array_map('intval', (array) ($meta['created_application_ids'] ?? []));
+            $candIds = array_map('intval', (array) ($meta['created_candidate_ids'] ?? []));
+            $jobIds = array_map('intval', (array) ($meta['created_job_ids'] ?? []));
+            $assignIds = array_map('intval', (array) ($meta['created_assignment_ids'] ?? []));
+            $resumeIds = array_map('intval', (array) ($meta['created_resume_version_ids'] ?? []));
+            $storageIds = array_map('intval', (array) ($meta['created_storage_record_ids'] ?? []));
+
+            if ($historyIds !== []) {
+                StatusHistory::whereIn('id', $historyIds)->delete();
+            }
+
+            $appsRemoved = 0;
+            if ($appIds !== []) {
+                StatusHistory::where('trackable_type', CandidateApplication::class)
+                    ->whereIn('trackable_id', $appIds)
+                    ->delete();
+                ScreeningRecord::whereIn('candidate_application_id', $appIds)->delete();
+                ClientSubmission::whereIn('candidate_application_id', $appIds)->delete();
+                $appsRemoved = CandidateApplication::withTrashed()->whereIn('id', $appIds)->forceDelete();
+            }
+
+            if ($resumeIds !== []) {
+                ResumeVersion::whereIn('id', $resumeIds)->delete();
+            }
+            if ($storageIds !== []) {
+                StorageRecord::whereIn('id', $storageIds)->delete();
+            }
+
+            $candidatesRemoved = 0;
+            if ($candIds !== []) {
+                // Only delete candidates created in this batch that have no remaining applications outside this batch
+                $protectedCandidateIds = CandidateApplication::withTrashed()
+                    ->whereIn('candidate_id', $candIds)
+                    ->pluck('candidate_id')
+                    ->map(fn ($id): int => (int) $id)
+                    ->all();
+
+                $deletableCandidateIds = array_values(array_diff($candIds, $protectedCandidateIds));
+                if ($deletableCandidateIds !== []) {
+                    CandidateSkill::whereIn('candidate_id', $deletableCandidateIds)->delete();
+                    $candidatesRemoved = Candidate::withTrashed()->whereIn('id', $deletableCandidateIds)->forceDelete();
+                }
+            }
+
+            if ($assignIds !== []) {
+                JobAssignment::whereIn('id', $assignIds)->delete();
+            }
+
+            $jobsRemoved = 0;
+            if ($jobIds !== []) {
+                // Only delete auto-created jobs that have no remaining applications
+                $protectedJobIds = CandidateApplication::withTrashed()
+                    ->whereIn('job_requirement_id', $jobIds)
+                    ->pluck('job_requirement_id')
+                    ->map(fn ($id): int => (int) $id)
+                    ->all();
+
+                $deletableJobIds = array_values(array_diff($jobIds, $protectedJobIds));
+                if ($deletableJobIds !== []) {
+                    JobAssignment::whereIn('job_requirement_id', $deletableJobIds)->delete();
+                    $jobsRemoved = JobRequirement::withTrashed()->whereIn('id', $deletableJobIds)->forceDelete();
+                }
+            }
+
+            $locked->update([
+                'status' => 'reverted',
+                'reverted_at' => now(),
+                'reverted_by' => Auth::id(),
+            ]);
+
+            AuditService::log('candidates.import_reverted', $locked, $locked->id, null, [
+                'file_name' => $locked->file_name,
+                'applications_removed' => $appsRemoved,
+                'candidates_removed' => $candidatesRemoved,
+                'jobs_removed' => $jobsRemoved,
+            ]);
+
+            return [
+                'already_reverted' => false,
+                'applications_removed' => $appsRemoved,
+                'candidates_removed' => $candidatesRemoved,
+                'jobs_removed' => $jobsRemoved,
+            ];
+        });
+    }
+
+    /**
+     * Safely download a remote resume file (SSRF-guarded) and attach it as the candidate's primary ResumeVersion.
+     *
+     * @return array{resume_version_id: int, storage_record_id: int}|null
+     */
+    private function attachResumeFromUrl(Candidate $candidate, string $url): ?array
     {
         if (! $this->isSafeRemoteUrl($url)) {
-            return false;
+            return null;
         }
 
         $tmpPath = null;
@@ -948,19 +1357,19 @@ class ExportImportService
                 ->get($url);
 
             if (! $response->successful()) {
-                return false;
+                return null;
             }
 
             $body = $response->body();
             $maxBytes = min(10 * 1024 * 1024, max(5 * 1024 * 1024, $this->storageService->getMaxFileUploadBytes()));
             if ($body === '' || strlen($body) > $maxBytes) {
-                return false;
+                return null;
             }
 
             // Never save HTML login/404 pages as resumes
             $head = strtolower(ltrim(substr($body, 0, 512)));
             if (str_starts_with($head, '<!doctype html') || str_starts_with($head, '<html') || str_starts_with($head, '<?php')) {
-                return false;
+                return null;
             }
 
             $pathPart = (string) parse_url($url, PHP_URL_PATH);
@@ -984,7 +1393,7 @@ class ExportImportService
             }
 
             if ($ext === '') {
-                return false;
+                return null;
             }
 
             $baseName = pathinfo($filename, PATHINFO_FILENAME);
@@ -992,7 +1401,7 @@ class ExportImportService
 
             $tmpPath = tempnam(sys_get_temp_dir(), 'ats_imp_res_');
             if ($tmpPath === false) {
-                return false;
+                return null;
             }
             file_put_contents($tmpPath, $body);
 
@@ -1007,7 +1416,7 @@ class ExportImportService
             $uploaded = new UploadedFile($tmpPath, $safeName, $mime, null, true);
             $storageRecord = $this->storageService->storePrivateFile($uploaded, 'resume', Candidate::class, $candidate->id);
 
-            ResumeVersion::create([
+            $resumeVersion = ResumeVersion::create([
                 'candidate_id' => $candidate->id,
                 'version_number' => 1,
                 'storage_record_id' => $storageRecord->id,
@@ -1022,9 +1431,12 @@ class ExportImportService
 
             $candidate->update(['primary_resume_checksum' => $storageRecord->sha256_checksum]);
 
-            return true;
+            return [
+                'resume_version_id' => (int) $resumeVersion->id,
+                'storage_record_id' => (int) $storageRecord->id,
+            ];
         } catch (\Throwable) {
-            return false;
+            return null;
         } finally {
             if ($tmpPath && file_exists($tmpPath)) {
                 @unlink($tmpPath);

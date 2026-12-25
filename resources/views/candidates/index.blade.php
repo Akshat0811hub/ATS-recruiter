@@ -55,8 +55,8 @@
                 <a href="{{ route('whatsapp.scheduled.index') }}" class="btn-secondary">Scheduled WhatsApp</a>
             @endif
             @if(auth()->user()->hasRole(['super_admin', 'manager', 'team_leader']))
-                <button type="button" @click="showImportModal = true" class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold hover:bg-slate-100">
-                    Import CSV
+                <button type="button" @click="showImportModal = true" class="px-3 py-1.5 rounded-lg border border-violet-300 bg-violet-50 text-violet-800 font-semibold hover:bg-violet-600 hover:text-white transition">
+                    ⬆ Import Excel / CSV
                 </button>
             @endif
             @if(auth()->user()->hasRole(['super_admin', 'manager']))
@@ -71,6 +71,90 @@
     </div>
 
     @if(session('import_errors'))<details open class="panel mb-5 p-4 text-sm"><summary class="font-semibold">Import details</summary><ul class="mt-3 list-inside list-disc text-slate-600">@foreach(session('import_errors') as $error)<li>{{ $error }}</li>@endforeach</ul></details>@endif
+
+    {{-- Recent Bulk Imports & 1-Click Undo Panel (Admin / Manager / TL) --}}
+    @if(isset($recentImportLogs) && $recentImportLogs->isNotEmpty())
+        @php
+            $hasUndoable = $recentImportLogs->contains(fn ($l) => $l->canUndo());
+            $autoExpandUndo = session()->has('last_import_log_id');
+        @endphp
+        <div x-data="{ openUndoPanel: {{ $autoExpandUndo ? 'true' : 'false' }} }" class="mb-5 rounded-xl border {{ $hasUndoable ? 'border-amber-200 bg-amber-50/60' : 'border-slate-200 bg-white' }} p-3.5 text-xs shadow-2xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                    <span class="inline-flex size-6 items-center justify-center rounded-full {{ $hasUndoable ? 'bg-amber-600 text-white' : 'bg-slate-200 text-slate-600' }} text-[11px] font-bold">↩</span>
+                    <div>
+                        <span class="font-bold text-slate-900">Recent Bulk Imports &amp; Undo History</span>
+                        <span class="ml-1 text-slate-600">({{ $recentImportLogs->count() }} recent batch{{ $recentImportLogs->count() === 1 ? '' : 'es' }})</span>
+                    </div>
+                </div>
+                <button type="button" @click="openUndoPanel = !openUndoPanel" class="rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100">
+                    <span x-text="openUndoPanel ? 'Hide History ▲' : 'Show / Undo Imports ▼'"></span>
+                </button>
+            </div>
+            <div x-show="openUndoPanel" x-cloak class="mt-3 space-y-2 border-t border-amber-200/70 pt-3">
+                @foreach($recentImportLogs as $impLog)
+                    @php
+                        $meta = is_array($impLog->rollback_metadata) ? $impLog->rollback_metadata : [];
+                        $candCnt = count((array) ($meta['created_candidate_ids'] ?? []));
+                        $appCnt = count((array) ($meta['created_application_ids'] ?? []));
+                        $jobCnt = count((array) ($meta['created_job_ids'] ?? []));
+                        $jobsSum = (array) ($meta['jobs_summary'] ?? []);
+                    @endphp
+                    <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white p-3 {{ (int) session('last_import_log_id') === (int) $impLog->id ? 'border-violet-400 ring-1 ring-violet-200' : 'border-slate-200' }}">
+                        <div class="min-w-0 flex-1 space-y-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-bold text-slate-900">{{ $impLog->file_name }}</span>
+                                @if(!empty($meta['client_name']))
+                                    <span class="rounded bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">{{ $meta['client_name'] }}</span>
+                                @endif
+                                @if(!empty($meta['target_stage_label']))
+                                    <span class="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">Stage: {{ $meta['target_stage_label'] }}</span>
+                                @endif
+                                @if($impLog->status === 'reverted' || $impLog->reverted_at)
+                                    <span class="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">✓ Undone</span>
+                                @endif
+                            </div>
+                            <div class="text-[11px] text-slate-500">
+                                {{ $impLog->created_at?->timezone('Asia/Kolkata')->format('d M Y, g:i A') }} IST
+                                · By {{ $impLog->user?->name ?? 'Admin' }}
+                                · <strong>{{ $candCnt }}</strong> new candidates
+                                @if($appCnt > 0) · <strong>{{ $appCnt }}</strong> job applications @endif
+                                @if($jobCnt > 0) · <strong>{{ $jobCnt }}</strong> auto-created job openings @endif
+                                @if($impLog->duplicate_rows > 0) · {{ $impLog->duplicate_rows }} skipped @endif
+                            </div>
+                            @if(!empty($jobsSum))
+                                <div class="flex flex-wrap gap-1 pt-0.5">
+                                    @foreach(array_slice($jobsSum, 0, 8) as $jsItem)
+                                        <span class="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600">
+                                            {{ $jsItem['title'] ?? 'Job' }} ({{ $jsItem['count'] ?? 0 }}){{ !empty($jsItem['was_created']) ? ' · New' : '' }}
+                                        </span>
+                                    @endforeach
+                                    @if(count($jobsSum) > 8)
+                                        <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">+{{ count($jobsSum) - 8 }} more designations</span>
+                                    @endif
+                                </div>
+                            @endif
+                        </div>
+                        <div class="shrink-0">
+                            @if($impLog->canUndo())
+                                <form method="POST" action="{{ route('candidates.import-undo', $impLog) }}"
+                                      onsubmit="return confirm('Undo this entire import batch ({{ addslashes($impLog->file_name) }})? This will cleanly remove all {{ $appCnt }} job application(s), {{ $candCnt }} candidate profile(s), and {{ $jobCnt }} auto-created job opening(s) added by this batch.');">
+                                    @csrf
+                                    <button type="submit" class="rounded-lg bg-rose-600 px-3.5 py-2 text-[11px] font-bold text-white shadow-2xs transition hover:bg-rose-700">
+                                        ↩ Undo This Import
+                                    </button>
+                                </form>
+                            @elseif($impLog->reverted_at)
+                                <span class="text-[10px] font-semibold text-slate-400">
+                                    Undone {{ $impLog->reverted_at->timezone('Asia/Kolkata')->format('d M, g:i A') }}
+                                </span>
+                            @endif
+                        </div>
+                    </div>
+                @endforeach
+            </div>
+        </div>
+    @endif
     <!-- Candidate Master Table -->
     <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
         <div class="overflow-x-auto">
@@ -125,8 +209,11 @@
                             <td class="px-4 py-3 text-right">
                                 <div class="inline-flex items-center gap-2">
                                     <button type="button" @click="openCandidatePreview({{ $cand->id }})" class="text-[#1E40AF] font-semibold hover:underline">Preview</button>
+                                    @php $extCvUrl = is_array($cand->custom_fields_data) ? ($cand->custom_fields_data['external_resume_url'] ?? null) : null; @endphp
                                     @if($cand->primaryResume)
                                         <a href="{{ route('documents.download', $cand->primaryResume->storage_record_id) }}" class="text-slate-600 hover:underline">CV</a>
+                                    @elseif($extCvUrl)
+                                        <a href="{{ $extCvUrl }}" target="_blank" rel="noopener noreferrer" class="text-violet-700 font-semibold hover:underline">CV ↗</a>
                                     @endif
                                 </div>
                             </td>
@@ -162,14 +249,55 @@
                     </ul>
                 </div>
             @endif
-            <form method="POST" action="{{ route('candidates.import') }}" enctype="multipart/form-data" class="mt-4 space-y-4">
+            <form method="POST" action="{{ route('candidates.import') }}" enctype="multipart/form-data"
+                  x-data="{ importMode: @js(old('import_mode', 'client_designation')), targetStage: @js(old('target_stage', 'submitted')) }"
+                  class="mt-4 space-y-4">
                 @csrf
                 <input type="hidden" name="_form" value="candidate_import">
+                <input type="hidden" name="import_mode" :value="importMode">
+
                 <div>
-                    <label class="block font-semibold mb-1">Select Candidate Sheet (CSV / XLSX / PDF) *</label>
+                    <label class="block font-semibold mb-1">Select Candidate Sheet (Excel .xlsx / CSV / PDF) *</label>
                     <input type="file" name="import_file" accept=".csv,.txt,.xlsx,.pdf" required class="w-full rounded-lg border border-slate-300 bg-slate-50 p-2 text-xs">
                 </div>
-                <div>
+
+                <!-- Import Placement Mode Switcher -->
+                <div class="grid grid-cols-2 gap-2">
+                    <button type="button"
+                            @click="importMode = 'client_designation'; targetStage = 'submitted'"
+                            :class="importMode === 'client_designation' ? 'border-violet-600 bg-violet-50 text-violet-900 ring-1 ring-violet-300' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'"
+                            class="rounded-xl border p-2.5 text-left transition">
+                        <div class="font-bold">🏢 Map by Client &amp; Job Designation</div>
+                        <div class="mt-0.5 text-[10px] opacity-80">Uses Excel's "Job Designation" column for multi-job sheets</div>
+                    </button>
+                    <button type="button"
+                            @click="importMode = 'single_job'; targetStage = 'sourced'"
+                            :class="importMode === 'single_job' ? 'border-violet-600 bg-violet-50 text-violet-900 ring-1 ring-violet-300' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'"
+                            class="rounded-xl border p-2.5 text-left transition">
+                        <div class="font-bold">📄 Single Job / Talent Pool</div>
+                        <div class="mt-0.5 text-[10px] opacity-80">Attach all rows to 1 specific opening or Talent Pool only</div>
+                    </button>
+                </div>
+
+                <!-- Mode A: Client + Auto-Map Job Designations -->
+                <div x-show="importMode === 'client_designation'" class="space-y-3 rounded-xl border border-violet-200 bg-violet-50/40 p-3.5">
+                    <div>
+                        <label class="block font-semibold mb-1 text-slate-800">Select Client Company *</label>
+                        <select name="client_id" :required="importMode === 'client_designation'" class="field text-xs">
+                            <option value="">-- Choose Client (e.g. RMES India Private Limited) --</option>
+                            @foreach($clients ?? [] as $cl)
+                                <option value="{{ $cl->id }}" @selected(old('client_id') == $cl->id)>{{ $cl->company_name }} ({{ $cl->client_code }})</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    <label class="flex cursor-pointer items-start gap-2 rounded-lg border border-violet-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-700">
+                        <input type="checkbox" name="auto_create_missing_jobs" value="1" checked class="mt-0.5 size-4 rounded border-slate-300 text-violet-600">
+                        <span>Auto-create missing Job Openings under this client if a Job Designation isn't created yet <span class="font-normal text-slate-500">(also fully removed on Undo)</span></span>
+                    </label>
+                </div>
+
+                <!-- Mode B: Single Job or Talent Pool -->
+                <div x-show="importMode === 'single_job'" x-cloak>
                     <label class="block font-semibold mb-1">Attach Imported Candidates to a Job <span class="font-normal text-slate-400">(optional)</span></label>
                     <select name="job_requirement_id" class="field text-xs">
                         <option value="">Talent Pool only (no job linked)</option>
@@ -178,9 +306,21 @@
                         @endforeach
                     </select>
                 </div>
+
+                <!-- Target Pipeline Stage Selector -->
+                <div>
+                    <label class="block font-semibold mb-1">Place Imported Profiles Into Stage *</label>
+                    <select name="target_stage" x-model="targetStage" class="field text-xs font-semibold">
+                        @foreach(\App\Services\ExportImportService::importStageOptions() as $stKey => $stLabel)
+                            <option value="{{ $stKey }}">{{ $stLabel }}</option>
+                        @endforeach
+                    </select>
+                    <p class="mt-1 text-[10px] text-slate-500">Every import batch gets a <strong>1-Click Undo</strong> button right on this page so you can cleanly roll back all imported candidates, applications, and auto-created jobs anytime.</p>
+                </div>
+
                 <div class="flex justify-end gap-2">
                     <button type="button" @click="showImportModal = false" class="px-3.5 py-2 rounded-lg border border-slate-300">Cancel</button>
-                    <button type="submit" class="px-4 py-2 rounded-lg bg-[#D3003B] text-white font-semibold">Import candidates</button>
+                    <button type="submit" class="px-4 py-2 rounded-lg bg-[#D3003B] text-white font-semibold hover:bg-rose-700">Import Candidates</button>
                 </div>
             </form>
         </div>
