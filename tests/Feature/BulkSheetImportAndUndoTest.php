@@ -235,16 +235,23 @@ class BulkSheetImportAndUndoTest extends TestCase
             ->post(route('candidates.import'), [
                 'import_file' => $upload,
                 'import_mode' => 'client_designation',
-                'new_client_name' => '  rmes   india private limited  ',
+                'new_client_name' => '  RMES India Pvt. Ltd.  ',
                 'target_stage' => 'submitted',
                 'auto_create_missing_jobs' => 1,
             ])
             ->assertRedirect()
             ->assertSessionHasNoErrors();
 
-        // Still only 1 RMES client (no duplicate created)
+        // Still only 1 RMES client (legal-suffix variation "Pvt. Ltd." reused "Private Limited" cleanly!)
         $this->assertSame(1, Client::where('company_name', 'like', '%RMES%')->count());
         $this->assertSame(1, JobRequirement::where('client_id', $this->rmesClient->id)->where('title', 'Proposal Engineer')->count());
+
+        // Candidates page renders the instant similar-company checker UI
+        $this->actingAs($this->superAdmin)
+            ->get(route('candidates.index'))
+            ->assertOk()
+            ->assertSee('Use This Company')
+            ->assertSee('RMES India Private Limited');
 
         // Undo removes auto-created job & candidate, but preserves the pre-existing RMES client!
         $log = ImportExportLog::orderByDesc('id')->firstOrFail();

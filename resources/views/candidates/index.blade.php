@@ -231,7 +231,7 @@
 
     <!-- Bulk Candidate Import Modal (CSV, Excel .xlsx, PDF Sheets + Auto Resume Linking) -->
     <div x-show="showImportModal" x-cloak role="dialog" aria-modal="true" aria-label="Import candidates" @keydown.escape.window="showImportModal = false" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-        <div @click.away="showImportModal = false" class="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 text-xs">
+        <div @click.away="showImportModal = false" class="max-h-[92vh] w-full max-w-xl overflow-y-auto bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 text-xs">
             <div class="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
                 <h3 class="text-sm font-bold text-slate-900 dark:text-white">Import candidates (CSV, Excel &amp; PDF)</h3>
                 <button type="button" @click="showImportModal = false" class="text-slate-400">✕</button>
@@ -254,7 +254,58 @@
                       importMode: @js(old('import_mode', 'client_designation')),
                       targetStage: @js(old('target_stage', 'submitted')),
                       selectedClientId: @js((string) old('client_id', '')),
-                      newClientName: @js((string) old('new_client_name', ''))
+                      newClientName: @js((string) old('new_client_name', '')),
+                      existingClients: @js(($clients ?? collect())->map(fn ($c) => [
+                          'id' => (string) $c->id,
+                          'code' => $c->client_code,
+                          'name' => $c->company_name,
+                          'city' => $c->city ?? '',
+                      ])->values()),
+                      normalizeCompany(str) {
+                          return (str || '').toLowerCase().replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+                      },
+                      coreCompany(str) {
+                          const suffixes = new Set(['private', 'pvt', 'limited', 'ltd', 'llp', 'llc', 'inc', 'incorporated', 'corp', 'corporation', 'company', 'co']);
+                          return this.normalizeCompany(str).split(' ').filter(t => t && !suffixes.has(t)).join(' ');
+                      },
+                      similarClients() {
+                          const raw = this.normalizeCompany(this.newClientName);
+                          if (raw.length < 2) return [];
+                          const core = this.coreCompany(this.newClientName);
+                          const tokens = core ? core.split(' ') : raw.split(' ');
+                          const scored = [];
+                          for (const cl of this.existingClients) {
+                              const cNorm = this.normalizeCompany(cl.name);
+                              const cCore = this.coreCompany(cl.name);
+                              if (!cNorm) continue;
+                              let score = 0;
+                              let reason = '';
+                              if (cNorm === raw || (core.length >= 3 && cCore === core)) {
+                                  score = 100;
+                                  reason = 'Exact same company already exists';
+                              } else if ((core.length >= 2 && cCore.includes(core)) || (cCore.length >= 3 && core.includes(cCore)) || cNorm.includes(raw)) {
+                                  score = 80;
+                                  reason = 'Very similar company name already exists';
+                              } else {
+                                  const cTokens = cCore ? cCore.split(' ') : cNorm.split(' ');
+                                  const inter = tokens.filter(t => t.length >= 2 && cTokens.some(ct => ct === t || (t.length >= 3 && ct.startsWith(t))));
+                                  const unionSize = new Set([...tokens, ...cTokens]).size;
+                                  const ratio = unionSize > 0 ? inter.length / Math.min(tokens.length, cTokens.length) : 0;
+                                  if (inter.length >= 1 && (ratio >= 0.5 || inter.length >= 2)) {
+                                      score = Math.round(50 + ratio * 25);
+                                      reason = 'Matching company found in ATS';
+                                  }
+                              }
+                              if (score > 0) {
+                                  scored.push({ ...cl, score, reason, isExact: score >= 100 });
+                              }
+                          }
+                          return scored.sort((a, b) => b.score - a.score).slice(0, 5);
+                      },
+                      pickExistingClient(cl) {
+                          this.selectedClientId = String(cl.id);
+                          this.newClientName = '';
+                      }
                   }"
                   class="mt-4 space-y-4">
                 @csrf
@@ -307,9 +358,38 @@
                                x-model="newClientName"
                                @input="if (newClientName.trim()) selectedClientId = ''"
                                :required="importMode === 'client_designation' && !selectedClientId"
+                               :class="similarClients().some(c => c.isExact) ? 'border-rose-400 bg-rose-50/50 ring-1 ring-rose-300' : (similarClients().length > 0 ? 'border-amber-400 bg-amber-50/40' : 'bg-white')"
                                placeholder="e.g. RMES India Private Limited (auto-creates company + all job openings + candidates + resumes)"
-                               class="field text-xs bg-white">
-                        <p class="mt-1 text-[10px] text-slate-500">Agar ye company ATS me nahi hai to apne aap create ho jayegi; agar pehle se exist karti hai to usi me map ho jayega. <strong>Undo</strong> karne par new company bhi hat jayegi.</p>
+                               class="field text-xs">
+
+                        <!-- Instant Similar / Duplicate Company Alert -->
+                        <div x-show="similarClients().length > 0" x-cloak class="mt-2 rounded-lg border p-2.5 text-[11px]"
+                             :class="similarClients().some(c => c.isExact) ? 'border-rose-300 bg-rose-50 text-rose-900' : 'border-amber-300 bg-amber-50 text-amber-900'">
+                            <div class="font-bold"
+                                 x-text="similarClients().some(c => c.isExact) ? '🚫 Ye Company Pehle Se ATS Me Bani Hui Hai! Duplicate Mat Banao' : '⚠️ Milti-Julti Company Pehle Se ATS Me Maujood Hai — Check Kar Lo:'"></div>
+                            <div class="mt-1.5 space-y-1.5">
+                                <template x-for="sc in similarClients()" :key="sc.id">
+                                    <div class="flex items-center justify-between gap-2 rounded-md border bg-white px-2.5 py-1.5"
+                                         :class="sc.isExact ? 'border-rose-200' : 'border-amber-200'">
+                                        <div class="min-w-0">
+                                            <div class="truncate font-bold text-slate-900">
+                                                <span x-text="sc.name"></span>
+                                                <span class="ml-1 font-mono text-[10px] font-semibold text-violet-700" x-text="'(' + sc.code + ')'"></span>
+                                            </div>
+                                            <div class="truncate text-[10px]" :class="sc.isExact ? 'text-rose-700' : 'text-amber-700'"
+                                                 x-text="sc.reason + (sc.city ? ' · ' + sc.city : '')"></div>
+                                        </div>
+                                        <button type="button"
+                                                @click="pickExistingClient(sc)"
+                                                class="shrink-0 rounded-md bg-violet-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-violet-700">
+                                            Use This Company →
+                                        </button>
+                                    </div>
+                                </template>
+                            </div>
+                        </div>
+
+                        <p class="mt-1 text-[10px] text-slate-500">Agar ye company ATS me nahi hai to apne aap create ho jayegi; agar pehle se exist karti hai to upar dikh jayegi taaki duplicate company na bane. <strong>Undo</strong> karne par new company bhi hat jayegi.</p>
                     </div>
                     <label class="flex cursor-pointer items-start gap-2 rounded-lg border border-violet-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-700">
                         <input type="checkbox" name="auto_create_missing_jobs" value="1" checked class="mt-0.5 size-4 rounded border-slate-300 text-violet-600">

@@ -106,9 +106,9 @@ class CandidateController extends Controller
             ->whereNotIn('status', ['successfully_closed', 'cancelled'])
             ->orderByDesc('id')
             ->get();
-        $clients = RecruitmentAccess::query(Client::class)
-            ->orderBy('company_name')
-            ->get(['id', 'client_code', 'company_name', 'city']);
+        $clients = Auth::user()->hasRole(['super_admin', 'manager', 'team_leader'])
+            ? Client::query()->orderBy('company_name')->get(['id', 'client_code', 'company_name', 'city'])
+            : RecruitmentAccess::query(Client::class)->orderBy('company_name')->get(['id', 'client_code', 'company_name', 'city']);
         $recentImportLogs = Auth::user()->hasRole(['super_admin', 'manager', 'team_leader'])
             ? ImportExportLog::with(['user:id,name', 'revertedBy:id,name'])
                 ->where('operation_type', 'import')

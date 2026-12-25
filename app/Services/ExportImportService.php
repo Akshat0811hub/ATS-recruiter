@@ -732,6 +732,26 @@ class ExportImportService
     }
 
     /**
+     * Normalize a company name by stripping common legal entity suffixes (Pvt, Ltd, Private, Limited, LLP, Inc, etc.)
+     * so "RMES India Pvt Ltd" reliably matches "RMES India Private Limited".
+     */
+    public static function normalizeCompanyCoreName(?string $companyName): string
+    {
+        $norm = JobDuplicateService::normalizeText($companyName);
+        if ($norm === '') {
+            return '';
+        }
+
+        $suffixes = ['private', 'pvt', 'limited', 'ltd', 'llp', 'llc', 'inc', 'incorporated', 'corp', 'corporation', 'company', 'co'];
+        $tokens = array_values(array_filter(
+            explode(' ', $norm),
+            fn (string $t): bool => $t !== '' && ! in_array($t, $suffixes, true)
+        ));
+
+        return implode(' ', $tokens);
+    }
+
+    /**
      * Allowed target pipeline stages for bulk candidate imports.
      *
      * @return array<string, string>
@@ -780,11 +800,14 @@ class ExportImportService
         $autoCreateMissingJobs = (bool) ($options['auto_create_missing_jobs'] ?? false);
         $createdClientId = null;
 
-        // If user typed a company name instead of choosing an existing client, match existing by normalized name first!
+        // If user typed a company name instead of choosing an existing client, match existing by normalized or legal-suffix-stripped core name first!
         if ($targetJob === null && $targetClient === null && $newClientName !== '') {
             $normNewClient = JobDuplicateService::normalizeText($newClientName);
+            $coreNewClient = self::normalizeCompanyCoreName($newClientName);
             foreach (Client::query()->get() as $existingClient) {
-                if (JobDuplicateService::normalizeText($existingClient->company_name) === $normNewClient) {
+                $existingNorm = JobDuplicateService::normalizeText($existingClient->company_name);
+                $existingCore = self::normalizeCompanyCoreName($existingClient->company_name);
+                if ($existingNorm === $normNewClient || ($coreNewClient !== '' && mb_strlen($coreNewClient) >= 3 && $existingCore === $coreNewClient)) {
                     $targetClient = $existingClient;
                     break;
                 }
