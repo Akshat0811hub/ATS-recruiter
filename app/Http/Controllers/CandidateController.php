@@ -25,6 +25,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 class CandidateController extends Controller
@@ -1176,6 +1177,7 @@ class CandidateController extends Controller
         );
 
         // Archive the uploaded Excel/CSV/PDF sheet inside the Private File Storage Vault (and track it for 1-click Undo)
+        $sheetArchivedInVault = false;
         try {
             $sheetStorage = $this->storageService->storePrivateFile(
                 $file,
@@ -1183,14 +1185,22 @@ class CandidateController extends Controller
                 ImportExportLog::class,
                 $log->id
             );
-            $meta = is_array($log->rollback_metadata) ? $log->rollback_metadata : [];
-            $meta['created_storage_record_ids'] = array_values(array_unique(array_merge(
-                array_map('intval', (array) ($meta['created_storage_record_ids'] ?? [])),
-                [(int) $sheetStorage->id]
-            )));
-            $log->update(['rollback_metadata' => $meta]);
-        } catch (\Throwable) {
-            // Non-blocking: import already succeeded even if vault archival failed
+            $freshLog = ImportExportLog::find($log->id);
+            if ($freshLog) {
+                $meta = is_array($freshLog->rollback_metadata) ? $freshLog->rollback_metadata : [];
+                $meta['created_storage_record_ids'] = array_values(array_unique(array_merge(
+                    array_map('intval', (array) ($meta['created_storage_record_ids'] ?? [])),
+                    [(int) $sheetStorage->id]
+                )));
+                $freshLog->update(['rollback_metadata' => $meta]);
+            }
+            $sheetArchivedInVault = true;
+        } catch (\Throwable $e) {
+            Log::warning('Bulk import sheet archival skipped', [
+                'import_log_id' => $log->id,
+                'file_name' => $file->getClientOriginalName(),
+                'error' => $e->getMessage(),
+            ]);
         }
 
         $resumesLinked = (int) ($log->getAttribute('resumes_linked') ?? 0);
@@ -1209,7 +1219,10 @@ class CandidateController extends Controller
             $parts[] = "new company [{$clientName}] auto-created";
         }
         if ($appsCreated > 0) {
-            $parts[] = "{$appsCreated} placed in {$stageLabel}";
+            $parts[] = "{$appsCreated} placed in {$stageLabel} (auto-marked Shared with Client)";
+        }
+        if ($sheetArchivedInVault) {
+            $parts[] = 'import file saved in Storage Vault';
         }
         if ($jobsMatched > 0) {
             $parts[] = "{$jobsMatched} job opening(s) linked".($jobsCreated > 0 ? " ({$jobsCreated} newly created)" : '');

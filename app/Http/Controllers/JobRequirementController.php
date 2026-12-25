@@ -1431,15 +1431,12 @@ class JobRequirementController extends Controller
         $applications = $this->filteredJobApplications($request, $job, true);
         $applications->load('clientSubmission');
 
-        $isSharedApp = fn (CandidateApplication $app): bool => $app->clientSubmission !== null
-            || in_array($app->pipeline_stage, self::SHARED_STAGES, true);
-
         $unsharedApplications = $applications
-            ->filter(fn (CandidateApplication $app): bool => ! $isSharedApp($app))
+            ->filter(fn (CandidateApplication $app): bool => $app->clientSubmission === null)
             ->values();
         $sharedApplications = $applications
-            ->filter($isSharedApp)
-            ->sortByDesc(fn (CandidateApplication $app): int => ($app->clientSubmission?->submitted_at ?? $app->stage_updated_at ?? $app->created_at)?->timestamp ?? 0)
+            ->filter(fn (CandidateApplication $app): bool => $app->clientSubmission !== null)
+            ->sortByDesc(fn (CandidateApplication $app): int => $app->clientSubmission?->submitted_at?->timestamp ?? 0)
             ->values();
         $applications = $unsharedApplications->concat($sharedApplications)->values();
 

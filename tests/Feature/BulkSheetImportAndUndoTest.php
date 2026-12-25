@@ -136,15 +136,36 @@ class BulkSheetImportAndUndoTest extends TestCase
             $this->assertNotNull($app->clientSubmission, 'Imported Screening (Client) applications should have a ClientSubmission record.');
         }
 
-        // Share with Client page MUST list all imported Screening (Client) candidates under "Already Shared" (NOT under "Not Shared Yet")!
+        // Manual (non-imported) candidate in the SAME job (even in 'submitted' stage) MUST stay "Not Shared Yet"!
+        $manualCandidate = Candidate::create([
+            'full_name' => 'Manual Recruiter Candidate',
+            'mobile_number' => '9888877777',
+            'source' => 'By Recruiter',
+            'created_by' => $this->recruiterSakshi->id,
+        ]);
+        CandidateApplication::create([
+            'candidate_id' => $manualCandidate->id,
+            'job_requirement_id' => $existingJob->id,
+            'client_id' => $this->rmesClient->id,
+            'recruiter_id' => $this->recruiterSakshi->id,
+            'pipeline_stage' => 'submitted',
+            'is_active' => true,
+            'stage_updated_at' => now(),
+        ]);
+
+        // Share with Client page MUST list ONLY the imported candidate under "Already Shared", keeping the manual candidate under "Not Shared Yet"!
         $this->actingAs($this->superAdmin)
             ->get(route('jobs.share', $existingJob))
             ->assertOk()
-            ->assertSee('Not Shared Yet: 0')
+            ->assertSee('Not Shared Yet: 1')
             ->assertSee('Already Shared: 1')
+            ->assertSee('Manual Recruiter Candidate')
             ->assertSee('Hari Narayana');
 
-        // Document Storage page MUST display the imported batch
+        // Uploaded Excel/CSV sheet MUST be automatically archived in Hostinger Storage Vault!
+        $this->assertGreaterThanOrEqual(1, StorageRecord::where('original_name', 'rmes_candidates.csv')->count());
+
+        // Document Storage page MUST display the imported batch AND the archived file
         $this->actingAs($this->superAdmin)
             ->get(route('admin.storage'))
             ->assertOk()
@@ -180,11 +201,14 @@ class BulkSheetImportAndUndoTest extends TestCase
         $this->assertNotNull($log->reverted_at);
         $this->assertFalse($log->canUndo());
 
-        // All 4 batch applications removed
-        $this->assertSame(0, CandidateApplication::withTrashed()->count());
-        // Both batch-created candidates removed, while pre-existing candidate is 100% preserved!
-        $this->assertSame(1, Candidate::withTrashed()->count());
+        // All 4 batch applications removed, while the 1 manual candidate's application is 100% preserved!
+        $this->assertSame(1, CandidateApplication::withTrashed()->count());
+        // Both batch-created candidates removed, while pre-existing + manual candidates are 100% preserved!
+        $this->assertSame(2, Candidate::withTrashed()->count());
         $this->assertNotNull(Candidate::find($preExistingCandidate->id));
+        $this->assertNotNull(Candidate::find($manualCandidate->id));
+        // Archived import sheet removed from Storage Vault on Undo!
+        $this->assertSame(0, StorageRecord::where('original_name', 'rmes_candidates.csv')->count());
         // Both auto-created jobs removed, while pre-existing Project Engineer job is 100% preserved!
         $this->assertSame(1, JobRequirement::withTrashed()->where('client_id', $this->rmesClient->id)->count());
         $this->assertNotNull(JobRequirement::find($existingJob->id));
@@ -320,5 +344,50 @@ class BulkSheetImportAndUndoTest extends TestCase
         $this->assertNotNull($cand->primaryResume);
         $this->assertSame('Potnuru_Venkata_Ramana_Resume.pdf', $cand->primaryResume->original_filename);
         $this->assertSame(1, StorageRecord::where('category', 'resume')->count());
+    }
+
+    public function test_real_xlsx_upload_archives_automatically_in_hostinger_storage_vault_even_when_detected_as_zip(): void
+    {
+        Storage::fake('local');
+
+        // Build a minimal real .xlsx ZIP archive (whose finfo MIME on Linux/Hostinger is often application/zip)
+        $tmpXlsx = tempnam(sys_get_temp_dir(), 'ats_xlsx_').'.xlsx';
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($tmpXlsx, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) === true);
+        $zip->addFromString('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>');
+        $zip->addFromString('xl/worksheets/sheet1.xml', '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Job Designation</t></is></c><c r="B1" t="inlineStr"><is><t>Candidate</t></is></c><c r="C1" t="inlineStr"><is><t>Mobile Number</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Project Engineer</t></is></c><c r="B2" t="inlineStr"><is><t>Rohan Deshmukh</t></is></c><c r="C2" t="inlineStr"><is><t>9876500111</t></is></c></row></sheetData></worksheet>');
+        $zip->close();
+
+        try {
+            $upload = new UploadedFile($tmpXlsx, 'rmes_batch.xlsx', 'application/zip', null, true);
+
+            $this->actingAs($this->superAdmin)
+                ->post(route('candidates.import'), [
+                    'import_file' => $upload,
+                    'import_mode' => 'client_designation',
+                    'client_id' => $this->rmesClient->id,
+                    'target_stage' => 'submitted',
+                    'auto_create_missing_jobs' => 1,
+                ])
+                ->assertRedirect()
+                ->assertSessionHasNoErrors();
+
+            // Uploaded .xlsx sheet is stored inside Hostinger Storage Vault automatically!
+            $vaultRecord = StorageRecord::where('original_name', 'rmes_batch.xlsx')->first();
+            $this->assertNotNull($vaultRecord);
+            $this->assertSame('local', $vaultRecord->disk);
+            Storage::disk('local')->assertExists($vaultRecord->storage_path);
+
+            // Undo deletes both the DB StorageRecord AND the physical file on disk!
+            $log = ImportExportLog::orderByDesc('id')->firstOrFail();
+            $this->actingAs($this->superAdmin)
+                ->post(route('candidates.import-undo', $log))
+                ->assertRedirect();
+
+            $this->assertSame(0, StorageRecord::withTrashed()->where('original_name', 'rmes_batch.xlsx')->count());
+            Storage::disk('local')->assertMissing($vaultRecord->storage_path);
+        } finally {
+            @unlink($tmpXlsx);
+        }
     }
 }

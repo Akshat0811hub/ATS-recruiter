@@ -2,27 +2,34 @@
 
 use App\Models\CandidateApplication;
 use App\Models\ClientSubmission;
+use App\Models\ImportExportLog;
 use Illuminate\Database\Migrations\Migration;
 
 return new class extends Migration
 {
     public function up(): void
     {
-        $sharedStages = [
-            'submitted',
-            'client_shortlisted',
-            'interview_scheduled',
-            'interview_in_progress',
-            'selected',
-            'offer_released',
-            'offer_accepted',
-            'joining_pending',
-            'joined',
-        ];
+        // Only bulk-imported candidate applications should be automatically marked as Shared with Client.
+        $importedAppIds = ImportExportLog::query()
+            ->where('operation_type', 'import')
+            ->where('entity_type', 'candidates')
+            ->whereNull('reverted_at')
+            ->get(['rollback_metadata'])
+            ->flatMap(fn (ImportExportLog $log) => array_map('intval', (array) ($log->rollback_metadata['created_application_ids'] ?? [])))
+            ->unique()
+            ->values()
+            ->all();
 
         CandidateApplication::query()
             ->with(['candidate.primaryResume'])
-            ->whereIn('pipeline_stage', $sharedStages)
+            ->where(function ($q) use ($importedAppIds): void {
+                if ($importedAppIds !== []) {
+                    $q->whereIn('id', $importedAppIds)
+                        ->orWhereHas('candidate', fn ($cq) => $cq->where('source', 'Bulk Import'));
+                } else {
+                    $q->whereHas('candidate', fn ($cq) => $cq->where('source', 'Bulk Import'));
+                }
+            })
             ->whereDoesntHave('clientSubmission')
             ->chunkById(100, function ($applications): void {
                 foreach ($applications as $app) {
@@ -48,7 +55,7 @@ return new class extends Migration
                         'snapshot_currency' => $cand->currency ?: 'INR',
                         'snapshot_notice_period_days' => (int) ($cand->notice_period_days ?? 30),
                         'snapshot_location' => $cand->current_location,
-                        'screening_summary' => 'Shared with client (synced from Screening / Client pipeline stage).',
+                        'screening_summary' => 'Auto-shared from bulk candidate import.',
                         'client_decision' => 'pending_review',
                         'submitted_at' => $app->stage_updated_at ?? $app->created_at ?? now(),
                     ]);

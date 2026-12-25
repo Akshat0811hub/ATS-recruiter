@@ -80,6 +80,7 @@
         @endphp
         <div x-data="{
                 openUndoPanel: {{ $autoExpandUndo ? 'true' : 'false' }},
+                lastImportLogId: {{ (int) session('last_import_log_id', 0) }},
                 pendingResumes: {{ (int) ($pendingExternalResumesCount ?? 0) }},
                 syncInitial: {{ (int) ($pendingExternalResumesCount ?? 0) }},
                 syncRunning: false,
@@ -89,6 +90,11 @@
                 syncMsg: '',
                 syncUrl: @js(route('candidates.import-sync-resumes')),
                 csrf: @js(csrf_token()),
+                init() {
+                    if (this.lastImportLogId > 0 && this.pendingResumes > 0) {
+                        this.startVaultSync(this.lastImportLogId);
+                    }
+                },
                 async startVaultSync(importLogId = null) {
                     if (this.syncRunning) return;
                     this.syncRunning = true;

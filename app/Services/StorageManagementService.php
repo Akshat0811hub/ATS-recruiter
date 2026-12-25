@@ -31,6 +31,9 @@ class StorageManagementService
         'image/png',
         'image/jpeg',
         'text/csv',
+        'text/x-csv',
+        'application/csv',
+        'application/vnd.ms-excel',
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'application/octet-stream',
     ];
@@ -225,7 +228,8 @@ class StorageManagementService
         }
 
         $mime = strtolower((string) $file->getMimeType());
-        if (! in_array($mime, self::ALLOWED_MIMES, true)) {
+        $isOfficeZip = $mime === 'application/zip' && in_array($extension, ['xlsx', 'docx'], true);
+        if (! $isOfficeZip && ! in_array($mime, self::ALLOWED_MIMES, true)) {
             throw new RuntimeException("File MIME type [{$mime}] is not permitted.");
         }
 
