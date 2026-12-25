@@ -1413,9 +1413,117 @@ class ExportImportService
     }
 
     /**
+     * Count active candidates that have an external_resume_url saved from bulk import
+     * but have not yet been downloaded into the local/overflow Private File Storage Vault.
+     */
+    public function countPendingExternalResumes(?int $importLogId = null): int
+    {
+        return $this->pendingExternalResumesQuery($importLogId)->count();
+    }
+
+    /**
+     * Download a small chunk (default 8) of pending external_resume_url resumes into the
+     * Private File Storage Vault (StorageRecord + ResumeVersion) so they appear in Storage
+     * Management with SHA-256 deduplication and never time out on shared hosting.
+     *
+     * @return array{synced: int, failed: int, remaining: int, recent_files: list<string>}
+     */
+    public function syncPendingExternalResumes(int $batchSize = 8, ?int $importLogId = null): array
+    {
+        $limit = max(1, min(20, $batchSize));
+        $candidates = $this->pendingExternalResumesQuery($importLogId)
+            ->orderByDesc('id')
+            ->limit($limit)
+            ->get();
+
+        $synced = 0;
+        $failed = 0;
+        $recentFiles = [];
+        $newResumeIds = [];
+        $newStorageIds = [];
+
+        foreach ($candidates as $candidate) {
+            $custom = is_array($candidate->custom_fields_data) ? $candidate->custom_fields_data : [];
+            $url = trim((string) ($custom['external_resume_url'] ?? ''));
+
+            if ($url === '' || ! preg_match('/^https?:\/\//i', $url)) {
+                $custom['external_resume_sync_failed'] = true;
+                $candidate->update(['custom_fields_data' => $custom]);
+                $failed++;
+
+                continue;
+            }
+
+            $attachedMeta = $this->attachResumeFromUrl($candidate, $url);
+            if ($attachedMeta !== null) {
+                $synced++;
+                $newResumeIds[] = $attachedMeta['resume_version_id'];
+                $newStorageIds[] = $attachedMeta['storage_record_id'];
+                $recentFiles[] = $attachedMeta['filename'];
+                unset($custom['external_resume_sync_failed']);
+                $custom['external_resume_synced_at'] = now()->toDateTimeString();
+                $candidate->update(['custom_fields_data' => $custom]);
+            } else {
+                $failed++;
+                $custom['external_resume_sync_failed'] = true;
+                $candidate->update(['custom_fields_data' => $custom]);
+            }
+        }
+
+        // Track synced resume/storage IDs in the originating ImportExportLog so 1-click Undo removes them too
+        if ($importLogId && ($newResumeIds !== [] || $newStorageIds !== [])) {
+            DB::transaction(function () use ($importLogId, $newResumeIds, $newStorageIds): void {
+                $log = ImportExportLog::lockForUpdate()->find($importLogId);
+                if (! $log) {
+                    return;
+                }
+                $meta = is_array($log->rollback_metadata) ? $log->rollback_metadata : [];
+                $meta['created_resume_version_ids'] = array_values(array_unique(array_merge(
+                    array_map('intval', (array) ($meta['created_resume_version_ids'] ?? [])),
+                    $newResumeIds
+                )));
+                $meta['created_storage_record_ids'] = array_values(array_unique(array_merge(
+                    array_map('intval', (array) ($meta['created_storage_record_ids'] ?? [])),
+                    $newStorageIds
+                )));
+                $log->update(['rollback_metadata' => $meta]);
+            });
+        }
+
+        return [
+            'synced' => $synced,
+            'failed' => $failed,
+            'remaining' => $this->countPendingExternalResumes($importLogId),
+            'recent_files' => $recentFiles,
+        ];
+    }
+
+    private function pendingExternalResumesQuery(?int $importLogId = null)
+    {
+        $query = Candidate::query()
+            ->whereNotNull('custom_fields_data')
+            ->where('custom_fields_data', 'like', '%external_resume_url%')
+            ->where('custom_fields_data', 'not like', '%"external_resume_sync_failed":true%')
+            ->whereDoesntHave('resumeVersions');
+
+        if ($importLogId) {
+            $log = ImportExportLog::find($importLogId);
+            $meta = is_array($log?->rollback_metadata) ? $log->rollback_metadata : [];
+            $candIds = array_map('intval', (array) ($meta['created_candidate_ids'] ?? []));
+            if ($candIds !== []) {
+                $query->whereIn('id', $candIds);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        }
+
+        return $query;
+    }
+
+    /**
      * Safely download a remote resume file (SSRF-guarded) and attach it as the candidate's primary ResumeVersion.
      *
-     * @return array{resume_version_id: int, storage_record_id: int}|null
+     * @return array{resume_version_id: int, storage_record_id: int, filename: string}|null
      */
     private function attachResumeFromUrl(Candidate $candidate, string $url): ?array
     {
@@ -1459,9 +1567,9 @@ class ExportImportService
             if ($ext === '' || ! in_array($ext, ['pdf', 'doc', 'docx', 'rtf', 'txt'], true)) {
                 $ext = match (true) {
                     str_starts_with($body, '%PDF-') || $contentType === 'application/pdf' => 'pdf',
-                    str_contains($contentType, 'wordprocessingml') => 'docx',
+                    str_starts_with($body, "PK\x03\x04") || str_contains($contentType, 'wordprocessingml') => 'docx',
                     $contentType === 'application/msword' => 'doc',
-                    str_contains($contentType, 'rtf') => 'rtf',
+                    str_contains($contentType, 'rtf') || str_starts_with($body, '{\\rtf') => 'rtf',
                     $contentType === 'text/plain' => 'txt',
                     default => '',
                 };
@@ -1471,8 +1579,14 @@ class ExportImportService
                 return null;
             }
 
-            $baseName = pathinfo($filename, PATHINFO_FILENAME);
-            $safeName = ($baseName !== '' ? preg_replace('/[^A-Za-z0-9._\- ]+/', '_', $baseName) : Str::slug($candidate->full_name).'_resume').'.'.$ext;
+            $baseName = trim((string) pathinfo($filename, PATHINFO_FILENAME));
+            $isGenericBase = $baseName === '' || in_array(strtolower($baseName), ['cv', 'resume', 'file', 'download', 'document'], true);
+            $titleSlug = trim(preg_replace('/[^A-Za-z0-9]+/', '_', Str::title(trim($candidate->full_name))) ?? '', '_');
+            $fallbackBase = ($titleSlug !== '' ? $titleSlug : 'Candidate').'_Resume';
+            $cleanBase = $isGenericBase
+                ? $fallbackBase
+                : (preg_replace('/[^A-Za-z0-9._\- ]+/', '_', $baseName) ?: $fallbackBase);
+            $safeName = trim($cleanBase, '_ ').'.'.$ext;
 
             $tmpPath = tempnam(sys_get_temp_dir(), 'ats_imp_res_');
             if ($tmpPath === false) {
@@ -1509,6 +1623,7 @@ class ExportImportService
             return [
                 'resume_version_id' => (int) $resumeVersion->id,
                 'storage_record_id' => (int) $storageRecord->id,
+                'filename' => $safeName,
             ];
         } catch (\Throwable) {
             return null;

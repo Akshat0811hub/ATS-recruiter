@@ -117,10 +117,13 @@ class CandidateController extends Controller
                 ->limit(8)
                 ->get()
             : collect();
+        $pendingExternalResumesCount = Auth::user()->hasRole(['super_admin', 'manager', 'team_leader'])
+            ? $this->exportImportService->countPendingExternalResumes()
+            : 0;
         $sources = SystemSetting::getValue('candidate_sources', ['Direct Sourcing', 'Naukri', 'LinkedIn Recruiter', 'Employee Referral']);
         $totalOrganisationCandidates = Auth::user()->isSuperAdmin() ? Candidate::count() : null;
 
-        return view('candidates.index', compact('candidates', 'recruiters', 'activeJobs', 'clients', 'recentImportLogs', 'sources', 'totalOrganisationCandidates'));
+        return view('candidates.index', compact('candidates', 'recruiters', 'activeJobs', 'clients', 'recentImportLogs', 'pendingExternalResumesCount', 'sources', 'totalOrganisationCandidates'));
     }
 
     public function checkDuplicates(Request $request)
@@ -1172,6 +1175,24 @@ class CandidateController extends Controller
             ]
         );
 
+        // Archive the uploaded Excel/CSV/PDF sheet inside the Private File Storage Vault (and track it for 1-click Undo)
+        try {
+            $sheetStorage = $this->storageService->storePrivateFile(
+                $file,
+                'other',
+                ImportExportLog::class,
+                $log->id
+            );
+            $meta = is_array($log->rollback_metadata) ? $log->rollback_metadata : [];
+            $meta['created_storage_record_ids'] = array_values(array_unique(array_merge(
+                array_map('intval', (array) ($meta['created_storage_record_ids'] ?? [])),
+                [(int) $sheetStorage->id]
+            )));
+            $log->update(['rollback_metadata' => $meta]);
+        } catch (\Throwable) {
+            // Non-blocking: import already succeeded even if vault archival failed
+        }
+
         $resumesLinked = (int) ($log->getAttribute('resumes_linked') ?? 0);
         $appsCreated = (int) ($log->getAttribute('applications_created') ?? 0);
         $jobsCreated = (int) ($log->getAttribute('jobs_created') ?? 0);
@@ -1230,6 +1251,26 @@ class CandidateController extends Controller
             'success',
             "Import undone for [{$importLog->file_name}]: removed {$result['applications_removed']} job application(s), {$result['candidates_removed']} candidate profile(s), {$result['jobs_removed']} auto-created job opening(s){$clientRemovedText}."
         );
+    }
+
+    /**
+     * Chunked JSON endpoint: downloads pending imported external resume URLs into the Private File Storage Vault
+     * (8 per batch) so large 400+ candidate imports never time out on Hostinger shared hosting.
+     */
+    public function syncExternalResumes(Request $request)
+    {
+        $batchSize = max(1, min(15, $request->integer('batch_size', 8)));
+        $importLogId = $request->integer('import_log_id') ?: null;
+
+        $result = $this->exportImportService->syncPendingExternalResumes($batchSize, $importLogId);
+
+        return response()->json([
+            'status' => 'ok',
+            'synced' => $result['synced'],
+            'failed' => $result['failed'],
+            'remaining' => $result['remaining'],
+            'recent_files' => $result['recent_files'],
+        ])->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
 
     public function export(Request $request)

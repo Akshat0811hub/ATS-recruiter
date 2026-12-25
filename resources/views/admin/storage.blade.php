@@ -170,6 +170,98 @@
     </div>
 </div>
 
+<!-- Imported External Resumes -> Local Storage Vault Sync Panel -->
+@if(($pendingExternalResumesCount ?? 0) > 0)
+    <div x-data="{
+            initialTotal: {{ (int) $pendingExternalResumesCount }},
+            remaining: {{ (int) $pendingExternalResumesCount }},
+            synced: 0,
+            failed: 0,
+            running: false,
+            stopped: false,
+            statusText: '',
+            syncUrl: @js(route('candidates.import-sync-resumes')),
+            csrf: @js(csrf_token()),
+            progressPct() {
+                if (this.initialTotal <= 0) return 100;
+                return Math.min(100, Math.round(((this.initialTotal - this.remaining) / this.initialTotal) * 100));
+            },
+            async startSync() {
+                if (this.running) return;
+                this.running = true;
+                this.stopped = false;
+                this.statusText = 'Downloading imported resumes into Private File Storage Vault (batch of 8)...';
+                while (this.remaining > 0 && !this.stopped) {
+                    try {
+                        const res = await fetch(this.syncUrl, {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'Accept': 'application/json',
+                                'X-CSRF-TOKEN': this.csrf,
+                                'X-Requested-With': 'XMLHttpRequest'
+                            },
+                            body: JSON.stringify({ batch_size: 8 })
+                        });
+                        if (!res.ok) {
+                            this.statusText = 'Paused due to network/server response (' + res.status + '). Click Resume to continue.';
+                            break;
+                        }
+                        const data = await res.json();
+                        this.synced += Number(data.synced || 0);
+                        this.failed += Number(data.failed || 0);
+                        this.remaining = Number(data.remaining || 0);
+                        this.statusText = 'Saved ' + this.synced + ' resume PDF(s) to Hostinger Storage Vault (' + this.remaining + ' left' + (this.failed > 0 ? ', ' + this.failed + ' unreachable' : '') + ')...';
+                        if (Number(data.synced || 0) === 0 && Number(data.failed || 0) === 0) break;
+                    } catch (e) {
+                        this.statusText = 'Connection interrupted. Click Resume to continue from where it stopped.';
+                        break;
+                    }
+                }
+                this.running = false;
+                if (this.remaining === 0) {
+                    this.statusText = '✓ Complete! ' + this.synced + ' imported resume(s) saved into Private File Storage Vault. Reloading...';
+                    setTimeout(() => window.location.reload(), 1000);
+                }
+            },
+            stopSync() {
+                this.stopped = true;
+                this.statusText = 'Paused at ' + this.synced + ' saved (' + this.remaining + ' remaining).';
+            }
+        }"
+        class="mb-6 rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs shadow-2xs">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <div class="font-bold text-indigo-950">
+                    📥 <span x-text="remaining"></span> Bulk-Imported Resume Link(s) Ready to Save into Storage Vault
+                </div>
+                <p class="mt-0.5 text-[11px] text-indigo-800">
+                    Large Excel imports link external resume URLs first so import finishes in 1–2 seconds without timeout. Click below to download all PDFs into your Hostinger Private Storage Vault (SHA-256 deduplicated).
+                </p>
+            </div>
+            <div class="flex items-center gap-2">
+                <button type="button" x-show="!running && remaining > 0" @click="startSync()"
+                        class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700">
+                    <span x-text="synced > 0 ? '▶ Resume Sync (' + remaining + ' left)' : '⬇ Download All to Storage Vault'"></span>
+                </button>
+                <button type="button" x-show="running" x-cloak @click="stopSync()"
+                        class="rounded-lg border border-rose-300 bg-white px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50">
+                    ⏸ Pause
+                </button>
+            </div>
+        </div>
+        <div x-show="running || synced > 0 || failed > 0 || statusText" x-cloak class="mt-3 space-y-1.5">
+            <div class="h-2.5 w-full overflow-hidden rounded-full bg-indigo-100">
+                <div class="h-full bg-indigo-600 transition-all duration-300" :style="'width:' + progressPct() + '%'"></div>
+            </div>
+            <div class="flex items-center justify-between text-[11px] font-semibold text-indigo-900">
+                <span x-text="statusText"></span>
+                <span x-text="progressPct() + '%'"></span>
+            </div>
+        </div>
+    </div>
+@endif
+
 <!-- Private Files Ledger -->
 <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
     <div class="p-4 border-b border-slate-200">

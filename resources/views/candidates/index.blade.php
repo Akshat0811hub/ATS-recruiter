@@ -78,7 +78,47 @@
             $hasUndoable = $recentImportLogs->contains(fn ($l) => $l->canUndo());
             $autoExpandUndo = session()->has('last_import_log_id');
         @endphp
-        <div x-data="{ openUndoPanel: {{ $autoExpandUndo ? 'true' : 'false' }} }" class="mb-5 rounded-xl border {{ $hasUndoable ? 'border-amber-200 bg-amber-50/60' : 'border-slate-200 bg-white' }} p-3.5 text-xs shadow-2xs">
+        <div x-data="{
+                openUndoPanel: {{ $autoExpandUndo ? 'true' : 'false' }},
+                pendingResumes: {{ (int) ($pendingExternalResumesCount ?? 0) }},
+                syncInitial: {{ (int) ($pendingExternalResumesCount ?? 0) }},
+                syncRunning: false,
+                syncStopped: false,
+                syncDone: 0,
+                syncFailed: 0,
+                syncMsg: '',
+                syncUrl: @js(route('candidates.import-sync-resumes')),
+                csrf: @js(csrf_token()),
+                async startVaultSync(importLogId = null) {
+                    if (this.syncRunning) return;
+                    this.syncRunning = true;
+                    this.syncStopped = false;
+                    this.syncMsg = 'Saving imported resumes into Private Storage Vault...';
+                    while (this.pendingResumes > 0 && !this.syncStopped) {
+                        try {
+                            const res = await fetch(this.syncUrl, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf, 'X-Requested-With': 'XMLHttpRequest' },
+                                body: JSON.stringify({ batch_size: 8, import_log_id: importLogId })
+                            });
+                            if (!res.ok) { this.syncMsg = 'Paused (' + res.status + '). Click to resume.'; break; }
+                            const data = await res.json();
+                            this.syncDone += Number(data.synced || 0);
+                            this.syncFailed += Number(data.failed || 0);
+                            this.pendingResumes = Number(data.remaining || 0);
+                            this.syncMsg = 'Saved ' + this.syncDone + ' resume(s) into Storage Vault (' + this.pendingResumes + ' left' + (this.syncFailed > 0 ? ', ' + this.syncFailed + ' unreachable' : '') + ')';
+                            if (Number(data.synced || 0) === 0 && Number(data.failed || 0) === 0) break;
+                        } catch (e) {
+                            this.syncMsg = 'Connection interrupted. Click to resume.';
+                            break;
+                        }
+                    }
+                    this.syncRunning = false;
+                    if (this.pendingResumes === 0) {
+                        this.syncMsg = '✓ All ' + this.syncDone + ' resume(s) saved into Private Storage Vault!';
+                    }
+                }
+            }" class="mb-5 rounded-xl border {{ $hasUndoable ? 'border-amber-200 bg-amber-50/60' : 'border-slate-200 bg-white' }} p-3.5 text-xs shadow-2xs">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2">
                     <span class="inline-flex size-6 items-center justify-center rounded-full {{ $hasUndoable ? 'bg-amber-600 text-white' : 'bg-slate-200 text-slate-600' }} text-[11px] font-bold">↩</span>
@@ -87,10 +127,27 @@
                         <span class="ml-1 text-slate-600">({{ $recentImportLogs->count() }} recent batch{{ $recentImportLogs->count() === 1 ? '' : 'es' }})</span>
                     </div>
                 </div>
-                <button type="button" @click="openUndoPanel = !openUndoPanel" class="rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100">
-                    <span x-text="openUndoPanel ? 'Hide History ▲' : 'Show / Undo Imports ▼'"></span>
-                </button>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button"
+                            x-show="pendingResumes > 0 && !syncRunning"
+                            x-cloak
+                            @click="startVaultSync()"
+                            class="rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-bold text-white shadow-2xs hover:bg-indigo-700">
+                        ⬇ Save <span x-text="pendingResumes"></span> Resumes to Storage Vault
+                    </button>
+                    <button type="button"
+                            x-show="syncRunning"
+                            x-cloak
+                            @click="syncStopped = true"
+                            class="rounded-lg border border-rose-300 bg-white px-3 py-1 text-[11px] font-bold text-rose-700">
+                        ⏸ Pause Sync
+                    </button>
+                    <button type="button" @click="openUndoPanel = !openUndoPanel" class="rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100">
+                        <span x-text="openUndoPanel ? 'Hide History ▲' : 'Show / Undo Imports ▼'"></span>
+                    </button>
+                </div>
             </div>
+            <div x-show="syncMsg" x-cloak class="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-indigo-900" x-text="syncMsg"></div>
             <div x-show="openUndoPanel" x-cloak class="mt-3 space-y-2 border-t border-amber-200/70 pt-3">
                 @foreach($recentImportLogs as $impLog)
                     @php

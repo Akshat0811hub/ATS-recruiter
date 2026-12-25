@@ -8,12 +8,15 @@ use App\Models\Client;
 use App\Models\ImportExportLog;
 use App\Models\JobRequirement;
 use App\Models\Role;
+use App\Models\StorageRecord;
 use App\Models\Team;
 use App\Models\User;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class BulkSheetImportAndUndoTest extends TestCase
@@ -263,5 +266,43 @@ class BulkSheetImportAndUndoTest extends TestCase
 
         $this->assertNotNull(Client::find($this->rmesClient->id));
         $this->assertSame(0, JobRequirement::withTrashed()->where('client_id', $this->rmesClient->id)->count());
+    }
+
+    public function test_sync_external_resumes_downloads_pdfs_into_storage_vault_and_shows_in_admin_storage(): void
+    {
+        Storage::fake('local');
+        Http::fake([
+            'https://app.intellohire.com/public/file/sync1/resume/cv' => Http::response("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF", 200, [
+                'Content-Type' => 'application/pdf',
+            ]),
+        ]);
+
+        $cand = Candidate::create([
+            'full_name' => 'Potnuru Venkata Ramana',
+            'mobile_number' => '9000181298',
+            'created_by' => $this->superAdmin->id,
+            'custom_fields_data' => [
+                'external_resume_url' => 'https://app.intellohire.com/public/file/sync1/resume/cv',
+            ],
+        ]);
+
+        // Storage page displays the pending external resumes banner
+        $this->actingAs($this->superAdmin)
+            ->get(route('admin.storage'))
+            ->assertOk()
+            ->assertSee('Bulk-Imported Resume Link(s) Ready to Save into Storage Vault');
+
+        // Run chunked sync endpoint
+        $this->actingAs($this->superAdmin)
+            ->postJson(route('candidates.import-sync-resumes'), ['batch_size' => 8])
+            ->assertOk()
+            ->assertJsonPath('synced', 1)
+            ->assertJsonPath('failed', 0)
+            ->assertJsonPath('remaining', 0);
+
+        $cand->refresh();
+        $this->assertNotNull($cand->primaryResume);
+        $this->assertSame('Potnuru_Venkata_Ramana_Resume.pdf', $cand->primaryResume->original_filename);
+        $this->assertSame(1, StorageRecord::where('category', 'resume')->count());
     }
 }

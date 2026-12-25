@@ -20,6 +20,7 @@ use App\Services\AuditService;
 use App\Services\BackupService;
 use App\Services\CodeGeneratorService;
 use App\Services\CredentialVaultService;
+use App\Services\ExportImportService;
 use App\Services\StorageManagementService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -866,7 +867,9 @@ class AdministrationController extends Controller
             // Ignore undecryptable legacy setting
         }
 
-        return view('admin.storage', compact('metrics', 'recentFiles', 'savedOverflowMeta'));
+        $pendingExternalResumesCount = app(ExportImportService::class)->countPendingExternalResumes();
+
+        return view('admin.storage', compact('metrics', 'recentFiles', 'savedOverflowMeta', 'pendingExternalResumesCount'));
     }
 
     public function updateOverflowStorage(Request $request)
