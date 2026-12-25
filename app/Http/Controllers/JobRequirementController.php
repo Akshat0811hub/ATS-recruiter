@@ -40,6 +40,19 @@ class JobRequirementController extends Controller
         'interview_failed',
     ];
 
+    public const SHARED_STAGES = [
+        'submitted',
+        'client_shortlisted',
+        'interview_scheduled',
+        'interview_in_progress',
+        'selected',
+        'offer_released',
+        'offer_accepted',
+        'joining_pending',
+        'joined',
+        'client_rejected',
+    ];
+
     public function __construct(
         private readonly StorageManagementService $storageService,
         private readonly EmailService $emailService,
@@ -1418,12 +1431,15 @@ class JobRequirementController extends Controller
         $applications = $this->filteredJobApplications($request, $job, true);
         $applications->load('clientSubmission');
 
+        $isSharedApp = fn (CandidateApplication $app): bool => $app->clientSubmission !== null
+            || in_array($app->pipeline_stage, self::SHARED_STAGES, true);
+
         $unsharedApplications = $applications
-            ->filter(fn (CandidateApplication $app) => $app->clientSubmission === null)
+            ->filter(fn (CandidateApplication $app): bool => ! $isSharedApp($app))
             ->values();
         $sharedApplications = $applications
-            ->filter(fn (CandidateApplication $app) => $app->clientSubmission !== null)
-            ->sortByDesc(fn (CandidateApplication $app) => $app->clientSubmission?->submitted_at?->timestamp ?? 0)
+            ->filter($isSharedApp)
+            ->sortByDesc(fn (CandidateApplication $app): int => ($app->clientSubmission?->submitted_at ?? $app->stage_updated_at ?? $app->created_at)?->timestamp ?? 0)
             ->values();
         $applications = $unsharedApplications->concat($sharedApplications)->values();
 

@@ -1179,6 +1179,32 @@ class ExportImportService
                     $createdApplicationIds[] = (int) $application->id;
                     $applicationsCreated++;
 
+                    if (in_array($targetStage, ['submitted', 'client_shortlisted', 'interview_scheduled', 'interview_in_progress', 'selected', 'offer_released', 'offer_accepted', 'joining_pending', 'joined'], true)) {
+                        ClientSubmission::firstOrCreate(
+                            ['candidate_application_id' => $application->id],
+                            [
+                                'job_requirement_id' => $rowJob->id,
+                                'client_id' => $rowJob->client_id,
+                                'candidate_id' => $candidate->id,
+                                'recruiter_id' => $rowRecruiterId,
+                                'resume_version_id' => $candidate->primaryResume?->id,
+                                'snapshot_candidate_name' => $candidate->full_name,
+                                'snapshot_designation' => $candidate->current_designation,
+                                'snapshot_employer' => $candidate->current_employer,
+                                'snapshot_relevant_experience' => (float) ($candidate->relevant_experience ?? 0),
+                                'snapshot_total_experience' => (float) ($candidate->total_experience ?? 0),
+                                'snapshot_current_ctc' => $candidate->current_ctc,
+                                'snapshot_expected_ctc' => $candidate->expected_ctc,
+                                'snapshot_currency' => $candidate->currency ?: 'INR',
+                                'snapshot_notice_period_days' => (int) ($candidate->notice_period_days ?? 30),
+                                'snapshot_location' => $candidate->current_location,
+                                'screening_summary' => "Bulk imported into {$targetStageLabel} ({$fileName}).",
+                                'client_decision' => 'pending_review',
+                                'submitted_at' => now(),
+                            ]
+                        );
+                    }
+
                     if ($targetStage !== 'sourced') {
                         $history = StatusHistory::create([
                             'trackable_type' => CandidateApplication::class,
@@ -1504,6 +1530,7 @@ class ExportImportService
             ->whereNotNull('custom_fields_data')
             ->where('custom_fields_data', 'like', '%external_resume_url%')
             ->where('custom_fields_data', 'not like', '%"external_resume_sync_failed":true%')
+            ->where('custom_fields_data', 'not like', '%"external_resume_sync_failed": true%')
             ->whereDoesntHave('resumeVersions');
 
         if ($importLogId) {

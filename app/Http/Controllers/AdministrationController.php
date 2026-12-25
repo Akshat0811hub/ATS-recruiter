@@ -8,6 +8,7 @@ use App\Models\Candidate;
 use App\Models\Client;
 use App\Models\CustomField;
 use App\Models\EmailTemplate;
+use App\Models\ImportExportLog;
 use App\Models\JobRequirement;
 use App\Models\Organisation;
 use App\Models\Permission;
@@ -868,8 +869,14 @@ class AdministrationController extends Controller
         }
 
         $pendingExternalResumesCount = app(ExportImportService::class)->countPendingExternalResumes();
+        $recentImportLogs = ImportExportLog::with(['user:id,name', 'revertedBy:id,name'])
+            ->where('operation_type', 'import')
+            ->where('entity_type', 'candidates')
+            ->orderByDesc('id')
+            ->limit(10)
+            ->get();
 
-        return view('admin.storage', compact('metrics', 'recentFiles', 'savedOverflowMeta', 'pendingExternalResumesCount'));
+        return view('admin.storage', compact('metrics', 'recentFiles', 'savedOverflowMeta', 'pendingExternalResumesCount', 'recentImportLogs'));
     }
 
     public function updateOverflowStorage(Request $request)

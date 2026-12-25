@@ -133,7 +133,23 @@ class BulkSheetImportAndUndoTest extends TestCase
         foreach ($apps as $app) {
             $this->assertSame('submitted', $app->pipeline_stage);
             $this->assertSame($this->recruiterSakshi->id, (int) $app->recruiter_id);
+            $this->assertNotNull($app->clientSubmission, 'Imported Screening (Client) applications should have a ClientSubmission record.');
         }
+
+        // Share with Client page MUST list all imported Screening (Client) candidates under "Already Shared" (NOT under "Not Shared Yet")!
+        $this->actingAs($this->superAdmin)
+            ->get(route('jobs.share', $existingJob))
+            ->assertOk()
+            ->assertSee('Not Shared Yet: 0')
+            ->assertSee('Already Shared: 1')
+            ->assertSee('Hari Narayana');
+
+        // Document Storage page MUST display the imported batch
+        $this->actingAs($this->superAdmin)
+            ->get(route('admin.storage'))
+            ->assertOk()
+            ->assertSee('Bulk Imported Candidate Sheets')
+            ->assertSee('rmes_candidates.csv');
 
         // External resume URL is saved cleanly on imported candidates
         $shyam = Candidate::where('mobile_number', '8738927073')->firstOrFail();

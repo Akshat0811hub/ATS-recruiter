@@ -262,10 +262,92 @@
     </div>
 @endif
 
+<!-- Bulk Imported Candidate Sheets & Batches Ledger -->
+@if(isset($recentImportLogs) && $recentImportLogs->isNotEmpty())
+    <div class="mb-6 rounded-xl border border-slate-200 bg-white overflow-hidden text-xs shadow-2xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+            <div>
+                <h3 class="text-sm font-bold text-slate-900">Bulk Imported Candidate Sheets ({{ $recentImportLogs->count() }})</h3>
+                <p class="text-[11px] text-slate-500">All Excel / CSV / PDF candidate imports processed in ATS, with quick 1-click Undo.</p>
+            </div>
+            <a href="{{ route('candidates.index') }}" class="text-xs font-semibold text-violet-700 hover:underline">Manage in Candidates →</a>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+                <thead class="bg-slate-50 text-[10px] uppercase text-slate-500">
+                    <tr>
+                        <th class="px-4 py-2.5">Imported File</th>
+                        <th class="px-4 py-2.5">Company &amp; Stage</th>
+                        <th class="px-4 py-2.5">Records Imported</th>
+                        <th class="px-4 py-2.5">Uploaded By</th>
+                        <th class="px-4 py-2.5">Status</th>
+                        <th class="px-4 py-2.5 text-right">Action</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 tabular-nums">
+                    @foreach($recentImportLogs as $imp)
+                        @php
+                            $meta = is_array($imp->rollback_metadata) ? $imp->rollback_metadata : [];
+                            $candCnt = count((array) ($meta['created_candidate_ids'] ?? []));
+                            $appCnt = count((array) ($meta['created_application_ids'] ?? []));
+                            $jobCnt = count((array) ($meta['created_job_ids'] ?? []));
+                        @endphp
+                        <tr class="hover:bg-slate-50">
+                            <td class="px-4 py-2.5 font-semibold text-slate-900">
+                                <div>{{ $imp->file_name }}</div>
+                                <div class="text-[10px] font-normal text-slate-400">{{ $imp->created_at?->timezone('Asia/Kolkata')->format('d M Y, g:i A') }} IST</div>
+                            </td>
+                            <td class="px-4 py-2.5">
+                                @if(!empty($meta['client_name']))
+                                    <span class="rounded bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">{{ $meta['client_name'] }}</span>
+                                @else
+                                    <span class="text-slate-400">—</span>
+                                @endif
+                                @if(!empty($meta['target_stage_label']))
+                                    <div class="mt-0.5 text-[10px] font-semibold text-emerald-700">{{ $meta['target_stage_label'] }}</div>
+                                @endif
+                            </td>
+                            <td class="px-4 py-2.5 text-slate-700">
+                                <strong>{{ $imp->processed_rows }}</strong> rows
+                                @if($candCnt > 0 || $appCnt > 0)
+                                    <div class="text-[10px] text-slate-500">{{ $candCnt }} candidates · {{ $appCnt }} apps{{ $jobCnt > 0 ? ' · '.$jobCnt.' new jobs' : '' }}</div>
+                                @endif
+                            </td>
+                            <td class="px-4 py-2.5 text-slate-600">{{ $imp->user?->name ?? 'Admin' }}</td>
+                            <td class="px-4 py-2.5">
+                                @if($imp->status === 'reverted' || $imp->reverted_at)
+                                    <span class="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">Undone</span>
+                                @else
+                                    <span class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">{{ ucwords(str_replace('_', ' ', (string) $imp->status)) }}</span>
+                                @endif
+                            </td>
+                            <td class="px-4 py-2.5 text-right">
+                                @if($imp->canUndo())
+                                    <form method="POST" action="{{ route('candidates.import-undo', $imp) }}" onsubmit="return confirm('Undo this entire import batch ({{ addslashes($imp->file_name) }})?');">
+                                        @csrf
+                                        <button type="submit" class="rounded bg-rose-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-rose-700">↩ Undo</button>
+                                    </form>
+                                @else
+                                    <span class="text-[10px] text-slate-400">—</span>
+                                @endif
+                            </td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+    </div>
+@endif
+
 <!-- Private Files Ledger -->
 <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
-    <div class="p-4 border-b border-slate-200">
+    <div class="flex flex-wrap items-center justify-between gap-2 p-4 border-b border-slate-200">
         <h3 class="text-sm font-bold text-slate-900">Private File Storage Vault (SHA-256 Deduplicated across Storage #1 & #2)</h3>
+        @if(($pendingExternalResumesCount ?? 0) > 0)
+            <span class="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
+                + {{ $pendingExternalResumesCount }} imported resume link(s) pending download above
+            </span>
+        @endif
     </div>
     <div class="overflow-x-auto">
         <table class="w-full text-left text-xs">

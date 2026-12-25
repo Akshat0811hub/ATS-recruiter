@@ -4,8 +4,9 @@
 
 @section('content')
 @php
-    $unsharedApplications = $unsharedApplications ?? $applications->filter(fn ($a) => ! $a->clientSubmission)->values();
-    $sharedApplications = $sharedApplications ?? $applications->filter(fn ($a) => (bool) $a->clientSubmission)->values();
+    $sharedStages = \App\Http\Controllers\JobRequirementController::SHARED_STAGES;
+    $unsharedApplications = $unsharedApplications ?? $applications->filter(fn ($a) => ! $a->clientSubmission && ! in_array($a->pipeline_stage, $sharedStages, true))->values();
+    $sharedApplications = $sharedApplications ?? $applications->filter(fn ($a) => (bool) $a->clientSubmission || in_array($a->pipeline_stage, $sharedStages, true))->values();
     $allAppIds = $applications->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
     $unsharedIds = $unsharedApplications->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
 @endphp
@@ -181,8 +182,9 @@
                                                class="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
                                     </td>
                                     <td class="whitespace-nowrap px-4 py-3">
+                                        @php $sharedAtDate = $app->clientSubmission?->submitted_at ?? $app->stage_updated_at ?? $app->created_at; @endphp
                                         <span class="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                                            ✓ Shared{{ $app->clientSubmission?->submitted_at ? ' · '.$app->clientSubmission->submitted_at->format('j M') : '' }}
+                                            ✓ Shared{{ $sharedAtDate ? ' · '.$sharedAtDate->timezone('Asia/Kolkata')->format('j M') : '' }}
                                         </span>
                                     </td>
                                     @foreach($columns as $col)
