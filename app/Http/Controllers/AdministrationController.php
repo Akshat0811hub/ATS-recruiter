@@ -843,7 +843,21 @@ class AdministrationController extends Controller
         $logs = $query->paginate(50)->withQueryString();
         $users = User::orderBy('name')->get(['id', 'name']);
 
-        return view('admin.audit-logs', compact('logs', 'users'));
+        $importHistoryQuery = ImportExportLog::with(['user:id,name', 'revertedBy:id,name'])
+            ->where('operation_type', 'import')
+            ->where('entity_type', 'candidates')
+            ->orderByDesc('id');
+
+        if ($impSearch = trim((string) $request->query('import_search', ''))) {
+            $importHistoryQuery->where(function ($q) use ($impSearch): void {
+                $q->where('file_name', 'like', "%{$impSearch}%")
+                    ->orWhere('rollback_metadata', 'like', "%{$impSearch}%");
+            });
+        }
+
+        $importHistoryLogs = $importHistoryQuery->paginate(15, ['*'], 'imports_page')->withQueryString();
+
+        return view('admin.audit-logs', compact('logs', 'users', 'importHistoryLogs'));
     }
 
     public function storage()
@@ -873,7 +887,7 @@ class AdministrationController extends Controller
             ->where('operation_type', 'import')
             ->where('entity_type', 'candidates')
             ->orderByDesc('id')
-            ->limit(10)
+            ->limit(50)
             ->get();
 
         return view('admin.storage', compact('metrics', 'recentFiles', 'savedOverflowMeta', 'pendingExternalResumesCount', 'recentImportLogs'));

@@ -218,6 +218,23 @@ class BulkSheetImportAndUndoTest extends TestCase
             ->post(route('candidates.import-undo', $log))
             ->assertRedirect()
             ->assertSessionHas('status');
+
+        // Permanent Activity & Audit History MUST STILL show this import batch even AFTER deletion/undo!
+        $this->assertDatabaseHas('activity_logs', [
+            'event' => 'bulk_import_created',
+            'subject_id' => $log->id,
+        ]);
+        $this->assertDatabaseHas('activity_logs', [
+            'event' => 'bulk_import_reverted',
+            'subject_id' => $log->id,
+        ]);
+
+        $this->actingAs($this->superAdmin)
+            ->get(route('admin.audit-logs'))
+            ->assertOk()
+            ->assertSee('Permanent Bulk Import History')
+            ->assertSee('rmes_candidates.csv')
+            ->assertSee('Deleted / Undone');
     }
 
     public function test_typing_brand_new_company_name_auto_creates_company_jobs_candidates_resumes_and_undo_removes_all(): void

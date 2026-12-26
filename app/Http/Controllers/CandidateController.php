@@ -115,7 +115,7 @@ class CandidateController extends Controller
                 ->where('operation_type', 'import')
                 ->where('entity_type', 'candidates')
                 ->orderByDesc('id')
-                ->limit(8)
+                ->limit(50)
                 ->get()
             : collect();
         $pendingExternalResumesCount = Auth::user()->hasRole(['super_admin', 'manager', 'team_leader'])

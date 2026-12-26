@@ -151,10 +151,15 @@
                     <button type="button" @click="openUndoPanel = !openUndoPanel" class="rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100">
                         <span x-text="openUndoPanel ? 'Hide History ▲' : 'Show / Undo Imports ▼'"></span>
                     </button>
+                    @if(auth()->user()->isSuperAdmin())
+                        <a href="{{ route('admin.audit-logs') }}#bulk-import-history" class="rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1 text-[11px] font-bold text-violet-700 hover:bg-violet-100">
+                            Full Activity History →
+                        </a>
+                    @endif
                 </div>
             </div>
             <div x-show="syncMsg" x-cloak class="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-indigo-900" x-text="syncMsg"></div>
-            <div x-show="openUndoPanel" x-cloak class="mt-3 space-y-2 border-t border-amber-200/70 pt-3">
+            <div x-show="openUndoPanel" x-cloak class="mt-3 max-h-80 space-y-2 overflow-y-auto border-t border-amber-200/70 pt-3 pr-1">
                 @foreach($recentImportLogs as $impLog)
                     @php
                         $meta = is_array($impLog->rollback_metadata) ? $impLog->rollback_metadata : [];

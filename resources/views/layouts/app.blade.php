@@ -212,6 +212,7 @@
                             <button type="button" @click="historyTab = 'stages'" :class="historyTab === 'stages' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'" class="rounded-md px-2 py-0.5 transition">Stages</button>
                             <button type="button" @click="historyTab = 'rejected'" :class="historyTab === 'rejected' ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'" class="rounded-md px-2 py-0.5 transition">Rejected</button>
                             <button type="button" @click="historyTab = 'transfers'" :class="historyTab === 'transfers' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'" class="rounded-md px-2 py-0.5 transition">Transfers</button>
+                            <button type="button" @click="historyTab = 'imports'" :class="historyTab === 'imports' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'" class="rounded-md px-2 py-0.5 transition">Imports</button>
                         </div>
 
                         <div class="max-h-96 divide-y divide-slate-100 overflow-y-auto text-xs">
@@ -223,6 +224,9 @@
                                         'stages' => $item['event'] === 'candidate_restored'
                                             ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
                                             : 'bg-violet-100 text-violet-700 border-violet-200',
+                                        'imports' => $item['event'] === 'bulk_import_reverted'
+                                            ? 'bg-amber-100 text-amber-800 border-amber-200'
+                                            : 'bg-teal-100 text-teal-800 border-teal-200',
                                         default => 'bg-slate-100 text-slate-700 border-slate-200',
                                     };
                                 @endphp

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\ActivityLog;
 use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\CandidateSkill;
@@ -1308,6 +1309,26 @@ class ExportImportService
                 'failed_rows' => $failed,
             ]);
 
+            ActivityLog::create([
+                'user_id' => $actorId,
+                'subject_type' => ImportExportLog::class,
+                'subject_id' => $log->id,
+                'event' => 'bulk_import_created',
+                'title' => "Bulk Import: {$fileName}",
+                'description' => ($targetClient ? "{$targetClient->company_name} · " : '')
+                    ."{$processed} rows processed, {$applicationsCreated} placed in {$targetStageLabel}"
+                    .(count($createdJobIds) > 0 ? ', '.count($createdJobIds).' job(s) created' : ''),
+                'properties' => [
+                    'import_log_id' => $log->id,
+                    'file_name' => $fileName,
+                    'client_name' => $targetClient?->company_name,
+                    'target_stage' => $targetStage,
+                    'processed_rows' => $processed,
+                    'applications_created' => $applicationsCreated,
+                ],
+                'created_at' => now(),
+            ]);
+
             DB::commit();
 
             return $log;
@@ -1440,6 +1461,25 @@ class ExportImportService
                 'candidates_removed' => $candidatesRemoved,
                 'jobs_removed' => $jobsRemoved,
                 'clients_removed' => $clientsRemoved,
+            ]);
+
+            ActivityLog::create([
+                'user_id' => Auth::id(),
+                'subject_type' => ImportExportLog::class,
+                'subject_id' => $locked->id,
+                'event' => 'bulk_import_reverted',
+                'title' => "Import Deleted / Undone: {$locked->file_name}",
+                'description' => "Removed {$appsRemoved} application(s), {$candidatesRemoved} candidate(s), {$jobsRemoved} job(s)"
+                    .($clientsRemoved > 0 ? ", {$clientsRemoved} company" : '').'. Permanent record kept in history.',
+                'properties' => [
+                    'import_log_id' => $locked->id,
+                    'file_name' => $locked->file_name,
+                    'applications_removed' => $appsRemoved,
+                    'candidates_removed' => $candidatesRemoved,
+                    'jobs_removed' => $jobsRemoved,
+                    'clients_removed' => $clientsRemoved,
+                ],
+                'created_at' => now(),
             ]);
 
             return [

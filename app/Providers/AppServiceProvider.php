@@ -128,6 +128,7 @@ class AppServiceProvider extends ServiceProvider
                             'rejected_from_job' => 'rejected',
                             'candidate_transferred' => 'transfers',
                             'stage_changed', 'candidate_restored' => 'stages',
+                            'bulk_import_created', 'bulk_import_reverted' => 'imports',
                             default => 'other',
                         };
 
@@ -138,6 +139,8 @@ class AppServiceProvider extends ServiceProvider
                             'stage_changed' => 'Stage',
                             'candidate_created' => 'Added',
                             'candidate_updated' => 'Updated',
+                            'bulk_import_created' => 'Imported',
+                            'bulk_import_reverted' => 'Import Undone',
                             default => ucfirst(str_replace('_', ' ', (string) $log->event)),
                         };
 
