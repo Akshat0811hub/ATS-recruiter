@@ -15,6 +15,7 @@ use App\Models\Placement;
 use App\Models\ReplacementRecord;
 use App\Models\Task;
 use App\Models\User;
+use App\Services\AssistantDuty;
 use App\Services\AuditService;
 use App\Services\DashboardAnalyticsService;
 use App\Services\ExportImportService;
@@ -294,6 +295,14 @@ class ProductivityAndReportController extends Controller
         $this->followUpReminderService->dispatchDueReminders();
 
         $user = Auth::user();
+        if ($user && $user->isSuperAdmin() && ! session()->has('view_as_user_id')) {
+            try {
+                app(AssistantDuty::class)->runScheduledSlotsIfDue();
+            } catch (\Throwable) {
+                // Never disrupt live notification polling if diagnostics encounter a transient error
+            }
+        }
+
         $unreadQuery = AtsNotification::where('notifiable_type', User::class)
             ->where('notifiable_id', $user->id)
             ->whereNull('read_at');
@@ -312,7 +321,7 @@ class ProductivityAndReportController extends Controller
                     'title' => (string) ($data['title'] ?? 'Notification'),
                     'message' => (string) ($data['message'] ?? ''),
                     'category' => (string) ($n->category ?? 'general'),
-                    'is_urgent' => (bool) ($data['is_urgent'] ?? ($n->category === 'followup_reminder_urgent')),
+                    'is_urgent' => (bool) ($data['is_urgent'] ?? in_array($n->category, ['followup_reminder_urgent', 'assistant_health'], true)),
                     'action_url' => $n->action_url ?: '/notifications',
                     'task_id' => $taskId,
                     'complete_task_url' => $taskId ? route('tasks.complete', ['task' => $taskId]) : null,

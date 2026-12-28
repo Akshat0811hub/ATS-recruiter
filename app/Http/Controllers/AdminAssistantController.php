@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Candidate;
 use App\Services\AdminAssistantService;
+use App\Services\AssistantDuty;
 use App\Services\AssistantQueries;
 use App\Services\AtsHealthMonitor;
 use App\Services\CandidateDuplicateService;
@@ -24,6 +25,7 @@ class AdminAssistantController extends Controller
         private readonly CandidateDuplicateService $duplicates,
         private readonly AtsHealthMonitor $health,
         private readonly AssistantQueries $queries,
+        private readonly AssistantDuty $duty,
     ) {}
 
     public function index(Request $request): View
@@ -35,6 +37,7 @@ class AdminAssistantController extends Controller
         return view($embedded ? 'admin.assistant-workspace' : 'admin.assistant', [
             'embedded' => $embedded,
             'openBrief' => $request->boolean('brief'),
+            'openCheck' => $request->boolean('check'),
             'jobs' => $this->assistant->openJobs()->orderByDesc('id')->limit(100)->get(['id', 'job_code', 'title']),
             'stages' => AdminAssistantService::STAGES,
             'health' => $this->health->status(),
@@ -172,6 +175,27 @@ class AdminAssistantController extends Controller
             'message' => 'Candidate updated in the job tracker.',
             'candidate_url' => route('candidates.show', $application->candidate_id),
             'job_url' => route('jobs.show', $application->job_requirement_id),
+        ]);
+    }
+
+    public function runCheck(Request $request): JsonResponse
+    {
+        $this->assistant->authorize($request);
+        $report = $this->duty->runManualFullCheck($request->user());
+        $passed = (int) ($report['passed_count'] ?? 0);
+        $total = (int) ($report['total_checks'] ?? 10);
+        $attention = (int) ($report['attention_count'] ?? 0);
+
+        $message = $attention === 0
+            ? "Full ATS Self-Check ({$report['checked_at_ist']}): All {$passed}/{$total} checks passed! Storage, duplicacy, imports, backups, queues, and logs are healthy."
+            : "Full ATS Self-Check ({$report['checked_at_ist']}): {$passed}/{$total} checks passed — {$attention} item(s) need attention. Click any flagged item below to review.";
+
+        return response()->json([
+            'message' => $message,
+            'read_only' => true,
+            'health' => $report,
+            'link' => ['label' => 'Open System Health Dashboard', 'url' => route('admin.system-health', absolute: false)],
+            'suggestions' => ['Check Duplicates', 'Storage & Backups', 'Bulk Imports', 'What needs attention?'],
         ]);
     }
 }

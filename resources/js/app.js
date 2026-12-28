@@ -394,7 +394,7 @@ function createAdminAssistant() {
         history: [],
         context: {},
         nextEntryId: 0,
-        suggestions: ['What needs attention?', 'Today’s interviews', 'Overdue follow-ups', 'Show open jobs', 'Kya kya kar sakte ho?'],
+        suggestions: ['Run Full ATS Check', 'Check Duplicates', 'Storage & Backups', 'Bulk Imports', 'What needs attention?', 'Aaj ke interviews'],
         result: null,
         profile: {},
         jobId: '',
@@ -404,7 +404,30 @@ function createAdminAssistant() {
         error: '',
         done: null,
         init() {
-            if (this.$root.dataset.openBrief === '1') this.ask('What needs attention?');
+            if (this.$root.dataset.openCheck === '1') {
+                this.runFullCheck();
+            } else if (this.$root.dataset.openBrief === '1') {
+                this.ask('What needs attention?');
+            }
+        },
+        async runFullCheck() {
+            if (this.busy) return;
+            const url = this.$root.dataset.runCheckUrl;
+            if (!url) {
+                this.ask('Run Full ATS Check');
+                return;
+            }
+            this.busy = true;
+            this.error = '';
+            try {
+                const result = await this.request(url, new FormData());
+                this.suggestions = result.suggestions || ['Check Duplicates', 'Storage & Backups', 'Bulk Imports', 'What needs attention?'];
+                this.appendReply('Run Full ATS Check (10-point live diagnostics)', result);
+            } catch (error) {
+                this.error = error.message;
+            } finally {
+                this.busy = false;
+            }
         },
         appendReply(question, reply) {
             const { message, metrics, records, health, link } = reply;
@@ -488,7 +511,7 @@ function createAdminAssistant() {
                     if (result.stage) this.stage = result.stage;
                     if (result.draft?.candidate_id) this.candidateId = String(result.draft.candidate_id);
                 }
-                this.suggestions = result.suggestions || ['What needs attention?', 'Aaj ke interviews', 'Show open jobs'];
+                this.suggestions = result.suggestions || ['Run Full ATS Check', 'Check Duplicates', 'Storage & Backups', 'What needs attention?'];
                 this.appendReply(command || (review ? 'Review candidate placement' : 'Analyse résumé'), result);
                 if (command === this.message.trim()) this.message = '';
             } catch (error) {

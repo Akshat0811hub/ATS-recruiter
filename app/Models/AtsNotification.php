@@ -21,7 +21,7 @@ class AtsNotification extends Model
         ];
     }
 
-    public static function sendToUser(int|User $user, string $title, string $message, string $category = 'general', ?string $actionUrl = null): self
+    public static function sendToUser(int|User $user, string $title, string $message, string $category = 'general', ?string $actionUrl = null, array $extraData = []): self
     {
         $userId = $user instanceof User ? $user->id : $user;
 
@@ -29,12 +29,12 @@ class AtsNotification extends Model
             'type' => 'App\\Notifications\\AtsSystemNotification',
             'notifiable_type' => User::class,
             'notifiable_id' => $userId,
-            'data' => [
+            'data' => array_merge($extraData, [
                 'title' => $title,
                 'message' => $message,
                 'category' => $category,
                 'action_url' => $actionUrl,
-            ],
+            ]),
             'category' => $category,
             'action_url' => $actionUrl,
         ]);

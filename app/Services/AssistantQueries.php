@@ -5,6 +5,8 @@ namespace App\Services;
 use App\Models\AuditLog;
 use App\Models\Candidate;
 use App\Models\CandidateApplication;
+use App\Models\ClientSubmission;
+use App\Models\ImportExportLog;
 use App\Models\InterviewRecord;
 use App\Models\JobRequirement;
 use App\Models\ScheduledWhatsAppMessage;
@@ -25,16 +27,25 @@ class AssistantQueries
     public function answer(string $message, ?string $jobCode, ?string $candidateCode, ?int $jobId, array $context): ?array
     {
         $text = Str::lower(Str::ascii($message));
-        $placement = preg_match('/\b(add|move|place|attach|assign|upload|analyse|analyze|match|update|change|shift|transfer|dalo|daalo|daal|diyo|kar\s*do|kr\s*de|laga\s*do)\b/', $text);
+        $isDiagnosticQuestion = $jobCode === null
+            && $candidateCode === null
+            && preg_match('/\b(?:full\s+(?:ats|system)\s+check|poora\s+(?:ats|system)|run\s+(?:full\s+)?(?:check|test|tests|diagnostics?)|self[\s-]*check|sab\s+thik|random\s+issue|duplicat(?:e|es|ion)|duplicacy|storage|vault|backup|backups|bulk\s+import|imports?|recruiter\s+report|team\s+performance)\b/', $text) === 1;
+        $placement = ! $isDiagnosticQuestion
+            && preg_match('/\b(add|move|place|attach|assign|upload|analyse|analyze|match|update|change|shift|transfer|dalo|daalo|daal|diyo|kar\s*do|kr\s*de|laga\s*do)\b/', $text) === 1;
         $asksToShow = preg_match('/\b(show|list|count|kitne|kitni|kitna|dikhao|dikha|batao|bta|bata|kaun|who|how many|what|which)\b/', $text);
         $topic = match (true) {
             preg_match('/\b(?:what can you|how can you|help|kya.*(?:kar|kr)\s*(?:sakt[aei]|skt[aei]|sakte|skte)|(?:tum|tu|aap).*kya.*(?:karte|krte))\b/i', $text) === 1 => 'help',
             preg_match('/\b(?:hi|hello|hey|namaste|thanks|thank you|shukriya)\b/i', $text) === 1 && str_word_count($text) < 4 => 'greeting',
-            (bool) $placement => null,
+            $placement => null,
+            preg_match('/\b(?:duplicat(?:e|es|ion)|duplicacy|dubara|double\s+jobs?|same\s+company)\b/', $text) === 1 => 'duplicates',
+            preg_match('/\b(?:storage|vault|disk|space|pending\s+resumes?|emergency\s+backup|backups?)\b/', $text) === 1
+                && ! preg_match('/\b(?:system\s+health|full\s+(?:ats|system)\s+check|poora\s+(?:ats|system))\b/', $text) => 'storage_backup',
+            preg_match('/\b(?:bulk\s+import|imports?|excel\s+import|undo\s+import|import\s+history)\b/', $text) === 1 => 'imports',
+            preg_match('/\b(?:recruiter\s+report|team\s+performance|shared\s+with\s+client|pipeline\s+report)\b/', $text) === 1 => 'recruiter_report',
             preg_match('/\b(?:kya\s+(?:hua|happened)|recent activity|last 24 hours|while i was away|meri absence)\b/', $text) === 1 => 'activity',
             preg_match('/\b(?:brief|briefing|priority|priorities|absence|offline|catch me up|overview|summary|needs attention|dhyan dena|kya hua)\b/', $text) === 1 => 'brief',
             preg_match('/\b(?:whatsapp|wa messages?)\b/', $text) === 1 => 'whatsapp',
-            preg_match('/\b(?:health|incidents?|errors?|backup|queue|500|status check|dikkat|server down)\b/', $text) === 1 => 'health',
+            preg_match('/\b(?:full\s+(?:ats|system)\s+check|poora\s+(?:ats|system)|run\s+(?:full\s+)?(?:check|test|tests|diagnostics?)|self[\s-]*check|sab\s+thik|random\s+issue|health|incidents?|errors?|queue|500|status check|dikkat|server down)\b/', $text) === 1 => 'health',
             preg_match('/\b(?:follow[\s-]*ups?|tasks?|overdue|pending kaam)\b/', $text) === 1 => 'tasks',
             preg_match('/\b(?:round[\s-]*(?:2|two)|2nd[\s-]+round|second[\s-]+round)\b/', $text) === 1
                 && ($asksToShow || preg_match('/\b(?:candidates?|status|pipeline|mein|me|mai)\b/', $text)) => 'round_two',
@@ -52,6 +63,10 @@ class AssistantQueries
             'activity' => $this->activity(),
             'brief' => $this->brief(),
             'health' => $this->healthReply(),
+            'duplicates' => $this->duplicates(),
+            'storage_backup' => $this->storageAndBackups(),
+            'imports' => $this->imports(),
+            'recruiter_report' => $this->recruiterReport(),
             'tasks' => $this->tasks($text),
             'interviews' => $this->interviews($text, $jobCode, $jobId, $context),
             'round_two' => $this->roundTwo($this->resolveJob($jobCode, $jobId, $context)),
@@ -66,10 +81,12 @@ class AssistantQueries
     {
         $hinglish = preg_match('/\b(?:kya|kaam|kar|kr|bhai|namaste|sakta|skta)\b/', $text);
         $message = $hinglish
-            ? 'Main ATS records se interviews, pending follow-ups, open jobs aur system health bata sakta hoon. Résumé attach karo toh details nikaal ke matching jobs dikhaunga. Job aur stage select karke candidate placement review kar sakte ho.'
-            : 'I can check interviews, follow-ups, open jobs, WhatsApp status and system health. Attach a résumé to extract candidate details and find matching jobs. Select a job and stage to review a placement.';
+            ? 'Main ATS records se full 10-point system check (daily 10:00 AM & 2:00 PM IST auto-check), job/candidate/company duplicacy, Hostinger storage & backups, bulk imports, recruiter reports, interviews, pending follow-ups aur open jobs check kar sakta hoon. Résumé attach karo toh details nikaal ke matching jobs dikhaunga.'
+            : 'I run full 10-point ATS self-checks (auto-scheduled daily at 10:00 AM & 2:00 PM IST), detect job/candidate/company duplicates, monitor Hostinger storage, backups & bulk imports, and check recruiter reports, interviews, follow-ups, open jobs, and WhatsApp status. Attach a résumé to extract candidate details and match open jobs.';
 
-        return $this->reply(($greeting ? 'Hi! ' : '').$message, ['suggestions' => ['What needs attention?', 'Aaj ke interviews', 'Overdue follow-ups', 'Show open jobs']]);
+        return $this->reply(($greeting ? 'Hi! ' : '').$message, [
+            'suggestions' => ['Run Full ATS Check', 'Check Duplicates', 'Storage & Backups', 'Bulk Imports', 'What needs attention?'],
+        ]);
     }
 
     public function briefMetrics(Carbon $day): array
@@ -122,11 +139,152 @@ class AssistantQueries
     private function healthReply(): array
     {
         $health = $this->health->status();
-        $issues = count($health['issues']);
+        $passed = (int) ($health['passed_count'] ?? 0);
+        $total = (int) ($health['total_checks'] ?? 10);
+        $attention = (int) ($health['attention_count'] ?? count($health['issues']));
 
-        return $this->reply($issues ? "I found {$issues} health checks that need review. Details are below." : 'The queue, storage and backup checks look clear.', [
+        $message = $attention > 0
+            ? "Full ATS Check: {$passed}/{$total} checks passed — {$attention} item(s) need your attention. Details are below."
+            : "All {$passed}/{$total} ATS checks passed! Storage, duplicates, queues, backups, and runtime logs look healthy.";
+
+        return $this->reply($message, [
             'health' => $health,
-            'suggestions' => ['What needs attention?', 'WhatsApp status'],
+            'link' => ['label' => 'Open system health', 'url' => route('admin.system-health', absolute: false)],
+            'suggestions' => ['Check Duplicates', 'Storage & Backups', 'Bulk Imports', 'What needs attention?'],
+        ]);
+    }
+
+    private function duplicates(): array
+    {
+        $jobGroups = $this->health->findAllActiveDuplicateJobGroups();
+        $candidateDupes = $this->health->findDuplicateCandidateSummary();
+        $companyGroups = $this->health->findDuplicateCompanyGroups();
+
+        $total = count($jobGroups) + $candidateDupes['total_groups'] + count($companyGroups);
+        $records = [];
+
+        foreach (array_slice($jobGroups, 0, 4) as $group) {
+            $records[] = [
+                'title' => "Duplicate Job: {$group['title']} ({$group['count']} active openings)",
+                'details' => $group['client_name'].' · '.implode(', ', $group['job_codes']),
+                'url' => $group['url'],
+            ];
+        }
+        foreach (array_slice($candidateDupes['samples'], 0, 4) as $sample) {
+            $records[] = $sample;
+        }
+        foreach (array_slice($companyGroups, 0, 4) as $group) {
+            $records[] = [
+                'title' => "Duplicate Company: {$group['company_name']} ({$group['count']} entries)",
+                'details' => implode(' / ', $group['names']),
+                'url' => $group['url'],
+            ];
+        }
+
+        $message = $total === 0
+            ? 'Zero duplicates found across active Job Openings, Candidates, and Client Companies.'
+            : "Found {$total} duplicate group(s) across the ATS. Review and clean up the flagged records below.";
+
+        return $this->reply($message, [
+            'metrics' => [
+                ['label' => 'Duplicate job groups', 'value' => count($jobGroups), 'url' => route('jobs.index', absolute: false)],
+                ['label' => 'Duplicate candidates', 'value' => $candidateDupes['total_groups'], 'url' => route('candidates.index', absolute: false)],
+                ['label' => 'Duplicate companies', 'value' => count($companyGroups), 'url' => route('clients.index', absolute: false)],
+            ],
+            'records' => array_slice($records, 0, 10),
+            'suggestions' => ['Run Full ATS Check', 'Storage & Backups', 'Bulk Imports'],
+        ]);
+    }
+
+    private function storageAndBackups(): array
+    {
+        $health = $this->health->status();
+        $pending = (int) ($health['metrics']['pending_external_resumes'] ?? 0);
+        $missing = (int) ($health['metrics']['missing_vault_files'] ?? 0);
+        $storageUrl = route('admin.storage', absolute: false);
+        $backupsUrl = route('admin.backups', absolute: false);
+
+        $message = sprintf(
+            'Hostinger Storage Vault is at %s%% (%s used of %s · %d files). %s',
+            $health['storage_percent'],
+            $health['storage_used'],
+            $health['storage_quota'],
+            $health['storage_files'],
+            $health['last_backup'] ? 'Latest backup: '.$health['last_backup'].'.' : 'No completed backup recorded yet.'
+        );
+
+        return $this->reply($message, [
+            'metrics' => [
+                ['label' => 'Hostinger storage used', 'value' => $health['storage_percent'].'% ('.$health['storage_used'].')', 'url' => $storageUrl],
+                ['label' => 'Vault files stored', 'value' => $health['storage_files'], 'url' => $storageUrl],
+                ['label' => 'Pending resume syncs', 'value' => $pending, 'url' => $storageUrl],
+                ['label' => 'Missing disk files', 'value' => $missing, 'url' => $storageUrl],
+            ],
+            'health' => $health,
+            'link' => ['label' => 'Open Storage Vault & Emergency Backup', 'url' => $storageUrl],
+            'suggestions' => ['Run Full ATS Check', 'Bulk Imports', 'Check Duplicates'],
+        ]);
+    }
+
+    private function imports(): array
+    {
+        $recent = ImportExportLog::query()
+            ->where('operation_type', 'import')
+            ->latest('id')
+            ->limit(8)
+            ->get();
+
+        $totalBatches = ImportExportLog::query()->where('operation_type', 'import')->count();
+        $revertedBatches = ImportExportLog::query()->where('operation_type', 'import')->where('status', 'reverted')->count();
+        $warningBatches = ImportExportLog::query()->where('operation_type', 'import')->where('status', '!=', 'reverted')->where('failed_rows', '>', 0)->count();
+        $url = route('admin.audit-logs', absolute: false).'#bulk-import-history';
+
+        return $this->reply(
+            $totalBatches > 0
+                ? "Permanent Bulk Import History tracks {$totalBatches} import batch(es). Showing the latest ".count($recent).'.'
+                : 'No bulk import batches have been recorded yet.',
+            [
+                'metrics' => [
+                    ['label' => 'Total import batches', 'value' => $totalBatches, 'url' => $url],
+                    ['label' => 'Batches with row warnings', 'value' => $warningBatches, 'url' => $url],
+                    ['label' => 'Undone / reverted batches', 'value' => $revertedBatches, 'url' => $url],
+                ],
+                'records' => $recent->map(fn (ImportExportLog $log): array => [
+                    'title' => ($log->file_name ?: 'Bulk Import #'.$log->id).' · '.strtoupper((string) $log->status),
+                    'details' => sprintf(
+                        '%d total · %d added · %d dupes · %d failed · %s',
+                        $log->total_rows,
+                        $log->processed_rows,
+                        $log->duplicate_rows,
+                        $log->failed_rows,
+                        $log->created_at?->timezone(self::TIMEZONE)->format('d M Y, g:i A') ?? ''
+                    ),
+                    'url' => $url,
+                ]),
+                'link' => ['label' => 'Open permanent import history', 'url' => $url],
+                'suggestions' => ['Storage & Backups', 'Check Duplicates', 'Run Full ATS Check'],
+            ]
+        );
+    }
+
+    private function recruiterReport(): array
+    {
+        $today = Carbon::today(self::TIMEZONE)->startOfDay();
+        $addedToday = Candidate::query()->where('created_at', '>=', $today)->count();
+        $activeApplications = CandidateApplication::query()->where('is_active', true)->count();
+        $sharedWithClient = ClientSubmission::query()->count();
+        $joinedTotal = CandidateApplication::query()->where('pipeline_stage', 'joined')->count();
+        $url = route('reports.index', absolute: false);
+
+        return $this->reply('Here is the live recruitment & team output snapshot.', [
+            'metrics' => [
+                ['label' => 'Candidates added today', 'value' => $addedToday, 'url' => route('candidates.index', absolute: false)],
+                ['label' => 'Active pipeline profiles', 'value' => $activeApplications, 'url' => route('jobs.index', absolute: false)],
+                ['label' => 'Shared with client', 'value' => $sharedWithClient, 'url' => $url],
+                ['label' => 'Joined placements', 'value' => $joinedTotal, 'url' => $url],
+            ],
+            'link' => ['label' => 'Open Recruiter Report', 'url' => $url],
+            'suggestions' => ['What needs attention?', 'Aaj ke interviews', 'Run Full ATS Check'],
         ]);
     }
 

@@ -240,6 +240,7 @@ Route::middleware(['auth'])->group(function () {
             Route::get('/assistant', [AdminAssistantController::class, 'index'])->name('assistant.index');
             Route::post('/assistant/preview', [AdminAssistantController::class, 'preview'])->middleware('throttle:30,1')->name('assistant.preview');
             Route::post('/assistant/confirm', [AdminAssistantController::class, 'confirm'])->middleware('throttle:30,1')->name('assistant.confirm');
+            Route::post('/assistant/run-check', [AdminAssistantController::class, 'runCheck'])->middleware('throttle:20,1')->name('assistant.run-check');
         });
     });
 });

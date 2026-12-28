@@ -244,11 +244,15 @@ class AdminAssistantService
     public function recentActions(): array
     {
         return AuditLog::query()->whereIn('action', [
-            'assistant.application_confirmed', 'assistant.health.incident', 'assistant.health.recovered',
-        ])->latest('id')->limit(8)->get()->map(fn (AuditLog $log): array => [
+            'assistant.application_confirmed',
+            'assistant.health.incident',
+            'assistant.health.recovered',
+            'assistant.scheduled_check',
+            'assistant.full_check.manual',
+        ])->latest('id')->limit(10)->get()->map(fn (AuditLog $log): array => [
             'action' => $log->action,
             'description' => $log->reason ?? 'Candidate placement confirmed by '.$log->user_name.'.',
-            'time' => $log->created_at?->toDayDateTimeString(),
+            'time' => $log->created_at?->timezone(AssistantQueries::TIMEZONE)->format('d M Y, g:i A').' IST',
         ])->all();
     }
 

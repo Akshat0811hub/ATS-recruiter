@@ -184,7 +184,34 @@ Artisan::command('ats:assistant-check', function (AssistantDuty $duty): void {
     $duty->run();
 })->purpose('Check ATS health and prepare the internal daily assistant brief');
 
+Artisan::command('ats:assistant-full-check {--notify}', function (AssistantDuty $duty): void {
+    $report = $duty->runManualFullCheck(null, (bool) $this->option('notify'));
+    $this->info(sprintf(
+        'ATS Full Check (%s): %d/%d checks passed, %d need attention.',
+        $report['checked_at_ist'],
+        $report['passed_count'],
+        $report['total_checks'],
+        $report['attention_count']
+    ));
+    foreach ($report['checks'] as $check) {
+        $tag = strtoupper($check['status']);
+        $this->line(" [{$tag}] {$check['label']}: {$check['summary']}");
+    }
+})->purpose('Run a complete non-disruptive 10-point ATS health & duplicacy check');
+
 Schedule::call(fn () => app(AssistantDuty::class)->run())
     ->name('ats-assistant-health')
     ->everyFiveMinutes()
+    ->withoutOverlapping(5);
+
+Schedule::call(fn () => app(AssistantDuty::class)->runScheduledSlotsIfDue())
+    ->name('ats-assistant-10am-check')
+    ->dailyAt('10:00')
+    ->timezone('Asia/Kolkata')
+    ->withoutOverlapping(5);
+
+Schedule::call(fn () => app(AssistantDuty::class)->runScheduledSlotsIfDue())
+    ->name('ats-assistant-2pm-check')
+    ->dailyAt('14:00')
+    ->timezone('Asia/Kolkata')
     ->withoutOverlapping(5);
