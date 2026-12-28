@@ -1390,13 +1390,17 @@ class ExportImportService
                 $storageRecords = StorageRecord::withTrashed()->whereIn('id', $storageIds)->get();
                 StorageRecord::withTrashed()->whereIn('id', $storageIds)->forceDelete();
                 foreach ($storageRecords as $sr) {
+                    $filePath = (string) ($sr->file_path ?? '');
+                    if ($filePath === '') {
+                        continue;
+                    }
                     $stillReferenced = StorageRecord::withTrashed()
                         ->where('disk', $sr->disk)
-                        ->where('storage_path', $sr->storage_path)
+                        ->where('file_path', $filePath)
                         ->exists();
-                    if (! $stillReferenced && $sr->storage_path) {
+                    if (! $stillReferenced) {
                         try {
-                            Storage::disk($sr->disk ?: 'local')->delete($sr->storage_path);
+                            Storage::disk($sr->disk ?: 'local')->delete($filePath);
                         } catch (\Throwable) {
                             // Ignore storage cleanup error on already-deleted files
                         }

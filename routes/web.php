@@ -227,6 +227,7 @@ Route::middleware(['auth'])->group(function () {
             Route::get('/storage', [AdministrationController::class, 'storage'])->name('storage');
             Route::post('/storage/limits', [AdministrationController::class, 'updateStorageLimits'])->name('storage.limits');
             Route::post('/storage/overflow', [AdministrationController::class, 'updateOverflowStorage'])->name('storage.overflow');
+            Route::post('/storage/download-local-backup', [AdministrationController::class, 'downloadLocalBackup'])->name('storage.download-local-backup');
 
             Route::get('/backups', [AdministrationController::class, 'backups'])->name('backups');
             Route::post('/backups/run', [AdministrationController::class, 'runBackup'])->name('backups.run');

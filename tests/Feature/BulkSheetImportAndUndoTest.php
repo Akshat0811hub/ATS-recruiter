@@ -393,7 +393,8 @@ class BulkSheetImportAndUndoTest extends TestCase
             $vaultRecord = StorageRecord::where('original_name', 'rmes_batch.xlsx')->first();
             $this->assertNotNull($vaultRecord);
             $this->assertSame('local', $vaultRecord->disk);
-            Storage::disk('local')->assertExists($vaultRecord->storage_path);
+            $this->assertNotEmpty($vaultRecord->file_path);
+            Storage::disk('local')->assertExists($vaultRecord->file_path);
 
             // Undo deletes both the DB StorageRecord AND the physical file on disk!
             $log = ImportExportLog::orderByDesc('id')->firstOrFail();
@@ -402,9 +403,56 @@ class BulkSheetImportAndUndoTest extends TestCase
                 ->assertRedirect();
 
             $this->assertSame(0, StorageRecord::withTrashed()->where('original_name', 'rmes_batch.xlsx')->count());
-            Storage::disk('local')->assertMissing($vaultRecord->storage_path);
+            Storage::disk('local')->assertMissing($vaultRecord->file_path);
         } finally {
             @unlink($tmpXlsx);
         }
+    }
+
+    public function test_storage_page_renders_local_emergency_backup_button_and_downloads_valid_zip_for_super_admin_only(): void
+    {
+        Storage::fake('local');
+        Storage::disk('local')->put('resumes/sample_cv.pdf', "%PDF-1.4\n%%EOF");
+        StorageRecord::create([
+            'disk' => 'local',
+            'category' => 'resume',
+            'file_path' => 'resumes/sample_cv.pdf',
+            'secure_filename' => 'sample_cv.pdf',
+            'original_name' => 'sample_cv.pdf',
+            'mime_type' => 'application/pdf',
+            'extension' => 'pdf',
+            'size_bytes' => 14,
+            'sha256_checksum' => hash('sha256', "%PDF-1.4\n%%EOF"),
+            'uploaded_by' => $this->superAdmin->id,
+        ]);
+
+        // Storage page renders the Emergency Local Computer Backup button
+        $this->actingAs($this->superAdmin)
+            ->get(route('admin.storage'))
+            ->assertOk()
+            ->assertSee('Emergency Local Computer Backup')
+            ->assertSee('Download Full Backup to My Computer (.zip)');
+
+        // Recruiter is strictly blocked (403)
+        $this->actingAs($this->recruiterSakshi)
+            ->post(route('admin.storage.download-local-backup'))
+            ->assertForbidden();
+
+        // Super Admin receives a valid downloadable ZIP archive containing DB backup + encrypted snapshot + vault file
+        $response = $this->actingAs($this->superAdmin)
+            ->post(route('admin.storage.download-local-backup'))
+            ->assertOk();
+
+        $this->assertStringContainsString('attachment;', (string) $response->headers->get('Content-Disposition'));
+        $this->assertStringContainsString('.zip', (string) $response->headers->get('Content-Disposition'));
+
+        $file = $response->baseResponse->getFile();
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($file->getPathname()) === true);
+        $this->assertNotFalse($zip->locateName('database_backup.json'));
+        $this->assertNotFalse($zip->locateName('ats_encrypted_snapshot.ats.enc'));
+        $this->assertNotFalse($zip->locateName('manifest.json'));
+        $this->assertNotFalse($zip->locateName('README_EMERGENCY_RESTORE.txt'));
+        $zip->close();
     }
 }

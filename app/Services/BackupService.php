@@ -13,7 +13,9 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use RuntimeException;
+use ZipArchive;
 
 class BackupService
 {
@@ -56,6 +58,10 @@ class BackupService
         'email_templates',
         'system_settings',
         'custom_fields',
+        'import_export_logs',
+        'activity_logs',
+        'notifications',
+        'scheduled_whatsapp_messages',
     ];
 
     public function isExternalDestinationConfigured(): bool
@@ -81,7 +87,9 @@ class BackupService
 
         $tablesPayload = [];
         foreach (self::BACKUP_TABLES as $table) {
-            $tablesPayload[$table] = DB::table($table)->get()->map(fn ($r) => (array) $r)->all();
+            if (Schema::hasTable($table)) {
+                $tablesPayload[$table] = DB::table($table)->get()->map(fn ($r) => (array) $r)->all();
+            }
         }
 
         // Include private storage file manifest & inline small critical local documents
@@ -168,6 +176,161 @@ class BackupService
         ]);
 
         return $log;
+    }
+
+    /**
+     * Build a portable, self-contained Emergency Local Backup ZIP for download straight to the admin's computer.
+     * Contains full JSON database export + encrypted restore snapshot + all local private vault files (streamed via ZipArchive).
+     *
+     * @return array{path: string, filename: string, backup_code: string, tables_count: int, files_count: int}
+     */
+    public function createLocalEmergencyZip(): array
+    {
+        if (! class_exists(ZipArchive::class)) {
+            throw new RuntimeException('PHP ZipArchive extension is not available on this server.');
+        }
+
+        $backupCode = sprintf('LOCAL-BKP-%s-%s', now('Asia/Kolkata')->format('Ymd-His'), strtoupper(substr(md5(uniqid('', true)), 0, 4)));
+        $filename = 'ATS_Emergency_Backup_'.now('Asia/Kolkata')->format('Y-m-d_His').'.zip';
+        $tmpZipPath = tempnam(sys_get_temp_dir(), 'ats_local_bkp_');
+        if ($tmpZipPath === false) {
+            throw new RuntimeException('Could not allocate temporary file for local emergency backup.');
+        }
+
+        $zip = new ZipArchive;
+        if ($zip->open($tmpZipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+            @unlink($tmpZipPath);
+            throw new RuntimeException('Could not initialize emergency backup ZIP archive.');
+        }
+
+        try {
+            $tablesPayload = [];
+            $tableCounts = [];
+            foreach (self::BACKUP_TABLES as $table) {
+                if (Schema::hasTable($table)) {
+                    $rows = DB::table($table)->get()->map(fn ($r) => (array) $r)->all();
+                    $tablesPayload[$table] = $rows;
+                    $tableCounts[$table] = count($rows);
+                }
+            }
+
+            $filesAdded = 0;
+            $usedEntryNames = [];
+            $documentsManifest = [];
+
+            foreach (StorageRecord::withTrashed()->get() as $rec) {
+                $diskName = $rec->disk ?: 'local';
+                $isLocal = $diskName === 'local';
+                $filePath = (string) ($rec->file_path ?? '');
+                $includedInZip = false;
+                $zipEntry = null;
+
+                if ($isLocal && $filePath !== '') {
+                    try {
+                        if (Storage::disk('local')->exists($filePath)) {
+                            $absPath = Storage::disk('local')->path($filePath);
+                            if (is_file($absPath) && is_readable($absPath)) {
+                                $catSlug = Str::slug((string) ($rec->category ?: 'other'), '_');
+                                $cleanOrig = preg_replace('/[^A-Za-z0-9._\- ]+/', '_', (string) ($rec->original_name ?: basename($filePath))) ?: basename($filePath);
+                                $candidateEntry = "vault_files/{$catSlug}/{$rec->id}_{$cleanOrig}";
+                                if (isset($usedEntryNames[$candidateEntry])) {
+                                    $candidateEntry = "vault_files/{$catSlug}/{$rec->id}_".uniqid().'_'.$cleanOrig;
+                                }
+                                $usedEntryNames[$candidateEntry] = true;
+                                $zip->addFile($absPath, $candidateEntry);
+                                $includedInZip = true;
+                                $zipEntry = $candidateEntry;
+                                $filesAdded++;
+                            }
+                        }
+                    } catch (\Throwable) {
+                        $includedInZip = false;
+                    }
+                }
+
+                $documentsManifest[] = [
+                    'id' => $rec->id,
+                    'disk' => $diskName,
+                    'category' => $rec->category,
+                    'file_path' => $filePath,
+                    'original_name' => $rec->original_name,
+                    'sha256_checksum' => $rec->sha256_checksum,
+                    'size_bytes' => $rec->size_bytes,
+                    'included_in_zip' => $includedInZip,
+                    'zip_entry' => $zipEntry,
+                ];
+            }
+
+            $snapshot = [
+                'backup_code' => $backupCode,
+                'backup_type' => 'local_emergency_zip',
+                'generated_at_ist' => now('Asia/Kolkata')->toIso8601String(),
+                'app_name' => config('app.name', 'OrbiTouch ATS'),
+                'counts' => [
+                    'clients' => Client::withTrashed()->count(),
+                    'jobs' => JobRequirement::withTrashed()->count(),
+                    'candidates' => Candidate::withTrashed()->count(),
+                    'storage_records' => count($documentsManifest),
+                    'vault_files_included' => $filesAdded,
+                ],
+                'table_counts' => $tableCounts,
+                'tables' => $tablesPayload,
+                'documents_manifest' => $documentsManifest,
+            ];
+
+            $jsonPayload = (string) json_encode($snapshot, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+            $encryptedPayload = Crypt::encryptString($jsonPayload);
+
+            $zip->addFromString('database_backup.json', $jsonPayload);
+            $zip->addFromString('ats_encrypted_snapshot.ats.enc', $encryptedPayload);
+            $zip->addFromString('manifest.json', (string) json_encode([
+                'backup_code' => $backupCode,
+                'generated_at_ist' => now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
+                'counts' => $snapshot['counts'],
+                'table_counts' => $tableCounts,
+                'database_json_sha256' => hash('sha256', $jsonPayload),
+                'encrypted_snapshot_sha256' => hash('sha256', $encryptedPayload),
+            ], JSON_PRETTY_PRINT));
+
+            $readme = implode("\r\n", [
+                'OrbiTouch ATS — Emergency Local Computer Backup',
+                '================================================',
+                "Backup Code : {$backupCode}",
+                'Generated   : '.now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
+                'Tables      : '.count($tablesPayload),
+                "Vault Files : {$filesAdded} private documents (resumes, JDs, sheets)",
+                '',
+                'Contents:',
+                '  1. database_backup.json           - Full readable JSON export of all ATS database tables.',
+                '  2. ats_encrypted_snapshot.ats.enc - Encrypted ATS restore snapshot (SHA-256 verified).',
+                '  3. vault_files/                   - All stored resumes, JDs, offer letters & imported sheets.',
+                '  4. manifest.json                  - Record counts & SHA-256 integrity checksums.',
+                '',
+                'Keep this ZIP file stored safely on your computer or external drive for emergency recovery.',
+            ]);
+            $zip->addFromString('README_EMERGENCY_RESTORE.txt', $readme);
+
+            $zip->close();
+
+            AuditService::log('backup.local_downloaded', 'backup', null, null, [
+                'backup_code' => $backupCode,
+                'filename' => $filename,
+                'tables_count' => count($tablesPayload),
+                'files_count' => $filesAdded,
+            ]);
+
+            return [
+                'path' => $tmpZipPath,
+                'filename' => $filename,
+                'backup_code' => $backupCode,
+                'tables_count' => count($tablesPayload),
+                'files_count' => $filesAdded,
+            ];
+        } catch (\Throwable $e) {
+            $zip->close();
+            @unlink($tmpZipPath);
+            throw $e;
+        }
     }
 
     /**

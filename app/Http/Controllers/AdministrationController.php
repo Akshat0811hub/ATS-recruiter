@@ -963,6 +963,20 @@ class AdministrationController extends Controller
         return back()->with('success', "Upload & Storage Guardrails saved: Max File Size = {$data['max_file_upload_mb']} MB, Storage #1 = {$data['primary_quota_gb']} GB.");
     }
 
+    public function downloadLocalBackup()
+    {
+        @set_time_limit(180);
+
+        $bundle = $this->backupService->createLocalEmergencyZip();
+
+        return response()
+            ->download($bundle['path'], $bundle['filename'], [
+                'Content-Type' => 'application/zip',
+                'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
+            ])
+            ->deleteFileAfterSend(true);
+    }
+
     public function backups()
     {
         $backups = BackupLog::with('triggerer')->latest()->paginate(20);

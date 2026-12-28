@@ -8,6 +8,30 @@
     $fmt = fn(int $b) => $b >= 1073741824 ? number_format($b / 1073741824, 2).' GB' : ($b >= 1048576 ? number_format($b / 1048576, 2).' MB' : number_format($b / 1024, 1).' KB');
 @endphp
 
+<!-- Emergency Local Computer Backup Card (Downloads Full ZIP Directly to Admin's Computer) -->
+<div class="mb-6 rounded-xl border border-emerald-200 bg-gradient-to-r from-emerald-50/80 via-white to-sky-50/60 p-5 text-xs shadow-2xs">
+    <div class="flex flex-wrap items-center justify-between gap-4">
+        <div class="max-w-2xl">
+            <div class="flex items-center gap-2">
+                <span class="inline-flex size-6 items-center justify-center rounded-full bg-emerald-600 text-xs font-bold text-white">💾</span>
+                <h2 class="text-sm font-bold text-slate-900">Emergency Local Computer Backup</h2>
+                <span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">Offline Safe Copy</span>
+            </div>
+            <p class="mt-1 text-slate-600">
+                Click the button below whenever you want to save a complete <strong>offline emergency backup (.zip)</strong> directly onto your own computer — includes your <strong>entire ATS database</strong> (clients, jobs, candidates, applications, submissions, interviews, offers, import history) + <strong>all stored resumes, JDs &amp; documents</strong> from Hostinger Storage Vault.
+            </p>
+        </div>
+        <form method="POST" action="{{ route('admin.storage.download-local-backup') }}" class="shrink-0">
+            @csrf
+            <button type="submit"
+                    onclick="return confirm('Download complete ATS emergency backup (.zip) to your computer now?');"
+                    class="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700">
+                <span>⬇ Download Full Backup to My Computer (.zip)</span>
+            </button>
+        </form>
+    </div>
+</div>
+
 <!-- Strict File Upload Filter & Quota Guardrails Panel -->
 <div class="mb-6 rounded-xl border border-violet-200 bg-gradient-to-r from-violet-50/70 via-white to-emerald-50/50 p-5 text-xs shadow-2xs">
     <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
