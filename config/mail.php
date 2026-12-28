@@ -111,7 +111,7 @@ return [
     */
 
     'from' => [
-        'address' => trim((string) env('MAIL_FROM_ADDRESS', 'neetu@orbitouch-hr.com')),
+        'address' => trim((string) env('MAIL_FROM_ADDRESS', 'orbitouch.neetu@gmail.com')),
         'name' => trim((string) env('MAIL_FROM_NAME', 'OrbiTouch HR')),
     ],
 

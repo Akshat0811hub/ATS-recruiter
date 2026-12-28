@@ -1753,7 +1753,7 @@
                             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                                 <div>
                                     <label class="mb-1 block font-semibold text-slate-600">From</label>
-                                    <input type="text" value="neetu@orbitouch-hr.com" readonly class="field cursor-not-allowed bg-slate-100 font-semibold text-slate-700 text-xs">
+                                    <input type="text" value="orbitouch.neetu@gmail.com" readonly class="field cursor-not-allowed bg-slate-100 font-semibold text-slate-700 text-xs">
                                 </div>
                                 <div>
                                     <label class="mb-1 block font-semibold text-slate-600">To (Candidate Email)</label>

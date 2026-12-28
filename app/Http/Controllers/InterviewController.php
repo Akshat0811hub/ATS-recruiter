@@ -296,7 +296,7 @@ class InterviewController extends Controller
         }
         $htmlEmail = '<div style="font-family:Arial,sans-serif;font-size:13px;color:#0f172a;line-height:1.6;">'.nl2br(e($bodyText)).'</div>';
 
-        $fixedFromEmail = 'neetu@orbitouch-hr.com';
+        $fixedFromEmail = 'orbitouch.neetu@gmail.com';
         $fromName = (string) (SystemSetting::getValue('smtp_from_name', 'OrbiTouch HR') ?: 'OrbiTouch HR');
 
         $smtpHost = trim((string) (SystemSetting::getValue('smtp_host') ?: config('mail.mailers.smtp.host') ?: 'smtp.gmail.com'));
