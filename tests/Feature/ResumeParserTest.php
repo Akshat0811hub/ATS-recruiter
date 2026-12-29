@@ -1144,6 +1144,98 @@ class ResumeParserTest extends TestCase
         $this->assertSame('2021', $candidate->custom_fields_data['academics'][0]['passing_year']);
     }
 
+    public function test_parser_handles_dual_phone_line_sme_employers_work_history_dotted_degrees_and_docx_fallback(): void
+    {
+        $user = $this->resumeRecruiter();
+
+        $tmpDocx = tempnam(sys_get_temp_dir(), 'ats_docx_').'.docx';
+        $zip = new \ZipArchive;
+        $zip->open($tmpDocx, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        $documentXml = <<<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+  <w:body>
+    <mc:AlternateContent>
+      <mc:Choice Requires="wps">
+        <w:p><w:r><w:t>Karan Mehta</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Mobile: +91 98765 43210 / 91234 56789 | karan.mehta@example.com</w:t></w:r></w:p>
+      </mc:Choice>
+      <mc:Fallback>
+        <w:p><w:r><w:t>Karan Mehta</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Mobile: +91 98765 43210 / 91234 56789 | karan.mehta@example.com</w:t></w:r></w:p>
+      </mc:Fallback>
+    </mc:AlternateContent>
+    <w:p><w:r><w:t>Gross Salary: 9.5 LPA | 30 Days Notice</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Work History</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Kalyani Forge</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Senior Production Engineer</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Jan 2023 - Dec 2025</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Zoho</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Operations Executive</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Jan 2021 - Dec 2022</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Personal Details</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Address: Plot 14, Sector 62, Noida, UP 201309</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Education</w:t></w:r></w:p>
+    <w:p><w:r><w:t>M.B.A. (Operations) - NMIMS, 2020</w:t></w:r></w:p>
+    <w:p><w:r><w:t>B.C.A. - Galgotias University, 2018</w:t></w:r></w:p>
+  </w:body>
+</w:document>
+XML;
+        $zip->addFromString('word/document.xml', $documentXml);
+        $zip->close();
+
+        $resume = new UploadedFile($tmpDocx, 'karan_resume.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', null, true);
+
+        try {
+            $this->actingAs($user)
+                ->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+                ->assertOk()
+                ->assertJsonPath('data.full_name', 'Karan Mehta')
+                ->assertJsonPath('data.mobile_number', '9876543210')
+                ->assertJsonPath('data.alternate_number', '9123456789')
+                ->assertJsonPath('data.email', 'karan.mehta@example.com')
+                ->assertJsonPath('data.current_location', 'Noida')
+                ->assertJsonPath('data.current_ctc', 950000)
+                ->assertJsonPath('data.notice_period_days', 30)
+                ->assertJsonPath('data.total_experience', 5)
+                ->assertJsonPath('data.latest_experience.company', 'Kalyani Forge')
+                ->assertJsonPath('data.latest_experience.title', 'Senior Production Engineer')
+                ->assertJsonPath('data.experiences.1.company', 'Zoho')
+                ->assertJsonPath('data.academics.0.education', 'M.B.A (Operations)')
+                ->assertJsonPath('data.academics.0.college', 'NMIMS')
+                ->assertJsonPath('data.academics.0.passing_year', '2020')
+                ->assertJsonPath('data.academics.1.education', 'B.C.A')
+                ->assertJsonPath('data.academics.1.college', 'Galgotias University');
+        } finally {
+            @unlink($tmpDocx);
+        }
+    }
+
+    public function test_parser_handles_adjacent_unknown_startup_company_and_parenthesized_days_notice(): void
+    {
+        $user = $this->resumeRecruiter();
+        $resume = UploadedFile::fake()->createWithContent('startup_resume.txt', <<<'TEXT'
+        Riya Kapoor
+        Phone: 9811122334 | riya.kapoor@example.com
+        Location: Delhi NCR
+        Notice Period (Days): 45
+        Job History
+        PixelCraft
+        Senior Product Designer
+        Feb 2022 - Jan 2025
+        TEXT);
+
+        $this->actingAs($user)
+            ->postJson(route('candidates.parse-resume'), ['resume_file' => $resume])
+            ->assertOk()
+            ->assertJsonPath('data.full_name', 'Riya Kapoor')
+            ->assertJsonPath('data.current_location', 'Delhi / NCR')
+            ->assertJsonPath('data.notice_period_days', 45)
+            ->assertJsonPath('data.latest_experience.company', 'PixelCraft')
+            ->assertJsonPath('data.latest_experience.title', 'Senior Product Designer')
+            ->assertJsonPath('data.total_experience', 3);
+    }
+
     private function resumeRecruiter(): User
     {
         (new DatabaseSeeder)->seedCoreFoundation();

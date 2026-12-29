@@ -143,7 +143,7 @@ class ResumeParserService
         $email = $this->extractEmail($flat);
         [$phone, $alternatePhone] = $this->extractPhones($lines);
         $fullName = $this->extractName($lines, $email, $phone);
-        $currentCtc = $this->extractCtc($flat, '\b(?:(?:current|present|last\h+drawn|existing)\h+(?:annual\h+)?(?:c\.?t\.?c\.?|salary|package|compensation)|c\.?t\.?c\.?\h+(?:drawn|current)|annual\h+(?:c\.?t\.?c\.?|salary|package)|cctc)\b|(?:^|[|;])\h*c\.?t\.?c\.?\b');
+        $currentCtc = $this->extractCtc($flat, '\b(?:(?:current|present|last\h+drawn|existing|gross|fixed|in-?hand|take[- ]?home)\h+(?:annual\h+|monthly\h+)?(?:c\.?t\.?c\.?|salary|package|compensation|remuneration|pay)|(?:c\.?t\.?c\.?|salary)\h+(?:drawn|current)|annual\h+(?:c\.?t\.?c\.?|salary|package)|cctc)\b|(?:^|[|;])\h*c\.?t\.?c\.?\b');
         $expectedCtc = $this->extractCtc($flat, '\b(?:(?:expected|desired)\h+(?:annual\h+)?(?:c\.?t\.?c\.?|salary|package|compensation)|salary\h+expectation|e\.?c\.?t\.?c\.?)\b');
         $noticeDays = $this->extractNoticePeriod($flat);
         $skills = $this->extractSkills($lines, $flat);
@@ -337,6 +337,8 @@ class ResumeParserService
         }
         $zip->close();
 
+        // Modern Word DOCX files duplicate textboxes inside <mc:Choice> and <mc:Fallback>; keep only primary content.
+        $body = preg_replace('/<mc:Fallback\b[^>]*>.*?<\/mc:Fallback>/is', '', $body) ?? $body;
         $body = preg_replace('/<w:tab[^>]*\/>/i', ' ', $body) ?? $body;
         $body = preg_replace('/<\/w:(?:p|tr|tc|br)>/i', "\n", $body) ?? $body;
         $body = preg_replace('/<w:br[^>]*\/>/i', "\n", $body) ?? $body;
@@ -517,7 +519,14 @@ class ResumeParserService
                 if ($isAlternate) {
                     $alternate = array_merge($alternate, $numbers);
                 } elseif ($isPrimary) {
-                    $primary = array_merge($primary, $numbers);
+                    // Single labeled line listing "Primary / Secondary" (e.g. "Mobile: 9876543210 / 9123456789")
+                    $uniqueInPart = array_values(array_unique($numbers));
+                    if (count($uniqueInPart) === 2 && preg_match('/[\/,&]|\bor\b/i', $value)) {
+                        $primary[] = $uniqueInPart[0];
+                        $alternate[] = $uniqueInPart[1];
+                    } else {
+                        $primary = array_merge($primary, $numbers);
+                    }
                 } else {
                     $unlabeled = array_merge($unlabeled, $numbers);
                 }
@@ -816,25 +825,40 @@ class ResumeParserService
     private function extractNoticePeriod(string $text): ?int
     {
         $label = '(?:notice\h+period|availability(?:\h+to\h+join)?)\h*[:=–-]?\h*\n?\h*';
-        $period = '/'.$label.'(\d{1,3})\h*(days?|weeks?|months?)\b(?!\h*(?:-|–|—|to)\h*\d)/i';
+        $period = '/'.$label.'(?:serving\h+notice(?:\h+period)?\h*[\(\-–,:]?\h*)?(\d{1,3})\h*(days?|weeks?|months?)\b(?!\h*(?:-|–|—|to)\h*\d)/i';
+        $bareDaysLabel = '/(?:notice\h+period|availability)\h*\(\h*(?:in\h+)?days?\h*\)\h*[:=–-]?\h*(\d{1,3})\b(?!\h*(?:-|–|—|to)\h*\d)/i';
+        $prefixPeriod = '/(?:^|[|;,])\h*(\d{1,3})\h*(days?|weeks?|months?)\h+notice(?:\h+period)?\b/im';
         $durations = [];
         if (preg_match('/'.$label.'(?:immediate(?:ly)?(?:\h+joiner)?\b|no\h+notice\b)|(?:^|[|;])\h*immediate\h+joiner\b/im', $text)) {
             $durations[0] = true;
         }
 
-        preg_match_all($period, $text, $matches, PREG_SET_ORDER);
-        foreach ($matches as [, $number, $unit]) {
-            $multiplier = match (strtolower($unit[0])) {
-                'm' => 30,
-                'w' => 7,
-                default => 1,
-            };
-            $days = (int) $number * $multiplier;
-            if ($days > 365) {
-                return null;
-            }
+        foreach ([$period, $prefixPeriod] as $regex) {
+            preg_match_all($regex, $text, $matches, PREG_SET_ORDER);
+            foreach ($matches as [, $number, $unit]) {
+                $multiplier = match (strtolower($unit[0])) {
+                    'm' => 30,
+                    'w' => 7,
+                    default => 1,
+                };
+                $days = (int) $number * $multiplier;
+                if ($days > 365) {
+                    return null;
+                }
 
-            $durations[$days] = true;
+                $durations[$days] = true;
+            }
+        }
+
+        if (preg_match_all($bareDaysLabel, $text, $bareMatches, PREG_SET_ORDER)) {
+            foreach ($bareMatches as [, $number]) {
+                $days = (int) $number;
+                if ($days > 365) {
+                    return null;
+                }
+
+                $durations[$days] = true;
+            }
         }
 
         return count($durations) === 1 ? array_key_first($durations) : null;
@@ -851,7 +875,7 @@ class ResumeParserService
         if (preg_match('/(?:^|[|;])\h*(?:(?:current|present)\h+(?:location|city|address)|(?:residing|based)\h+in)\h*[:=\-]\h*\n?\h*([\p{L}\d][\p{L}\p{M}\d\h,.\/()\'-]{1,110})(?=$|[|;])/imu', $text, $match)) {
             $rawLoc = trim($match[1], " \t\n\r\0\x0B,-/");
             if ($rawLoc !== '' && ! preg_match('/\b(?:date|signature|declaration|none|nil|n\/a)\b/i', $rawLoc)) {
-                if (preg_match('/^delhi\h*\/?\h*ncr$/i', $rawLoc)) {
+                if (preg_match('/^delhi\h*[\/\-]?\h*ncr$/i', $rawLoc)) {
                     return 'Delhi / NCR';
                 }
                 // If it's a full street address containing a known city, extract the clean canonical city name
@@ -875,7 +899,7 @@ class ResumeParserService
             if ($nameLower !== '' && mb_strtolower(trim($line)) === $nameLower) {
                 continue;
             }
-            if (preg_match('/\bdelhi\h*\/\h*ncr\b/i', $line)) {
+            if (preg_match('/\bdelhi\h*(?:[\/\-]\h*)?ncr\b/i', $line)) {
                 return 'Delhi / NCR';
             }
             $line = implode(' | ', array_filter(
@@ -899,10 +923,13 @@ class ResumeParserService
             }
         }
 
-        // Pass 3: Footer / Personal Details section (last 25 lines)
-        $footerLines = count($lines) > 25 ? array_slice($lines, -25) : [];
-        foreach ($footerLines as $line) {
-            if (preg_match('/^(?:address|(?:current|present)\h+(?:location|city|address)|residing\h+in|pin\h*code)\b/i', $line)) {
+        // Pass 3: Explicit residential / correspondence address lines anywhere in the resume (e.g. middle or footer Personal Details)
+        foreach ($lines as $line) {
+            if (preg_match('/^(?:(?:current|present|residential|correspondence|communication)\h+)?address\h*[:=\-]/i', $line)
+                || preg_match('/^(?:residing\h+in|pin\h*code)\h*[:=\-]/i', $line)) {
+                if (preg_match('/\bdelhi\h*[\/\-]?\h*ncr\b/i', $line)) {
+                    return 'Delhi / NCR';
+                }
                 if ($city = $this->findKnownCityInText($line)) {
                     return $city;
                 }
@@ -1089,7 +1116,7 @@ class ResumeParserService
         // Locate Experience section boundaries (tolerant of decorative prefixes/suffixes)
         $sectionStart = 0;
         $sectionEnd = count($lines);
-        $expHeadingRegex = '/^(?:(?:professional|work|industrial|relevant|prior|previous|organi[sz]ational|working)\h+){0,2}(?:experience|employment|career)(?:\h+(?:history|summary|details|timeline|profile|background|journey|overview))?\h*:?$/i';
+        $expHeadingRegex = '/^(?:(?:professional|work|industrial|relevant|prior|previous|organi[sz]ational|working|job|internship\h*(?:&|and)\h*work)\h+){0,2}(?:(?:experience|employment|career)(?:\h+(?:history|summary|details|timeline|profile|background|journey|overview|progression|highlights))?|(?:work|job)\h+(?:history|summary|background)|professional\h+background)\h*:?$/i';
         $stopHeadingRegex = '/^(?:education(?:al)?(?:\h+(?:details|qualifications?|background))?|academic(?:\h+(?:details|qualifications?|background|record))?|qualifications?|scholastic(?:\h+record)?|academic\h+projects?\b.*|certifications?(?:\h+(?:&|and)\h+training)?|projects?|skills|technical\h+skills|core\h+competencies|personal\h+(?:details|information|profile)|declaration|references?|languages(?:\h+known)?|hobbies|interests?)\h*:?$/i';
 
         foreach ($lines as $idx => $line) {
@@ -1111,7 +1138,7 @@ class ResumeParserService
         [$eduStart, $eduEnd] = $this->findEducationSectionRange($lines);
 
         $roleWords = '/\b(?:engineer|developer|manager|executive|execuve|analysts?|consultant|specialist|coordinator|officer|lead|head|director|associate|assistant|architect|designer|intern|trainee|recruiter|accountant|supervisor|administrator|representative|technician|sales|hr|marketing|operations|writer|editor|planner|buyer|controller|auditor|counselor|counsellor|advisor|teacher|trainer|faculty|professor|scientist|chemist|pharmacist|doctor|nurse|operator|foreman|incharge|in-charge|vp|vice\h+president|gm|general\h+manager|avp|dgm|agm|ceo|cto|cfo|coo|chief|partner|founder|team\h+leader|tl|sme|qa|qc|tester|devops|sre|product|scrum|master|business\h+development|bdm|bde|kpo|bpo|warehouse|logistics|supply\h+chain|procurement|production|maintenance|quality|design)\b/i';
-        $companyWords = '/\b(?:pvt\.?|private|limited|ltd\.?|llp|inc\.?|corp\.?|corporation|solutions?|technologies|technology|tech|services|systems|industries|industry|electronics|enterprises|consultants|consulting|group|infotech|india|hospital|bank|labs|laboratories|motors|logistics|finance|financial|media|retail|pharma|pharmaceuticals?|strips|health|insurance|robotics|fertilizers|petrochemicals|constructions?|builders|infra|infrastructure|energy|power|telecom|communications|software|digital|global|international|ventures|holdings|associates|agency|studio|works|foods|agro|textiles|steels?|metals?|chemicals?|plastics?|automotive|auto|engineering|manufacturing|exports?|imports?|trading|traders|l&t|tcs|infosys|wipro|hcl|accenture|deloitte|ey|kpmg|pwc|capgemini|cognizant|ibm|oracle|sap|amazon|flipkart|paytm|zomato|swiggy|reliance|tata|mahindra|bajaj|adani|birla|godrej|bosch|siemens|honeywell|m\/s)\b/i';
+        $companyWords = '/\b(?:pvt\.?|private|limited|ltd\.?|llp|inc\.?|corp\.?|corporation|solutions?|technologies|technology|tech|services|systems|industries|industry|electronics|enterprises|consultants|consulting|group|infotech|india|hospital|bank|labs|laboratories|motors|logistics|finance|financial|media|retail|pharma|pharmaceuticals?|strips|health|healthcare|insurance|robotics|fertilizers|petrochemicals|constructions?|builders|infra|infrastructure|energy|power|telecom|communications|software|digital|global|international|ventures|holdings|associates|agency|studio|works|foods|agro|textiles|steels?|metals?|chemicals?|plastics?|automotive|auto|engineering|manufacturing|exports?|imports?|trading|traders|forge|cables|polymers|packaging|paints|cement|ceramics|bearings|automation|diagnostics|hospitality|realty|interiors|apparels|freight|aviation|beverages|dairy|alloys|pipes|pumps|valves|solar|networks|analytics|advisory|partners|capital|securities|finserv|fintech|broking|mills|foundry|clinic|lifesciences|biotech|l&t|tcs|infosys|wipro|hcl|accenture|deloitte|ey|kpmg|pwc|capgemini|cognizant|ibm|oracle|sap|amazon|flipkart|paytm|zomato|swiggy|blinkit|zepto|reliance|tata|mahindra|bajaj|adani|birla|godrej|bosch|siemens|honeywell|abb|schneider|zoho|freshworks|razorpay|phonepe|meesho|nykaa|delhivery|lenskart|genpact|wns|exl|concentrix|teleperformance|ltimindtree|mphasis|coforge|hexaware|kpit|birlasoft|zensar|cyient|hdfc|icici|axis|kotak|sbi|jio|airtel|itc|hul|cipla|lupin|biocon|apollo|fortis|maruti|hyundai|google|microsoft|adobe|salesforce|cisco|intel|samsung|jpmorgan|barclays|hsbc|citi|policybazaar|makemytrip|indiamart|justdial|cars24|nobroker|oyo|m\/s)\b/i';
         $educationNoise = '/\b(?:university|college|school|board|cbse|icse|ssc|hsc|b\.?tech|m\.?tech|b\.?com|m\.?com|mba|pgdm|bca|mca|bba|b\.?sc|m\.?sc|bachelor|master\h+of|diploma|cgpa|sgpa|percentage|gpa|marks|graduat|matriculation|higher\h+secondary|10th|12th|class\h+x|pursuing)\b/i';
         $proseVerbNoise = '/^(?:responsible\h+for|handled|handling|managed|managing|developed|developing|designed|designing|worked\h+on|working\h+on|prepared|preparing|maintained|maintaining|ensured|ensuring|coordinated|coordinating|assisted\h+in|created|creating|implemented|implementing|performed|performing|provided|providing|conducted|conducting|monitored|monitoring|supported|supporting|achieved|led\h+a\h+team|collaborated|participated|experience\h+in|knowledge\h+of|proficient\h+in|letters,|documents|verified|spearheaded|actively|generating|consistently|driving|overseeing|key\h+responsibilities|key\h+result|roles?\h+(?:and|&)\h+responsibilities|strength\h*[-:]|for\h+commercial)\b/i';
 
@@ -1311,6 +1338,16 @@ class ResumeParserService
                     $company = $c;
                 } elseif ($title === '' && $t !== '') {
                     $title = $t;
+                } elseif ($company === '' && $title !== ''
+                    && (abs($offset) === 1 || ($offset === -2 && $sectionStart > 0))
+                    && $c === '' && $t === ''
+                    && mb_strlen($candLine) >= 2 && mb_strlen($candLine) <= 65
+                    && str_word_count($candLine) <= 6
+                    && ! str_ends_with($candLine, '.')
+                    && ! preg_match('/[:;]|\d{4}/', $candLine)
+                    && preg_match('/^[A-Z][\p{L}0-9&.,()\'\h\-]+$/u', $candLine)) {
+                    // Clean heading line directly paired with a confirmed Role + Date (catches SMEs/startups without Pvt/Ltd)
+                    $company = $candLine;
                 }
             }
 
@@ -1619,11 +1656,11 @@ class ResumeParserService
     private function extractAcademics(array $lines): array
     {
         // Unambiguous degrees (case-insensitive)
-        $longDegreeRegex = '/\b(?:B\.?\h*Tech|M\.?\h*Tech|B\.?\h*Com|M\.?\h*Com|B\.?\h*Sc|M\.?\h*Sc|B\.?\h*Pharm|M\.?\h*Pharm|B\.?\h*Arch|B\.?\h*Ed|M\.?\h*Ed|Ph\.?\h*D\.?|MBA|PGDM|PGDBA|MCA|BCA|BBA|BMS|LLB|LLM|MBBS|BDS|BHM|ICWA|CMA|CFA|Diploma(?:\h+in\h+[A-Za-z &\/.]{2,40})?|Polytechnic(?:\h+in\h+[A-Za-z &\/.]{2,35})?|Bachelor\h+of\h+[A-Za-z &\/]{2,45}|Master\h+of\h+[A-Za-z &\/]{2,45}|Post\h+Graduate\h+Diploma(?:\h+in\h+[A-Za-z &\/]{2,40})?|12th|XII|Higher\h+Secondary|HSC|10th|Matriculation|SSC)\b/i';
+        $longDegreeRegex = '/\b(?:B\.?\h*Tech|M\.?\h*Tech|B\.?\h*Com|M\.?\h*Com|B\.?\h*Sc|M\.?\h*Sc|B\.?\h*Pharm|M\.?\h*Pharm|B\.?\h*Arch|B\.?\h*Ed|M\.?\h*Ed|B\.?\h*Des|M\.?\h*Des|B\.?\h*Voc|B\.?\h*P\.?\h*T|M\.?\h*P\.?\h*T|Ph\.?\h*D\.?|(?:Executive\h+)?M\.?\h*B\.?\h*A\.?|PGDM|PGDBA|M\.?\h*C\.?\h*A\.?|B\.?\h*C\.?\h*A\.?|B\.?\h*B\.?\h*A\.?|BMS|LL\.?B\.?|LL\.?M\.?|MBBS|BDS|B\.?\h*H\.?\h*M\.?|I\.?\h*T\.?\h*I\.?|ICWA|CMA|CFA|PG\h+Diploma(?:\h+in\h+[A-Za-z &\/.]{2,40})?|Diploma(?:\h+in\h+[A-Za-z &\/.]{2,40})?|Polytechnic(?:\h+in\h+[A-Za-z &\/.]{2,35})?|Bachelor\h+of\h+[A-Za-z &\/]{2,45}|Master\h+of\h+[A-Za-z &\/]{2,45}|Post\h+Graduate\h+Diploma(?:\h+in\h+[A-Za-z &\/]{2,40})?|12th|XII|Higher\h+Secondary|HSC|10th|Matriculation|SSC)\b/i';
         // Dotted or strictly UPPERCASE short degrees (NEVER matches lowercase English words "be", "me", "ba", "ma", "ca", "cs"!)
         $shortDegreeRegex = '/(?<![A-Za-z])(?:B\.E\.?|M\.E\.?|B\.A\.?|M\.A\.?|B\.S\.?|M\.S\.?|C\.A\.?|C\.S\.?|BE|ME|BA|MA|CA|CS)(?![A-Za-z])/';
 
-        $institutionRegex = '/\b(?:university|college|institute|institution|school|academy|board|polytechnic|vidyalaya|vidyapeeth|mahavidyalaya|campus|cbse|icse|ignou|vtu|aktu|uptu|rgpv|rtu|gtu|wbut|makaut|sppu|jntu|mdu|ccs|bput|mgsu|ggsipu|ipu|mgu|iit|nit|iiit|bits|iim|du|mu|pu|bhu|amu|jnu|jamia|anna|osmania|kakatiya|andhra|pune|mumbai|delhi|calcutta|madras|bangalore|bharathiar|visvesvaraya|dayanand|sharda|amity|lpu|vit|srm|manipal|symbiosis|christ|nmims|ximb|mdi|imt|npti|bikaner|lucknow|kanpur|kurukshetra|panjab|gujarat|rajasthan|calicut|kerala|mysore|mangalore|savitribai|shivaji|nagpur|guwahati|patna|ranchi|t-series|niit|aptech)\b/i';
+        $institutionRegex = '/\b(?:university|college|institute|institution|school|academy|board|polytechnic|vidyalaya|vidyapeeth|mahavidyalaya|campus|cbse|icse|nios|msbte|hsbte|bteup|sbtet|icai|icsi|icmai|aiims|ignou|vtu|aktu|uptu|rgpv|rtu|gtu|wbut|makaut|sppu|jntu|mdu|ccs|bput|mgsu|ggsipu|ipu|mgu|ktu|cusat|ptu|ikgptu|gndu|davv|dtu|nsut|iit|nit|iiit|bits|iim|du|mu|pu|bhu|amu|jnu|jamia|anna|osmania|kakatiya|andhra|pune|mumbai|delhi|calcutta|madras|bangalore|bharathiar|visvesvaraya|dayanand|sharda|amity|lpu|vit|srm|manipal|symbiosis|christ|nmims|ximb|mdi|imt|npti|bikaner|lucknow|kanpur|kurukshetra|panjab|gujarat|rajasthan|calicut|kerala|mysore|mangalore|savitribai|shivaji|nagpur|guwahati|patna|ranchi|galgotias|chitkara|thapar|kiit|parul|nirma|upes|gla|tiss|xlri|spjimr|sibm|bimtech|t-series|niit|aptech)\b/i';
 
         [$eduStart, $eduEnd] = $this->findEducationSectionRange($lines);
 
@@ -1661,8 +1698,8 @@ class ResumeParserService
                 $education = trim($degMatch[0], " \t\n\r\0\x0B.,:-");
                 $extractedSpec = '';
 
-                // Append parenthetical specialization if immediately following degree (e.g. "B.Tech (Computer Science)" or "B.E. - Mechanical Engineering")
-                if (preg_match('/'.preg_quote($degMatch[0], '/').'\h*(?:\(([^)]{2,45})\)|(?:in|[-–—])\h*([A-Za-z &\/]{3,40}))/i', $line, $specM)) {
+                // Append parenthetical specialization if immediately following degree (e.g. "B.Tech (Computer Science)" or "M.B.A. (Operations)")
+                if (preg_match('/'.preg_quote($degMatch[0], '/').'\.?\h*(?:\(([^)]{2,45})\)|(?:in|[-–—])\h*([A-Za-z &\/]{3,40}))/i', $line, $specM)) {
                     $spec = trim(($specM[1] !== '' ? $specM[1] : ($specM[2] ?? '')), " \t\n\r\0\x0B.,:-()");
                     if ($spec !== '' && ! preg_match($institutionRegex, $spec) && ! preg_match('/\d{4}|%|cgpa/i', $spec) && ! str_contains(strtolower($education), strtolower($spec))) {
                         $extractedSpec = $spec;
@@ -1751,13 +1788,13 @@ class ResumeParserService
         // Prioritize higher qualifications / most recent passing year
         usort($academics, function (array $a, array $b): int {
             $rank = function (string $edu): int {
-                if (preg_match('/\b(?:Ph\.?D|MBA|PGDM|PGDBA|M\.?Tech|M\.?E\.?|MCA|M\.?Sc|M\.?Com|M\.?A\.?|Master|LLM|Post\h+Graduate)\b/i', $edu)) {
+                if (preg_match('/\b(?:Ph\.?\h*D|M\.?\h*B\.?\h*A|PGDM|PGDBA|M\.?\h*Tech|M\.?\h*E\.?|M\.?\h*C\.?\h*A|M\.?\h*Sc|M\.?\h*Com|M\.?\h*A\.?|M\.?\h*Des|M\.?\h*P\.?\h*T|Master|LL\.?M|Post\h+Graduate|PG\h+Diploma)\b/i', $edu)) {
                     return 4;
                 }
-                if (preg_match('/\b(?:B\.?Tech|B\.?E\.?|BCA|BBA|B\.?Sc|B\.?Com|B\.?A\.?|Bachelor|LLB|MBBS|BDS|B\.?Pharm|B\.?Arch|CA|CS|ICWA)\b/i', $edu)) {
+                if (preg_match('/\b(?:B\.?\h*Tech|B\.?\h*E\.?|B\.?\h*C\.?\h*A|B\.?\h*B\.?\h*A|B\.?\h*Sc|B\.?\h*Com|B\.?\h*A\.?|B\.?\h*Des|B\.?\h*Voc|B\.?\h*P\.?\h*T|B\.?\h*H\.?\h*M|Bachelor|LL\.?B|MBBS|BDS|B\.?\h*Pharm|B\.?\h*Arch|CA|CS|ICWA)\b/i', $edu)) {
                     return 3;
                 }
-                if (preg_match('/\b(?:Diploma|Polytechnic|ITI)\b/i', $edu)) {
+                if (preg_match('/\b(?:Diploma|Polytechnic|I\.?\h*T\.?\h*I)\b/i', $edu)) {
                     return 2;
                 }
 
