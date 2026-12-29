@@ -147,14 +147,104 @@
                 <input type="text" name="search" value="{{ request('search') }}" placeholder="e.g. backend developer, J082..." class="field h-9 text-xs">
             </div>
 
-            <div class="lg:col-span-2">
+            @php
+                $clientFilterOptions = $clients->map(fn ($cl) => [
+                    'id' => (string) $cl->id,
+                    'name' => (string) $cl->company_name,
+                ])->values()->all();
+            @endphp
+            <div class="relative lg:col-span-2"
+                 x-data="{
+                     open: false,
+                     query: '',
+                     selectedId: @js((string) request('client_id', '')),
+                     options: @js($clientFilterOptions),
+                     get selectedLabel() {
+                         if (!this.selectedId) return 'All';
+                         const found = this.options.find(o => o.id === String(this.selectedId));
+                         return found ? found.name : 'All';
+                     },
+                     get filteredOptions() {
+                         const q = this.query.trim().toLowerCase();
+                         if (!q) return this.options;
+                         return this.options.filter(o => o.name.toLowerCase().includes(q));
+                     },
+                     toggle() {
+                         this.open = !this.open;
+                         if (this.open) {
+                             this.query = '';
+                             this.$nextTick(() => this.$refs.clientSearchInput?.focus());
+                         }
+                     },
+                     choose(id) {
+                         this.selectedId = String(id || '');
+                         this.open = false;
+                         this.query = '';
+                     },
+                     chooseFirst() {
+                         if (this.filteredOptions.length > 0) {
+                             this.choose(this.filteredOptions[0].id);
+                         } else if (!this.query.trim()) {
+                             this.choose('');
+                         }
+                     }
+                 }"
+                 @click.outside="open = false"
+                 @keydown.escape.window="open = false">
                 <label class="mb-1 block text-xs font-semibold text-slate-700">Select Client</label>
-                <select name="client_id" class="field h-9 text-xs">
-                    <option value="">All</option>
-                    @foreach($clients as $cl)
-                        <option value="{{ $cl->id }}" @selected(request('client_id') == $cl->id)>{{ $cl->company_name }}</option>
-                    @endforeach
-                </select>
+                <input type="hidden" name="client_id" :value="selectedId">
+                <button type="button"
+                        @click="toggle()"
+                        :aria-expanded="open"
+                        class="field flex h-9 w-full items-center justify-between gap-1.5 text-left text-xs">
+                    <span class="truncate" :class="selectedId ? 'font-medium text-slate-900' : 'text-slate-600'" x-text="selectedLabel"></span>
+                    <span class="flex shrink-0 items-center gap-1 text-slate-400">
+                        <span x-show="selectedId"
+                              x-cloak
+                              @click.stop="choose('')"
+                              title="Clear client"
+                              class="rounded px-1 text-[10px] font-bold text-slate-400 hover:bg-slate-100 hover:text-rose-600">✕</span>
+                        <span class="text-[10px]" x-text="open ? '▲' : '▼'"></span>
+                    </span>
+                </button>
+
+                <div x-show="open"
+                     x-cloak
+                     x-transition.origin.top
+                     class="absolute left-0 right-0 z-40 mt-1 min-w-[220px] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+                    <div class="border-b border-slate-100 bg-slate-50 p-2">
+                        <input type="text"
+                               x-ref="clientSearchInput"
+                               x-model="query"
+                               @keydown.enter.prevent="chooseFirst()"
+                               placeholder="Search client..."
+                               autocomplete="off"
+                               class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-violet-400 focus:outline-none focus:ring-2 focus:ring-violet-100">
+                    </div>
+                    <div class="max-h-60 overflow-y-auto py-1 text-xs">
+                        <button type="button"
+                                x-show="!query.trim() || 'all'.includes(query.trim().toLowerCase())"
+                                @click="choose('')"
+                                class="flex w-full items-center justify-between px-3 py-1.5 text-left transition hover:bg-violet-50 hover:text-violet-800"
+                                :class="!selectedId ? 'bg-violet-50/80 font-semibold text-violet-800' : 'text-slate-700'">
+                            <span>All</span>
+                            <span x-show="!selectedId" class="text-[11px] font-bold text-violet-700">✓</span>
+                        </button>
+                        <template x-for="opt in filteredOptions" :key="opt.id">
+                            <button type="button"
+                                    @click="choose(opt.id)"
+                                    class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition hover:bg-violet-50 hover:text-violet-800"
+                                    :class="String(selectedId) === opt.id ? 'bg-violet-50/80 font-semibold text-violet-800' : 'text-slate-700'">
+                                <span class="truncate" x-text="opt.name"></span>
+                                <span x-show="String(selectedId) === opt.id" class="shrink-0 text-[11px] font-bold text-violet-700">✓</span>
+                            </button>
+                        </template>
+                        <div x-show="filteredOptions.length === 0 && query.trim() !== ''"
+                             class="px-3 py-3 text-center text-[11px] text-slate-400">
+                            No matching client found
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <div class="lg:col-span-2">

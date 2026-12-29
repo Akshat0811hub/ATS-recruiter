@@ -110,6 +110,12 @@ class SecurityAndUxHardeningTest extends TestCase
             ->assertDontSee('Database Only (.zip)');
 
         $this->actingAs($this->superAdmin)
+            ->get(route('jobs.index'))
+            ->assertOk()
+            ->assertSee('Search client...', false)
+            ->assertSee('name="client_id"', false);
+
+        $this->actingAs($this->superAdmin)
             ->get(route('jobs.show', $this->job))
             ->assertOk()
             ->assertSee('fixed right-3 top-16 bottom-3 z-40')
