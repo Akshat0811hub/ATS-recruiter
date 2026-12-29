@@ -13,6 +13,7 @@
     allIds: @js($allAppIds),
     unsharedIds: @js($unsharedIds),
     selectedIds: [],
+    showAlreadyShared: false,
     toggleAll(checked) {
         this.selectedIds = checked ? [...this.allIds] : [];
     },
@@ -165,13 +166,25 @@
                         @endif
 
                         @if($sharedApplications->isNotEmpty())
-                            <tr class="border-t-2 border-emerald-200 bg-emerald-50/60">
-                                <td colspan="{{ count($columns) + 2 }}" class="px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-emerald-800">
-                                    Already Shared with Client ({{ $sharedApplications->count() }})
+                            <tr class="border-t-2 border-emerald-200 bg-emerald-50/70 transition hover:bg-emerald-100/70">
+                                <td colspan="{{ count($columns) + 2 }}" class="p-0">
+                                    <button type="button"
+                                            @click="showAlreadyShared = !showAlreadyShared"
+                                            :aria-expanded="showAlreadyShared"
+                                            class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-[11px] font-bold uppercase tracking-wide text-emerald-800">
+                                        <span class="inline-flex items-center gap-2">
+                                            <span>Already Shared with Client ({{ $sharedApplications->count() }})</span>
+                                            <span class="rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-emerald-700 ring-1 ring-emerald-200"
+                                                  x-text="showAlreadyShared ? 'Showing all {{ $sharedApplications->count() }}' : 'Click to expand list'"></span>
+                                        </span>
+                                        <span class="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-0.5 text-[10px] font-bold normal-case tracking-normal text-emerald-700">
+                                            <span x-text="showAlreadyShared ? 'Hide ▲' : 'Show ▼'"></span>
+                                        </span>
+                                    </button>
                                 </td>
                             </tr>
                             @foreach($sharedApplications as $sIdx => $app)
-                                <tr class="bg-slate-50/50 text-slate-500 hover:bg-emerald-50/30">
+                                <tr x-show="showAlreadyShared" x-cloak class="bg-slate-50/50 text-slate-500 hover:bg-emerald-50/30">
                                     <td class="px-4 py-3">
                                         <input type="checkbox"
                                                name="application_ids[]"

@@ -116,6 +116,11 @@ class SecurityAndUxHardeningTest extends TestCase
             ->assertSee('name="client_id"', false);
 
         $this->actingAs($this->superAdmin)
+            ->get(route('jobs.share', $this->job))
+            ->assertOk()
+            ->assertSee('showAlreadyShared: false', false);
+
+        $this->actingAs($this->superAdmin)
             ->get(route('jobs.show', $this->job))
             ->assertOk()
             ->assertSee('fixed right-3 top-16 bottom-3 z-40')
