@@ -890,7 +890,9 @@ class AdministrationController extends Controller
             ->limit(50)
             ->get();
 
-        return view('admin.storage', compact('metrics', 'recentFiles', 'savedOverflowMeta', 'pendingExternalResumesCount', 'recentImportLogs'));
+        $vaultBackupParts = $this->backupService->getLocalVaultBackupParts();
+
+        return view('admin.storage', compact('metrics', 'recentFiles', 'savedOverflowMeta', 'pendingExternalResumesCount', 'recentImportLogs', 'vaultBackupParts'));
     }
 
     public function updateOverflowStorage(Request $request)
@@ -966,28 +968,30 @@ class AdministrationController extends Controller
     public function downloadLocalBackup(Request $request)
     {
         @ini_set('memory_limit', '512M');
-        @set_time_limit(0);
+        @set_time_limit(300);
 
-        $includeVaultFiles = $request->input('scope', 'full') !== 'database';
-        $meta = $this->backupService->prepareLocalEmergencyZipMeta($includeVaultFiles);
+        $scope = (string) $request->input('scope', 'database');
 
-        if ($request->hasSession() && $request->session()->isStarted()) {
-            $request->session()->save();
+        try {
+            if ($scope === 'vault_part') {
+                $part = max(1, (int) $request->input('part', 1));
+                $bundle = $this->backupService->createVaultPartZip($part);
+            } else {
+                $includeVaultFiles = $scope === 'full';
+                $bundle = $this->backupService->createLocalEmergencyZip($includeVaultFiles);
+            }
+        } catch (\Throwable $e) {
+            report($e);
+
+            return back()->with('error', 'Backup download failed: '.$e->getMessage());
         }
 
-        return response()->streamDownload(function () use ($includeVaultFiles, $meta): void {
-            if (! app()->runningUnitTests()) {
-                while (ob_get_level() > 0) {
-                    @ob_end_clean();
-                }
-            }
-
-            $this->backupService->streamLocalEmergencyZip($includeVaultFiles, $meta['backup_code']);
-        }, $meta['filename'], [
-            'Content-Type' => 'application/zip',
-            'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
-            'X-Accel-Buffering' => 'no',
-        ]);
+        return response()
+            ->download($bundle['path'], $bundle['filename'], [
+                'Content-Type' => 'application/zip',
+                'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
+            ])
+            ->deleteFileAfterSend(true);
     }
 
     public function backups()

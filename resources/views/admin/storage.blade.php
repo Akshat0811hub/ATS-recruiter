@@ -8,8 +8,8 @@
     $fmt = fn(int $b) => $b >= 1073741824 ? number_format($b / 1073741824, 2).' GB' : ($b >= 1048576 ? number_format($b / 1048576, 2).' MB' : number_format($b / 1024, 1).' KB');
 @endphp
 
-<!-- Emergency Local Computer Backup Card (Downloads Full ZIP Directly to Admin's Computer) -->
-<div class="mb-6 rounded-xl border border-emerald-200 bg-gradient-to-r from-emerald-50/80 via-white to-sky-50/60 p-5 text-xs shadow-2xs">
+<!-- Emergency Local Computer Backup Card (Downloads Finite Hostinger-Safe ZIPs Directly to Admin's Computer) -->
+<div class="mb-6 rounded-xl border border-emerald-200 bg-gradient-to-r from-emerald-50/80 via-white to-sky-50/60 p-5 text-xs shadow-2xs space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-4">
         <div class="max-w-2xl">
             <div class="flex items-center gap-2">
@@ -18,7 +18,7 @@
                 <span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">Offline Safe Copy</span>
             </div>
             <p class="mt-1 text-slate-600">
-                Click the button below whenever you want to save a complete <strong>offline emergency backup (.zip)</strong> directly onto your own computer — includes your <strong>entire ATS database</strong> (clients, jobs, candidates, applications, submissions, interviews, offers, import history) + <strong>all stored resumes, JDs &amp; documents</strong> from Hostinger Storage Vault.
+                Download your <strong>complete ATS database (.sql + .json + encrypted snapshot — all 46 tables)</strong> in 1 second, plus download all stored resumes, JDs &amp; Excel sheets below in fast ~40 MB ZIP parts (zero timeout).
             </p>
         </div>
         <div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -26,21 +26,47 @@
                 @csrf
                 <input type="hidden" name="scope" value="database">
                 <button type="submit"
-                        class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-4 py-2.5 text-xs font-bold text-emerald-800 shadow-2xs transition hover:bg-emerald-50">
-                    <span>🗄️ Database Only (.sql + .json .zip)</span>
-                </button>
-            </form>
-            <form method="POST" action="{{ route('admin.storage.download-local-backup') }}" data-allow-repeat="true" class="shrink-0">
-                @csrf
-                <input type="hidden" name="scope" value="full">
-                <button type="submit"
-                        onclick="return confirm('Download complete ATS emergency backup (Database + All Stored Resumes & Files .zip) to your computer now?');"
                         class="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700">
-                    <span>⬇ Download Full Backup to My Computer (.zip)</span>
+                    <span>⬇ Download Complete Database (.sql + .json .zip)</span>
                 </button>
             </form>
+            @if(count($vaultBackupParts ?? []) <= 1)
+                <form method="POST" action="{{ route('admin.storage.download-local-backup') }}" data-allow-repeat="true" class="shrink-0">
+                    @csrf
+                    <input type="hidden" name="scope" value="full">
+                    <button type="submit"
+                            class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-4 py-2.5 text-xs font-bold text-emerald-800 shadow-2xs transition hover:bg-emerald-50">
+                        <span>📦 Download Full Backup to My Computer (.zip)</span>
+                    </button>
+                </form>
+            @endif
         </div>
     </div>
+
+    @if(!empty($vaultBackupParts))
+        <div class="rounded-lg border border-emerald-200/80 bg-white/90 p-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <div class="font-bold text-slate-800">
+                    📁 Stored Resumes, JDs &amp; Documents ({{ count($vaultBackupParts) }} fast ZIP {{ \Illuminate\Support\Str::plural('part', count($vaultBackupParts)) }})
+                </div>
+                <span class="text-[11px] text-slate-500">Split into ~40 MB parts so Hostinger never times out</span>
+            </div>
+            <div class="flex flex-wrap gap-2">
+                @foreach($vaultBackupParts as $vp)
+                    <form method="POST" action="{{ route('admin.storage.download-local-backup') }}" data-allow-repeat="true">
+                        @csrf
+                        <input type="hidden" name="scope" value="vault_part">
+                        <input type="hidden" name="part" value="{{ $vp['part'] }}">
+                        <button type="submit"
+                                class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-800 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-900">
+                            <span>⬇ Part {{ $vp['part'] }}/{{ count($vaultBackupParts) }}</span>
+                            <span class="text-slate-500">({{ $vp['count'] }} files · {{ $vp['size_formatted'] }})</span>
+                        </button>
+                    </form>
+                @endforeach
+            </div>
+        </div>
+    @endif
 </div>
 
 <!-- Strict File Upload Filter & Quota Guardrails Panel -->

@@ -181,6 +181,210 @@ class BackupService
         return $log;
     }
 
+    public const VAULT_PART_MAX_BYTES = 41943040; // 40 MB per part (fast, Hostinger-safe finite ZIP)
+
+    public const VAULT_PART_MAX_FILES = 120;
+
+    /**
+     * Partition local Hostinger Storage Vault files into ~40 MB / max-120-file ZIP parts
+     * so every download builds in ~1-2 seconds and downloads with exact Content-Length (zero 504/drop).
+     *
+     * @return array<int, array{part: int, count: int, size_bytes: int, size_formatted: string, start_id: int, end_id: int}>
+     */
+    public function getLocalVaultBackupParts(): array
+    {
+        $records = StorageRecord::withTrashed()
+            ->where(fn ($q) => $q->where('disk', 'local')->orWhereNull('disk'))
+            ->orderBy('id')
+            ->get(['id', 'size_bytes']);
+
+        if ($records->isEmpty()) {
+            return [];
+        }
+
+        $parts = [];
+        $currentCount = 0;
+        $currentBytes = 0;
+        $startId = null;
+        $endId = null;
+        $partNum = 1;
+
+        foreach ($records as $rec) {
+            $size = max(0, (int) ($rec->size_bytes ?? 0));
+            if (
+                $currentCount > 0
+                && ($currentCount >= self::VAULT_PART_MAX_FILES || ($currentBytes + $size) > self::VAULT_PART_MAX_BYTES)
+            ) {
+                $parts[] = [
+                    'part' => $partNum++,
+                    'count' => $currentCount,
+                    'size_bytes' => $currentBytes,
+                    'size_formatted' => $this->formatBackupBytes($currentBytes),
+                    'start_id' => (int) $startId,
+                    'end_id' => (int) $endId,
+                ];
+                $currentCount = 0;
+                $currentBytes = 0;
+                $startId = null;
+            }
+
+            if ($startId === null) {
+                $startId = (int) $rec->id;
+            }
+            $endId = (int) $rec->id;
+            $currentCount++;
+            $currentBytes += $size;
+        }
+
+        if ($currentCount > 0) {
+            $parts[] = [
+                'part' => $partNum,
+                'count' => $currentCount,
+                'size_bytes' => $currentBytes,
+                'size_formatted' => $this->formatBackupBytes($currentBytes),
+                'start_id' => (int) $startId,
+                'end_id' => (int) $endId,
+            ];
+        }
+
+        return $parts;
+    }
+
+    /**
+     * Build a finite, Hostinger-safe Vault Part ZIP (~40 MB max) on disk for exact Content-Length download.
+     *
+     * @return array{path: string, filename: string, backup_code: string, files_count: int, part: int, total_parts: int}
+     */
+    public function createVaultPartZip(int $partNumber): array
+    {
+        $parts = $this->getLocalVaultBackupParts();
+        $totalParts = count($parts);
+        $target = collect($parts)->firstWhere('part', $partNumber);
+
+        if (! $target) {
+            throw new RuntimeException("Backup vault part #{$partNumber} was not found.");
+        }
+
+        $tmpDir = storage_path('app/private/tmp_backups');
+        if (! is_dir($tmpDir) && ! @mkdir($tmpDir, 0755, true) && ! is_dir($tmpDir)) {
+            $tmpDir = sys_get_temp_dir();
+        }
+        $this->cleanupStaleTempBackups($tmpDir);
+
+        $stamp = now('Asia/Kolkata')->format('Y-m-d_His');
+        $rand = strtoupper(Str::random(6));
+        $backupCode = sprintf('VAULT-P%d-%s-%s', $partNumber, now('Asia/Kolkata')->format('Ymd-His'), substr($rand, 0, 4));
+        $filename = sprintf('ATS_Vault_Files_Part%dof%d_%s.zip', $partNumber, $totalParts, $stamp);
+        $zipPath = rtrim($tmpDir, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'ats_bkp_p'.$partNumber.'_'.$rand.'.zip';
+
+        $stream = @fopen($zipPath, 'wb');
+        if (! is_resource($stream)) {
+            throw new RuntimeException('Could not initialize vault part backup ZIP file.');
+        }
+
+        $zip = new StreamingZipWriter($stream);
+        $filesAdded = 0;
+        $usedEntryNames = [];
+        $manifest = [];
+
+        try {
+            $records = StorageRecord::withTrashed()
+                ->where(fn ($q) => $q->where('disk', 'local')->orWhereNull('disk'))
+                ->whereBetween('id', [$target['start_id'], $target['end_id']])
+                ->orderBy('id')
+                ->cursor();
+
+            foreach ($records as $rec) {
+                $filePath = (string) ($rec->file_path ?? '');
+                $included = false;
+                $zipEntry = null;
+
+                if ($filePath !== '') {
+                    try {
+                        $absPath = Storage::disk('local')->path($filePath);
+                        if (is_file($absPath) && is_readable($absPath)) {
+                            $catSlug = Str::slug((string) ($rec->category ?: 'other'), '_');
+                            $cleanOrig = preg_replace('/[^A-Za-z0-9._\- ]+/', '_', (string) ($rec->original_name ?: basename($filePath))) ?: basename($filePath);
+                            $candidateEntry = "vault_files/{$catSlug}/{$rec->id}_{$cleanOrig}";
+                            if (isset($usedEntryNames[$candidateEntry])) {
+                                $candidateEntry = "vault_files/{$catSlug}/{$rec->id}_".uniqid().'_'.$cleanOrig;
+                            }
+                            $usedEntryNames[$candidateEntry] = true;
+
+                            if ($zip->addFileFromPath($absPath, $candidateEntry, compressIfSmall: false)) {
+                                $included = true;
+                                $zipEntry = $candidateEntry;
+                                $filesAdded++;
+                            }
+                        }
+                    } catch (\Throwable) {
+                        $included = false;
+                    }
+                }
+
+                $manifest[] = [
+                    'id' => $rec->id,
+                    'category' => $rec->category,
+                    'original_name' => $rec->original_name,
+                    'size_bytes' => $rec->size_bytes,
+                    'included_in_zip' => $included,
+                    'zip_entry' => $zipEntry,
+                ];
+            }
+
+            $zip->addFromString('vault_part_manifest.json', (string) json_encode([
+                'backup_code' => $backupCode,
+                'part' => $partNumber,
+                'total_parts' => $totalParts,
+                'generated_at_ist' => now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
+                'files_included' => $filesAdded,
+                'files' => $manifest,
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+
+            $zip->finish();
+            fclose($stream);
+
+            try {
+                AuditService::log('backup.vault_part_downloaded', 'backup', null, null, [
+                    'backup_code' => $backupCode,
+                    'part' => $partNumber,
+                    'total_parts' => $totalParts,
+                    'files_count' => $filesAdded,
+                ]);
+            } catch (\Throwable) {
+                // Non-blocking audit log
+            }
+
+            return [
+                'path' => $zipPath,
+                'filename' => $filename,
+                'backup_code' => $backupCode,
+                'files_count' => $filesAdded,
+                'part' => $partNumber,
+                'total_parts' => $totalParts,
+            ];
+        } catch (\Throwable $e) {
+            @fclose($stream);
+            @unlink($zipPath);
+            throw $e;
+        }
+    }
+
+    private function formatBackupBytes(int $bytes): string
+    {
+        if ($bytes >= 1073741824) {
+            return number_format($bytes / 1073741824, 2).' GB';
+        }
+        if ($bytes >= 1048576) {
+            return number_format($bytes / 1048576, 1).' MB';
+        }
+        if ($bytes >= 1024) {
+            return number_format($bytes / 1024, 1).' KB';
+        }
+
+        return $bytes.' B';
+    }
+
     /**
      * Build filename & metadata for a streamed Emergency Local Backup ZIP download.
      *
