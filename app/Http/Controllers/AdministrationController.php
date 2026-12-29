@@ -966,24 +966,28 @@ class AdministrationController extends Controller
     public function downloadLocalBackup(Request $request)
     {
         @ini_set('memory_limit', '512M');
-        @set_time_limit(300);
+        @set_time_limit(0);
 
         $includeVaultFiles = $request->input('scope', 'full') !== 'database';
+        $meta = $this->backupService->prepareLocalEmergencyZipMeta($includeVaultFiles);
 
-        try {
-            $bundle = $this->backupService->createLocalEmergencyZip($includeVaultFiles);
-        } catch (\Throwable $e) {
-            report($e);
-
-            return back()->with('error', 'Emergency backup failed: '.$e->getMessage());
+        if ($request->hasSession() && $request->session()->isStarted()) {
+            $request->session()->save();
         }
 
-        return response()
-            ->download($bundle['path'], $bundle['filename'], [
-                'Content-Type' => 'application/zip',
-                'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
-            ])
-            ->deleteFileAfterSend(true);
+        return response()->streamDownload(function () use ($includeVaultFiles, $meta): void {
+            if (! app()->runningUnitTests()) {
+                while (ob_get_level() > 0) {
+                    @ob_end_clean();
+                }
+            }
+
+            $this->backupService->streamLocalEmergencyZip($includeVaultFiles, $meta['backup_code']);
+        }, $meta['filename'], [
+            'Content-Type' => 'application/zip',
+            'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
+            'X-Accel-Buffering' => 'no',
+        ]);
     }
 
     public function backups()

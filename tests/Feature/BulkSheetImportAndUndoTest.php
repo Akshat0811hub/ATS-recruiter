@@ -438,7 +438,7 @@ class BulkSheetImportAndUndoTest extends TestCase
             ->post(route('admin.storage.download-local-backup'))
             ->assertForbidden();
 
-        // Super Admin receives a valid downloadable ZIP archive containing DB backup + encrypted snapshot + vault file
+        // Super Admin receives a valid streamed ZIP archive containing DB SQL/JSON + encrypted snapshot + vault file
         $response = $this->actingAs($this->superAdmin)
             ->post(route('admin.storage.download-local-backup'))
             ->assertOk();
@@ -446,39 +446,52 @@ class BulkSheetImportAndUndoTest extends TestCase
         $this->assertStringContainsString('attachment;', (string) $response->headers->get('Content-Disposition'));
         $this->assertStringContainsString('.zip', (string) $response->headers->get('Content-Disposition'));
 
-        $file = $response->baseResponse->getFile();
-        $zip = new \ZipArchive;
-        $this->assertTrue($zip->open($file->getPathname()) === true);
-        $this->assertNotFalse($zip->locateName('database_backup.sql'));
-        $this->assertNotFalse($zip->locateName('database_backup.json'));
-        $this->assertNotFalse($zip->locateName('ats_encrypted_snapshot.ats.enc'));
-        $this->assertNotFalse($zip->locateName('manifest.json'));
-        $this->assertNotFalse($zip->locateName('README_EMERGENCY_RESTORE.txt'));
-        $sqlContent = (string) $zip->getFromName('database_backup.sql');
-        $this->assertStringContainsString('OrbiTouch ATS Full Database SQL Backup', $sqlContent);
-        $this->assertStringContainsString('INSERT INTO', $sqlContent);
-        $manifest = json_decode((string) $zip->getFromName('manifest.json'), true);
-        $this->assertArrayHasKey('status_history', $manifest['table_counts'] ?? []);
-        $this->assertArrayHasKey('audit_logs', $manifest['table_counts'] ?? []);
-        $this->assertArrayHasKey('email_logs', $manifest['table_counts'] ?? []);
-        $this->assertArrayHasKey('login_activities', $manifest['table_counts'] ?? []);
-        $this->assertSame('full', $manifest['scope'] ?? null);
-        $jsonBackup = json_decode((string) $zip->getFromName('database_backup.json'), true);
-        $this->assertIsArray($jsonBackup);
-        $this->assertArrayHasKey('tables', $jsonBackup);
-        $zip->close();
+        $tmpFull = tempnam(sys_get_temp_dir(), 'ats_full_zip_');
+        file_put_contents($tmpFull, $response->streamedContent());
 
-        // Database-only instant ZIP mode also works cleanly
+        try {
+            $zip = new \ZipArchive;
+            $this->assertTrue($zip->open($tmpFull) === true);
+            $this->assertNotFalse($zip->locateName('database_backup.sql'));
+            $this->assertNotFalse($zip->locateName('database_backup.json'));
+            $this->assertNotFalse($zip->locateName('ats_encrypted_snapshot.ats.enc'));
+            $this->assertNotFalse($zip->locateName('manifest.json'));
+            $this->assertNotFalse($zip->locateName('README_EMERGENCY_RESTORE.txt'));
+            $sqlContent = (string) $zip->getFromName('database_backup.sql');
+            $this->assertStringContainsString('OrbiTouch ATS Full Database SQL Backup', $sqlContent);
+            $this->assertStringContainsString('INSERT INTO', $sqlContent);
+            $manifest = json_decode((string) $zip->getFromName('manifest.json'), true);
+            $this->assertArrayHasKey('status_history', $manifest['table_counts'] ?? []);
+            $this->assertArrayHasKey('audit_logs', $manifest['table_counts'] ?? []);
+            $this->assertArrayHasKey('email_logs', $manifest['table_counts'] ?? []);
+            $this->assertArrayHasKey('login_activities', $manifest['table_counts'] ?? []);
+            $this->assertSame('full', $manifest['scope'] ?? null);
+            $jsonBackup = json_decode((string) $zip->getFromName('database_backup.json'), true);
+            $this->assertIsArray($jsonBackup);
+            $this->assertArrayHasKey('tables', $jsonBackup);
+            $zip->close();
+        } finally {
+            @unlink($tmpFull);
+        }
+
+        // Database-only instant streamed ZIP mode also works cleanly
         $dbOnlyResp = $this->actingAs($this->superAdmin)
             ->post(route('admin.storage.download-local-backup'), ['scope' => 'database'])
             ->assertOk();
-        $dbZip = new \ZipArchive;
-        $this->assertTrue($dbZip->open($dbOnlyResp->baseResponse->getFile()->getPathname()) === true);
-        $this->assertNotFalse($dbZip->locateName('database_backup.sql'));
-        $this->assertNotFalse($dbZip->locateName('database_backup.json'));
-        $dbManifest = json_decode((string) $dbZip->getFromName('manifest.json'), true);
-        $this->assertSame('database_only', $dbManifest['scope'] ?? null);
-        $this->assertSame(0, $dbManifest['counts']['vault_files_included'] ?? -1);
-        $dbZip->close();
+        $tmpDb = tempnam(sys_get_temp_dir(), 'ats_db_zip_');
+        file_put_contents($tmpDb, $dbOnlyResp->streamedContent());
+
+        try {
+            $dbZip = new \ZipArchive;
+            $this->assertTrue($dbZip->open($tmpDb) === true);
+            $this->assertNotFalse($dbZip->locateName('database_backup.sql'));
+            $this->assertNotFalse($dbZip->locateName('database_backup.json'));
+            $dbManifest = json_decode((string) $dbZip->getFromName('manifest.json'), true);
+            $this->assertSame('database_only', $dbManifest['scope'] ?? null);
+            $this->assertSame(0, $dbManifest['counts']['vault_files_included'] ?? -1);
+            $dbZip->close();
+        } finally {
+            @unlink($tmpDb);
+        }
     }
 }

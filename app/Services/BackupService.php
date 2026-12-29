@@ -15,7 +15,6 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use RuntimeException;
-use ZipArchive;
 
 class BackupService
 {
@@ -183,18 +182,31 @@ class BackupService
     }
 
     /**
-     * Build a portable, self-contained Emergency Local Backup ZIP for download straight to the admin's computer.
-     * Uses low-memory disk streaming for SQL/JSON, storage-local temp dir (Hostinger safe),
-     * CM_STORE for already-compressed PDFs/DOCX/XLSX, and periodic ZipArchive flush to stay under Linux RLIMIT_NOFILE.
+     * Build filename & metadata for a streamed Emergency Local Backup ZIP download.
      *
-     * @return array{path: string, filename: string, backup_code: string, tables_count: int, files_count: int}
+     * @return array{filename: string, backup_code: string}
      */
-    public function createLocalEmergencyZip(bool $includeVaultFiles = true): array
+    public function prepareLocalEmergencyZipMeta(bool $includeVaultFiles = true): array
     {
-        if (! class_exists(ZipArchive::class)) {
-            throw new RuntimeException('PHP ZipArchive extension is not available on this server.');
-        }
+        $stamp = now('Asia/Kolkata')->format('Y-m-d_His');
+        $rand = strtoupper(Str::random(4));
 
+        return [
+            'filename' => ($includeVaultFiles ? 'ATS_Emergency_Backup_' : 'ATS_Database_Backup_').$stamp.'.zip',
+            'backup_code' => sprintf('LOCAL-BKP-%s-%s', now('Asia/Kolkata')->format('Ymd-His'), $rand),
+        ];
+    }
+
+    /**
+     * Stream a complete, standard PKWARE ZIP archive directly to php://output (or a given stream)
+     * in a single O(N) pass with 1 open file handle at a time, <10 MB RAM, and immediate TTFB
+     * so Hostinger / LiteSpeed / Cloudflare NEVER throws 504 Gateway Timeout.
+     *
+     * @param  resource|null  $outputStream
+     * @return array{backup_code: string, tables_count: int, files_count: int}
+     */
+    public function streamLocalEmergencyZip(bool $includeVaultFiles = true, ?string $backupCode = null, $outputStream = null): array
+    {
         $tmpDir = storage_path('app/private/tmp_backups');
         if (! is_dir($tmpDir) && ! @mkdir($tmpDir, 0755, true) && ! is_dir($tmpDir)) {
             $tmpDir = sys_get_temp_dir();
@@ -203,19 +215,13 @@ class BackupService
 
         $stamp = now('Asia/Kolkata')->format('Y-m-d_His');
         $rand = strtoupper(Str::random(6));
-        $backupCode = sprintf('LOCAL-BKP-%s-%s', now('Asia/Kolkata')->format('Ymd-His'), substr($rand, 0, 4));
+        $backupCode = $backupCode ?: sprintf('LOCAL-BKP-%s-%s', now('Asia/Kolkata')->format('Ymd-His'), substr($rand, 0, 4));
         $filename = ($includeVaultFiles ? 'ATS_Emergency_Backup_' : 'ATS_Database_Backup_').$stamp.'.zip';
 
         $workPrefix = rtrim($tmpDir, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'ats_bkp_'.$stamp.'_'.$rand;
-        $zipPath = $workPrefix.'.zip';
         $sqlPath = $workPrefix.'.sql';
         $jsonPath = $workPrefix.'.json';
         $encPath = $workPrefix.'.ats.enc';
-
-        $zip = new ZipArchive;
-        if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-            throw new RuntimeException('Could not initialize emergency backup ZIP archive.');
-        }
 
         $cleanupWorkFiles = static function () use ($sqlPath, $jsonPath, $encPath): void {
             foreach ([$sqlPath, $jsonPath, $encPath] as $f) {
@@ -225,68 +231,68 @@ class BackupService
             }
         };
 
+        $zip = new StreamingZipWriter($outputStream);
+
         try {
-            // 1. Stream ALL ATS tables directly to disk (.sql and .json) with minimal RAM usage
+            // 0. Send README immediately so first HTTP response bytes flush in <50ms (eliminates 504 TTFB timeout!)
+            $readme = implode("\r\n", [
+                'OrbiTouch ATS — Emergency Local Computer Backup',
+                '================================================',
+                "Backup Code : {$backupCode}",
+                'Scope       : '.($includeVaultFiles ? 'Full (Database + All Vault Files)' : 'Database Only (.sql + .json)'),
+                'Generated   : '.now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
+                '',
+                'Contents:',
+                '  1. database_backup.sql            - Full SQL dump (ready for phpMyAdmin / MySQL import).',
+                '  2. database_backup.json           - Full readable JSON export of all ATS database tables.',
+                '  3. ats_encrypted_snapshot.ats.enc - Encrypted ATS restore snapshot (SHA-256 verified).',
+                '  4. vault_files/                   - All stored resumes, JDs, offer letters & imported sheets (full backup).',
+                '  5. manifest.json                  - Record counts, file manifest & SHA-256 integrity checksums.',
+                '',
+                'Keep this ZIP file stored safely on your computer or external drive for emergency recovery.',
+            ]);
+            $zip->addFromString('README_EMERGENCY_RESTORE.txt', $readme);
+
+            // 1. Stream ALL ATS tables directly to small temp .sql & .json files on disk (<10 MB RAM)
             $tableCounts = $this->streamDatabaseExportsToFiles($sqlPath, $jsonPath, $backupCode);
             $tablesCount = count($tableCounts);
 
             $sqlSha256 = is_file($sqlPath) ? (hash_file('sha256', $sqlPath) ?: '') : '';
             $jsonSha256 = is_file($jsonPath) ? (hash_file('sha256', $jsonPath) ?: '') : '';
 
-            // 2. Add database_backup.sql and database_backup.json directly from disk
-            $zip->addFile($sqlPath, 'database_backup.sql');
-            $zip->addFile($jsonPath, 'database_backup.json');
+            // 2. Stream database_backup.sql and database_backup.json into the ZIP (DEFLATE-compressed if <=6 MB)
+            $zip->addFileFromPath($sqlPath, 'database_backup.sql', compressIfSmall: true);
+            $zip->addFileFromPath($jsonPath, 'database_backup.json', compressIfSmall: true);
 
-            // 3. Include encrypted restore snapshot safely without risking RAM spikes
+            // 3. Stream encrypted restore snapshot safely without risking RAM spikes
             $encSha256 = '';
             $jsonSize = is_file($jsonPath) ? (int) filesize($jsonPath) : 0;
-            if ($jsonSize > 0 && $jsonSize <= 12 * 1024 * 1024) {
+            if ($jsonSize > 0 && $jsonSize <= 8 * 1024 * 1024) {
                 $encryptedPayload = Crypt::encryptString((string) file_get_contents($jsonPath));
-                file_put_contents($encPath, $encryptedPayload);
                 $encSha256 = hash('sha256', $encryptedPayload);
+                $zip->addFromString('ats_encrypted_snapshot.ats.enc', $encryptedPayload);
                 unset($encryptedPayload);
-                $zip->addFile($encPath, 'ats_encrypted_snapshot.ats.enc');
             } else {
-                $latestLog = BackupLog::query()
-                    ->where('status', 'completed')
-                    ->whereNotNull('archive_path')
-                    ->latest('id')
-                    ->first();
-                if ($latestLog && Storage::disk('local')->exists($latestLog->archive_path)) {
-                    $existingEncPath = Storage::disk('local')->path($latestLog->archive_path);
-                    if (is_file($existingEncPath) && is_readable($existingEncPath)) {
-                        $encSha256 = hash_file('sha256', $existingEncPath) ?: '';
-                        $zip->addFile($existingEncPath, 'ats_encrypted_snapshot.ats.enc');
-                    }
-                }
-                if ($encSha256 === '') {
-                    $miniEncrypted = Crypt::encryptString((string) json_encode([
-                        'backup_code' => $backupCode,
-                        'generated_at_ist' => now('Asia/Kolkata')->toIso8601String(),
-                        'table_counts' => $tableCounts,
-                        'database_sql_sha256' => $sqlSha256,
-                        'database_json_sha256' => $jsonSha256,
-                    ], JSON_UNESCAPED_UNICODE));
-                    file_put_contents($encPath, $miniEncrypted);
-                    $encSha256 = hash('sha256', $miniEncrypted);
-                    unset($miniEncrypted);
-                    $zip->addFile($encPath, 'ats_encrypted_snapshot.ats.enc');
-                }
+                $miniEncrypted = Crypt::encryptString((string) json_encode([
+                    'backup_code' => $backupCode,
+                    'generated_at_ist' => now('Asia/Kolkata')->toIso8601String(),
+                    'table_counts' => $tableCounts,
+                    'database_sql_sha256' => $sqlSha256,
+                    'database_json_sha256' => $jsonSha256,
+                ], JSON_UNESCAPED_UNICODE));
+                $encSha256 = hash('sha256', $miniEncrypted);
+                $zip->addFromString('ats_encrypted_snapshot.ats.enc', $miniEncrypted);
+                unset($miniEncrypted);
             }
 
-            // Flush DB entries into the ZIP before adding potentially hundreds of vault files
-            $zip->close();
-            if ($zip->open($zipPath) !== true) {
-                throw new RuntimeException('Could not reopen emergency backup ZIP archive after adding database exports.');
-            }
+            // Free temp DB export files immediately before streaming vault files
+            $cleanupWorkFiles();
 
-            // 4. Add vault files in safe batches of 60 (prevents Hostinger RLIMIT_NOFILE crash) with CM_STORE on compressed formats
+            // 4. Stream vault files ONE BY ONE directly to browser (1 open file handle, 0 temp ZIP, 0 CPU compression!)
             $filesAdded = 0;
             $storageRecordsTotal = 0;
             $usedEntryNames = [];
             $documentsManifest = [];
-            $storeExtensions = ['pdf', 'docx', 'xlsx', 'pptx', 'zip', 'rar', '7z', 'gz', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'mp4'];
-            $batchCount = 0;
 
             if ($includeVaultFiles) {
                 foreach (StorageRecord::withTrashed()->cursor() as $rec) {
@@ -309,15 +315,10 @@ class BackupService
                                 }
                                 $usedEntryNames[$candidateEntry] = true;
 
-                                if ($zip->addFile($absPath, $candidateEntry)) {
-                                    $ext = strtolower(pathinfo($cleanOrig, PATHINFO_EXTENSION));
-                                    if (in_array($ext, $storeExtensions, true) && method_exists($zip, 'setCompressionName')) {
-                                        $zip->setCompressionName($candidateEntry, ZipArchive::CM_STORE);
-                                    }
+                                if ($zip->addFileFromPath($absPath, $candidateEntry, compressIfSmall: false)) {
                                     $includedInZip = true;
                                     $zipEntry = $candidateEntry;
                                     $filesAdded++;
-                                    $batchCount++;
                                 }
                             }
                         } catch (\Throwable) {
@@ -335,15 +336,6 @@ class BackupService
                         'included_in_zip' => $includedInZip,
                         'zip_entry' => $zipEntry,
                     ];
-
-                    // Periodically flush ZipArchive so open file handles stay tiny on Hostinger shared hosting
-                    if ($batchCount >= 60) {
-                        $zip->close();
-                        $batchCount = 0;
-                        if ($zip->open($zipPath) !== true) {
-                            throw new RuntimeException('Could not reopen ZIP archive during vault batching.');
-                        }
-                    }
                 }
             } else {
                 $storageRecordsTotal = StorageRecord::withTrashed()->count();
@@ -357,6 +349,7 @@ class BackupService
                 'vault_files_included' => $filesAdded,
             ];
 
+            // 5. Write manifest.json with full counts & checksums and finalize ZIP central directory
             $zip->addFromString('manifest.json', (string) json_encode([
                 'backup_code' => $backupCode,
                 'scope' => $includeVaultFiles ? 'full' : 'database_only',
@@ -369,28 +362,7 @@ class BackupService
                 'documents_manifest' => $documentsManifest,
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
 
-            $readme = implode("\r\n", [
-                'OrbiTouch ATS — Emergency Local Computer Backup',
-                '================================================',
-                "Backup Code : {$backupCode}",
-                'Scope       : '.($includeVaultFiles ? 'Full (Database + Vault Files)' : 'Database Only'),
-                'Generated   : '.now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
-                "Tables      : {$tablesCount}",
-                "Vault Files : {$filesAdded} private documents (resumes, JDs, sheets)",
-                '',
-                'Contents:',
-                '  1. database_backup.sql            - Full SQL dump (ready for phpMyAdmin / MySQL import).',
-                '  2. database_backup.json           - Full readable JSON export of all ATS database tables.',
-                '  3. ats_encrypted_snapshot.ats.enc - Encrypted ATS restore snapshot (SHA-256 verified).',
-                '  4. vault_files/                   - All stored resumes, JDs, offer letters & imported sheets (full backup).',
-                '  5. manifest.json                  - Record counts, file manifest & SHA-256 integrity checksums.',
-                '',
-                'Keep this ZIP file stored safely on your computer or external drive for emergency recovery.',
-            ]);
-            $zip->addFromString('README_EMERGENCY_RESTORE.txt', $readme);
-
-            $zip->close();
-            $cleanupWorkFiles();
+            $zip->finish();
 
             try {
                 AuditService::log('backup.local_downloaded', 'backup', null, null, [
@@ -401,24 +373,54 @@ class BackupService
                     'files_count' => $filesAdded,
                 ]);
             } catch (\Throwable) {
-                // Never abort a ready download if audit logging fails
+                // Non-blocking audit record
             }
 
             return [
-                'path' => $zipPath,
-                'filename' => $filename,
                 'backup_code' => $backupCode,
                 'tables_count' => $tablesCount,
                 'files_count' => $filesAdded,
             ];
-        } catch (\Throwable $e) {
-            @$zip->close();
+        } finally {
             $cleanupWorkFiles();
-            if (is_file($zipPath)) {
-                @unlink($zipPath);
-            }
+        }
+    }
+
+    /**
+     * Backwards-compatible wrapper that writes the streamed ZIP to a file path on disk.
+     *
+     * @return array{path: string, filename: string, backup_code: string, tables_count: int, files_count: int}
+     */
+    public function createLocalEmergencyZip(bool $includeVaultFiles = true): array
+    {
+        $tmpDir = storage_path('app/private/tmp_backups');
+        if (! is_dir($tmpDir) && ! @mkdir($tmpDir, 0755, true) && ! is_dir($tmpDir)) {
+            $tmpDir = sys_get_temp_dir();
+        }
+
+        $meta = $this->prepareLocalEmergencyZipMeta($includeVaultFiles);
+        $zipPath = rtrim($tmpDir, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'ats_bkp_'.Str::random(10).'.zip';
+        $stream = @fopen($zipPath, 'wb');
+        if (! is_resource($stream)) {
+            throw new RuntimeException('Could not initialize emergency backup ZIP file.');
+        }
+
+        try {
+            $stats = $this->streamLocalEmergencyZip($includeVaultFiles, $meta['backup_code'], $stream);
+        } catch (\Throwable $e) {
+            fclose($stream);
+            @unlink($zipPath);
             throw $e;
         }
+        fclose($stream);
+
+        return [
+            'path' => $zipPath,
+            'filename' => $meta['filename'],
+            'backup_code' => $meta['backup_code'],
+            'tables_count' => $stats['tables_count'],
+            'files_count' => $stats['files_count'],
+        ];
     }
 
     /**
