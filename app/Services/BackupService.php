@@ -59,7 +59,11 @@ class BackupService
         'system_settings',
         'custom_fields',
         'import_export_logs',
+        'status_history',
+        'audit_logs',
         'activity_logs',
+        'email_logs',
+        'login_activities',
         'notifications',
         'scheduled_whatsapp_messages',
     ];
@@ -278,9 +282,11 @@ class BackupService
                 'documents_manifest' => $documentsManifest,
             ];
 
-            $jsonPayload = (string) json_encode($snapshot, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+            $jsonPayload = (string) json_encode($snapshot, JSON_UNESCAPED_UNICODE);
             $encryptedPayload = Crypt::encryptString($jsonPayload);
+            $sqlDump = $this->buildPortableSqlDump($tablesPayload, $backupCode);
 
+            $zip->addFromString('database_backup.sql', $sqlDump);
             $zip->addFromString('database_backup.json', $jsonPayload);
             $zip->addFromString('ats_encrypted_snapshot.ats.enc', $encryptedPayload);
             $zip->addFromString('manifest.json', (string) json_encode([
@@ -288,6 +294,7 @@ class BackupService
                 'generated_at_ist' => now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
                 'counts' => $snapshot['counts'],
                 'table_counts' => $tableCounts,
+                'database_sql_sha256' => hash('sha256', $sqlDump),
                 'database_json_sha256' => hash('sha256', $jsonPayload),
                 'encrypted_snapshot_sha256' => hash('sha256', $encryptedPayload),
             ], JSON_PRETTY_PRINT));
@@ -301,10 +308,11 @@ class BackupService
                 "Vault Files : {$filesAdded} private documents (resumes, JDs, sheets)",
                 '',
                 'Contents:',
-                '  1. database_backup.json           - Full readable JSON export of all ATS database tables.',
-                '  2. ats_encrypted_snapshot.ats.enc - Encrypted ATS restore snapshot (SHA-256 verified).',
-                '  3. vault_files/                   - All stored resumes, JDs, offer letters & imported sheets.',
-                '  4. manifest.json                  - Record counts & SHA-256 integrity checksums.',
+                '  1. database_backup.sql            - Full SQL dump (ready for phpMyAdmin / MySQL import).',
+                '  2. database_backup.json           - Full readable JSON export of all ATS database tables.',
+                '  3. ats_encrypted_snapshot.ats.enc - Encrypted ATS restore snapshot (SHA-256 verified).',
+                '  4. vault_files/                   - All stored resumes, JDs, offer letters & imported sheets.',
+                '  5. manifest.json                  - Record counts & SHA-256 integrity checksums.',
                 '',
                 'Keep this ZIP file stored safely on your computer or external drive for emergency recovery.',
             ]);
@@ -409,5 +417,91 @@ class BackupService
             'restored_records' => $restoredRecordsCount,
             'restored_files' => $restoredFilesCount,
         ];
+    }
+
+    /**
+     * Build a portable pure-PHP SQL dump (works on Hostinger shared hosting without proc_open / mysqldump).
+     *
+     * @param  array<string, array<int, array<string, mixed>>>  $tablesPayload
+     */
+    private function buildPortableSqlDump(array $tablesPayload, string $backupCode): string
+    {
+        $pdo = DB::connection()->getPdo();
+        $driver = DB::connection()->getDriverName();
+        $isMysql = in_array($driver, ['mysql', 'mariadb'], true);
+
+        $lines = [
+            '-- OrbiTouch ATS Full Database SQL Backup',
+            "-- Backup Code: {$backupCode}",
+            '-- Generated (IST): '.now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
+            '-- Tables Included: '.count($tablesPayload),
+            '',
+            $isMysql ? 'SET FOREIGN_KEY_CHECKS=0;' : 'PRAGMA foreign_keys = OFF;',
+            $isMysql ? 'SET SQL_MODE="NO_AUTO_VALUE_ON_ZERO";' : '',
+            '',
+        ];
+
+        foreach ($tablesPayload as $table => $rows) {
+            $quotedTable = $isMysql ? "`{$table}`" : "\"{$table}\"";
+            $lines[] = '-- --------------------------------------------------------';
+            $lines[] = "-- Table: {$table} (".count($rows).' row(s))';
+            $lines[] = '-- --------------------------------------------------------';
+
+            if ($isMysql) {
+                try {
+                    $createRow = DB::selectOne("SHOW CREATE TABLE {$quotedTable}");
+                    if ($createRow) {
+                        $createArray = (array) $createRow;
+                        $createSql = $createArray['Create Table'] ?? (array_values($createArray)[1] ?? null);
+                        if (is_string($createSql) && $createSql !== '') {
+                            $lines[] = "DROP TABLE IF EXISTS {$quotedTable};";
+                            $lines[] = $createSql.';';
+                        }
+                    }
+                } catch (\Throwable) {
+                    // Proceed with INSERT statements if SHOW CREATE TABLE is restricted
+                }
+            }
+
+            if ($rows === []) {
+                $lines[] = '';
+
+                continue;
+            }
+
+            $columns = array_keys($rows[0]);
+            $quotedColumns = implode(', ', array_map(
+                fn (string $col): string => $isMysql ? "`{$col}`" : "\"{$col}\"",
+                $columns
+            ));
+
+            foreach (array_chunk($rows, 100) as $chunk) {
+                $valueGroups = [];
+                foreach ($chunk as $row) {
+                    $values = [];
+                    foreach ($columns as $col) {
+                        $val = $row[$col] ?? null;
+                        if ($val === null) {
+                            $values[] = 'NULL';
+                        } elseif (is_bool($val)) {
+                            $values[] = $val ? '1' : '0';
+                        } elseif (is_int($val) || is_float($val)) {
+                            $values[] = (string) $val;
+                        } else {
+                            $values[] = $pdo->quote((string) $val);
+                        }
+                    }
+                    $valueGroups[] = '('.implode(', ', $values).')';
+                }
+                $lines[] = "INSERT INTO {$quotedTable} ({$quotedColumns}) VALUES\n".implode(",\n", $valueGroups).';';
+            }
+
+            $lines[] = '';
+        }
+
+        $lines[] = $isMysql ? 'SET FOREIGN_KEY_CHECKS=1;' : 'PRAGMA foreign_keys = ON;';
+        $lines[] = '';
+
+        return implode("\n", $lines);
     }
 }

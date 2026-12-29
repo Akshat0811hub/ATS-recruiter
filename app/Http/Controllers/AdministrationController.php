@@ -965,7 +965,8 @@ class AdministrationController extends Controller
 
     public function downloadLocalBackup()
     {
-        @set_time_limit(180);
+        @ini_set('memory_limit', '512M');
+        @set_time_limit(300);
 
         $bundle = $this->backupService->createLocalEmergencyZip();
 

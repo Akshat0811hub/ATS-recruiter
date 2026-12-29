@@ -449,10 +449,19 @@ class BulkSheetImportAndUndoTest extends TestCase
         $file = $response->baseResponse->getFile();
         $zip = new \ZipArchive;
         $this->assertTrue($zip->open($file->getPathname()) === true);
+        $this->assertNotFalse($zip->locateName('database_backup.sql'));
         $this->assertNotFalse($zip->locateName('database_backup.json'));
         $this->assertNotFalse($zip->locateName('ats_encrypted_snapshot.ats.enc'));
         $this->assertNotFalse($zip->locateName('manifest.json'));
         $this->assertNotFalse($zip->locateName('README_EMERGENCY_RESTORE.txt'));
+        $sqlContent = (string) $zip->getFromName('database_backup.sql');
+        $this->assertStringContainsString('OrbiTouch ATS Full Database SQL Backup', $sqlContent);
+        $this->assertStringContainsString('INSERT INTO', $sqlContent);
+        $manifest = json_decode((string) $zip->getFromName('manifest.json'), true);
+        $this->assertArrayHasKey('status_history', $manifest['table_counts'] ?? []);
+        $this->assertArrayHasKey('audit_logs', $manifest['table_counts'] ?? []);
+        $this->assertArrayHasKey('email_logs', $manifest['table_counts'] ?? []);
+        $this->assertArrayHasKey('login_activities', $manifest['table_counts'] ?? []);
         $zip->close();
     }
 }
