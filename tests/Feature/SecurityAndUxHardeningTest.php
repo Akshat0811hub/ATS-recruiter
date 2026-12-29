@@ -112,7 +112,10 @@ class SecurityAndUxHardeningTest extends TestCase
         $this->actingAs($this->superAdmin)
             ->get(route('jobs.show', $this->job))
             ->assertOk()
-            ->assertSee('fixed right-3 top-16 bottom-3 z-40');
+            ->assertSee('fixed right-3 top-16 bottom-3 z-40')
+            ->assertSee('selectedApp: null', false)
+            ->assertDontSee('const firstActive = this.apps.find', false)
+            ->assertDontSee("session('selected_app_id')", false);
     }
 
     public function test_resume_parser_handles_emails_without_missing_method_crash(): void

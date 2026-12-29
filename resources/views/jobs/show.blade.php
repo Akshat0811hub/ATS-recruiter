@@ -23,7 +23,6 @@
     $inactiveStages = array_merge(array_keys(\App\Models\CandidateApplication::ALTERNATIVE_STATES), [
         'internal_rejected', 'client_rejected', 'interview_failed', 'offer_declined', 'candidate_dropped',
     ]);
-    $selectedApplicationId = (int) old('job_status_application_id', session('job_status_application_id', 0));
     $scheduleClient = $job->client?->company_name ?? 'our client';
     $scheduleEmailBody = "Dear {{candidate_name}},\n\nYour interview for {$job->title} at {$scheduleClient} has been scheduled.\n\nInterview Details:\nDate & Time: {{schedule_datetime}}\n\nBest Regards,\nTeam orbitouch outsourcing private limited";
 
@@ -249,7 +248,6 @@
 <div x-data="{
     apps: @js($appCards),
     selectedApp: null,
-    selectedApplicationId: @js($selectedApplicationId),
     jobStatusBusy: false,
     showAddDrawer: @js((bool) old('quick_attach_existing') && (int) old('job_requirement_id') === $job->id && ($errors->any() || session()->has('duplicate_warning'))),
     showJobSpec: @js((bool) session('open_job_info', request()->boolean('open_job_info'))),
@@ -362,21 +360,14 @@
     toastType: 'success',
 
     init() {
-        const preselectedId = @js(session('selected_app_id'));
-        if (preselectedId) {
-            const match = this.apps.find(a => Number(a.app_id) === Number(preselectedId));
+        // Keep the right-side candidate pop-up closed until the user explicitly clicks a candidate card.
+        // Only re-open if a Job Status form submission returned with validation errors.
+        const validationFailedAppId = @js($errors->any() ? (int) old('job_status_application_id', 0) : 0);
+        if (validationFailedAppId > 0) {
+            const match = this.apps.find(a => Number(a.app_id) === Number(validationFailedAppId));
             if (match) {
-                if (!match.is_active) {
-                    this.onlyActive = false;
-                }
-                this.selectCard(match);
-                return;
+                this.openJobStatusForm(match);
             }
-        }
-        const firstActive = this.apps.find(a => a.is_active && !a.is_trashed) || this.apps.find(a => !a.is_trashed) || null;
-        const targetCard = this.apps.find(a => a.app_id === this.selectedApplicationId && (!a.is_trashed || this.dateFilter !== '')) || firstActive;
-        if (targetCard) {
-            this.selectCard(targetCard);
         }
     },
 
@@ -572,7 +563,8 @@
             card.job_status.in_column = inColumn;
             card.column = inColumn ? 'job-status' : card.pipeline_column;
             card.lock_version = data.lock_version;
-            this.selectedApp = card;
+            this.selectedApp = null;
+            this.jobStatusFormAppId = null;
             this.showToast(inColumn ? 'Moved to Job Status' : 'Returned to pipeline');
         } catch (error) {
             this.showToast(error.message || 'Could not update job status.', 'error');
