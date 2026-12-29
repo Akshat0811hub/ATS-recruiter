@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 
 class InterviewController extends Controller
 {
@@ -383,6 +384,12 @@ class InterviewController extends Controller
             $smtpScheme = 'smtps';
         }
 
+        if ($smtpPort === 465) {
+            $smtpScheme = 'smtps';
+        } elseif ($smtpPort === 587) {
+            $smtpScheme = 'smtp';
+        }
+
         $useLiveSmtp = $smtpHost !== ''
             && ! in_array(strtolower($smtpHost), ['127.0.0.1', 'localhost'], true)
             && $smtpUser !== ''
@@ -399,6 +406,7 @@ class InterviewController extends Controller
                 'mail.mailers.smtp.scheme' => $smtpScheme,
                 'mail.mailers.smtp.username' => $smtpUser,
                 'mail.mailers.smtp.password' => $smtpPass,
+                'mail.mailers.smtp.timeout' => 20,
                 'mail.from.address' => $fixedFromEmail,
                 'mail.from.name' => $fromName,
             ]);
@@ -422,10 +430,10 @@ class InterviewController extends Controller
 
         EmailLog::create([
             'template_slug' => 'interview_invitation',
-            'recipient_email' => implode(', ', $toList),
-            'recipient_name' => $application->candidate?->full_name,
-            'subject' => $subject,
-            'body_preview' => substr(strip_tags($bodyText), 0, 500),
+            'recipient_email' => Str::limit(implode(', ', $toList), 180, ''),
+            'recipient_name' => Str::limit((string) ($application->candidate?->full_name ?? ''), 150, ''),
+            'subject' => Str::limit($subject, 255, ''),
+            'body_preview' => Str::limit(strip_tags($bodyText), 500, ''),
             'delivery_status' => $status,
             'smtp_response' => $errorMsg,
             'related_type' => InterviewRecord::class,

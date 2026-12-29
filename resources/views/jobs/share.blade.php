@@ -14,6 +14,7 @@
     unsharedIds: @js($unsharedIds),
     selectedIds: [],
     showAlreadyShared: false,
+    sending: false,
     toggleAll(checked) {
         this.selectedIds = checked ? [...this.allIds] : [];
     },
@@ -45,6 +46,13 @@
             <span x-text="selectedIds.length"></span> Candidate(s) Selected
         </span>
     </div>
+
+    @if(isset($latestShareEmailLog) && $latestShareEmailLog->delivery_status === 'failed')
+        <div class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800 shadow-2xs">
+            <span class="font-bold">Last Email Delivery Failed ({{ $latestShareEmailLog->created_at?->timezone('Asia/Kolkata')->format('j M, g:i A') }}):</span>
+            <span>{{ $latestShareEmailLog->smtp_response ?: 'Check Settings → Email Configuration.' }}</span>
+        </div>
+    @endif
 
     {{-- Filter Bar (Screenshot 5) --}}
     <form method="GET" action="{{ route('jobs.share', $job) }}" class="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs sm:grid-cols-2 lg:grid-cols-7">
@@ -98,7 +106,7 @@
     </form>
 
     {{-- Candidate Selection + Email Composer Form (Screenshots 5 & 6) --}}
-    <form method="POST" action="{{ route('jobs.share.send', $job) }}" enctype="multipart/form-data" class="space-y-5">
+    <form method="POST" action="{{ route('jobs.share.send', $job) }}" enctype="multipart/form-data" @submit="if (selectedIds.length === 0 || sending) { $event.preventDefault(); return; } sending = true;" class="space-y-5">
         @csrf
 
         {{-- Select Candidates Table (Unshared on TOP, Already Shared separated at BOTTOM; None pre-selected) --}}
@@ -287,9 +295,10 @@
 
                 <div class="flex justify-end border-t border-slate-100 pt-3">
                     <button type="submit"
-                            :disabled="selectedIds.length === 0"
+                            :disabled="selectedIds.length === 0 || sending"
                             class="rounded-lg bg-emerald-600 px-6 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
-                        📧 Send Email to Client (<span x-text="selectedIds.length"></span> Candidate(s))
+                        <span x-show="!sending">📧 Send Email to Client (<span x-text="selectedIds.length"></span> Candidate(s))</span>
+                        <span x-show="sending" x-cloak>⏳ Sharing Candidates...</span>
                     </button>
                 </div>
             </div>

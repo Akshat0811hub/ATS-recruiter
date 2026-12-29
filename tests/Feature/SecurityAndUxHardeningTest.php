@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\Client;
+use App\Models\EmailLog;
 use App\Models\InterviewRecord;
 use App\Models\JobAssignment;
 use App\Models\JobRequirement;
@@ -272,5 +273,59 @@ class SecurityAndUxHardeningTest extends TestCase
 
         $this->assertSame('cancelled', $reminder->fresh()->status);
         $this->assertSame(1, InterviewRecord::where('candidate_application_id', $app1->id)->count());
+    }
+
+    public function test_share_candidates_email_records_submission_and_valid_email_log_without_sql_error(): void
+    {
+        $candidate = Candidate::create([
+            'full_name' => 'Share Flow Candidate',
+            'mobile_number' => '9876540011',
+            'email' => 'share.flow@example.com',
+            'assigned_recruiter_id' => $this->superAdmin->id,
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        $app = CandidateApplication::create([
+            'candidate_id' => $candidate->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'recruiter_id' => $this->superAdmin->id,
+            'pipeline_stage' => 'screened',
+        ]);
+
+        $extraFile = UploadedFile::fake()->create('jd_note.pdf', 12, 'application/pdf');
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('jobs.share.send', $this->job), [
+                'application_ids' => [$app->id],
+                'to_emails' => 'client.hr@example.com',
+                'subject' => 'Profiles for Operations Manager',
+                'body' => "Dear Team,\n\n{{candidates_table}}\n\nWarm Regards",
+                'attach_resumes' => '1',
+                'extra_attachment' => $extraFile,
+            ])
+            ->assertRedirect(route('jobs.share', $this->job))
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('client_submissions', [
+            'candidate_application_id' => $app->id,
+            'job_requirement_id' => $this->job->id,
+        ]);
+
+        $log = EmailLog::where('related_type', JobRequirement::class)
+            ->where('related_id', $this->job->id)
+            ->latest('id')
+            ->first();
+
+        $this->assertNotNull($log);
+        $this->assertSame('share_candidates_with_client', $log->template_slug);
+        $this->assertSame('client.hr@example.com', $log->recipient_email);
+        $this->assertSame($this->superAdmin->id, $log->triggered_by);
+        $this->assertNotNull($log->sent_at);
+
+        // Verify temporary extra attachment files are cleaned up after terminating callback
+        $remainingTemps = glob(storage_path('app/private/tmp_share_mail/share_'.$this->job->id.'_*.bin')) ?: [];
+        $this->assertSame([], $remainingTemps);
     }
 }
