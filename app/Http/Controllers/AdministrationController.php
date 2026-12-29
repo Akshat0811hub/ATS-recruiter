@@ -963,12 +963,20 @@ class AdministrationController extends Controller
         return back()->with('success', "Upload & Storage Guardrails saved: Max File Size = {$data['max_file_upload_mb']} MB, Storage #1 = {$data['primary_quota_gb']} GB.");
     }
 
-    public function downloadLocalBackup()
+    public function downloadLocalBackup(Request $request)
     {
         @ini_set('memory_limit', '512M');
         @set_time_limit(300);
 
-        $bundle = $this->backupService->createLocalEmergencyZip();
+        $includeVaultFiles = $request->input('scope', 'full') !== 'database';
+
+        try {
+            $bundle = $this->backupService->createLocalEmergencyZip($includeVaultFiles);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return back()->with('error', 'Emergency backup failed: '.$e->getMessage());
+        }
 
         return response()
             ->download($bundle['path'], $bundle['filename'], [

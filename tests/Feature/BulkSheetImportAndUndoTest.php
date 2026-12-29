@@ -462,6 +462,23 @@ class BulkSheetImportAndUndoTest extends TestCase
         $this->assertArrayHasKey('audit_logs', $manifest['table_counts'] ?? []);
         $this->assertArrayHasKey('email_logs', $manifest['table_counts'] ?? []);
         $this->assertArrayHasKey('login_activities', $manifest['table_counts'] ?? []);
+        $this->assertSame('full', $manifest['scope'] ?? null);
+        $jsonBackup = json_decode((string) $zip->getFromName('database_backup.json'), true);
+        $this->assertIsArray($jsonBackup);
+        $this->assertArrayHasKey('tables', $jsonBackup);
         $zip->close();
+
+        // Database-only instant ZIP mode also works cleanly
+        $dbOnlyResp = $this->actingAs($this->superAdmin)
+            ->post(route('admin.storage.download-local-backup'), ['scope' => 'database'])
+            ->assertOk();
+        $dbZip = new \ZipArchive;
+        $this->assertTrue($dbZip->open($dbOnlyResp->baseResponse->getFile()->getPathname()) === true);
+        $this->assertNotFalse($dbZip->locateName('database_backup.sql'));
+        $this->assertNotFalse($dbZip->locateName('database_backup.json'));
+        $dbManifest = json_decode((string) $dbZip->getFromName('manifest.json'), true);
+        $this->assertSame('database_only', $dbManifest['scope'] ?? null);
+        $this->assertSame(0, $dbManifest['counts']['vault_files_included'] ?? -1);
+        $dbZip->close();
     }
 }

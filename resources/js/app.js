@@ -589,6 +589,7 @@ Alpine.start();
 document.addEventListener('submit', (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement) || form.method.toLowerCase() === 'get' || event.defaultPrevented) return;
+    if (form.dataset.allowRepeat === 'true') return;
     if (form.dataset.submitting === 'true') {
         event.preventDefault();
         return;

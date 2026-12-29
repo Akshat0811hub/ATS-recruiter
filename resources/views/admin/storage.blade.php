@@ -21,14 +21,25 @@
                 Click the button below whenever you want to save a complete <strong>offline emergency backup (.zip)</strong> directly onto your own computer — includes your <strong>entire ATS database</strong> (clients, jobs, candidates, applications, submissions, interviews, offers, import history) + <strong>all stored resumes, JDs &amp; documents</strong> from Hostinger Storage Vault.
             </p>
         </div>
-        <form method="POST" action="{{ route('admin.storage.download-local-backup') }}" class="shrink-0">
-            @csrf
-            <button type="submit"
-                    onclick="return confirm('Download complete ATS emergency backup (.zip) to your computer now?');"
-                    class="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700">
-                <span>⬇ Download Full Backup to My Computer (.zip)</span>
-            </button>
-        </form>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <form method="POST" action="{{ route('admin.storage.download-local-backup') }}" data-allow-repeat="true" class="shrink-0">
+                @csrf
+                <input type="hidden" name="scope" value="database">
+                <button type="submit"
+                        class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-4 py-2.5 text-xs font-bold text-emerald-800 shadow-2xs transition hover:bg-emerald-50">
+                    <span>🗄️ Database Only (.sql + .json .zip)</span>
+                </button>
+            </form>
+            <form method="POST" action="{{ route('admin.storage.download-local-backup') }}" data-allow-repeat="true" class="shrink-0">
+                @csrf
+                <input type="hidden" name="scope" value="full">
+                <button type="submit"
+                        onclick="return confirm('Download complete ATS emergency backup (Database + All Stored Resumes & Files .zip) to your computer now?');"
+                        class="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700">
+                    <span>⬇ Download Full Backup to My Computer (.zip)</span>
+                </button>
+            </form>
+        </div>
     </div>
 </div>
 

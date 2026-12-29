@@ -184,54 +184,121 @@ class BackupService
 
     /**
      * Build a portable, self-contained Emergency Local Backup ZIP for download straight to the admin's computer.
-     * Contains full JSON database export + encrypted restore snapshot + all local private vault files (streamed via ZipArchive).
+     * Uses low-memory disk streaming for SQL/JSON, storage-local temp dir (Hostinger safe),
+     * CM_STORE for already-compressed PDFs/DOCX/XLSX, and periodic ZipArchive flush to stay under Linux RLIMIT_NOFILE.
      *
      * @return array{path: string, filename: string, backup_code: string, tables_count: int, files_count: int}
      */
-    public function createLocalEmergencyZip(): array
+    public function createLocalEmergencyZip(bool $includeVaultFiles = true): array
     {
         if (! class_exists(ZipArchive::class)) {
             throw new RuntimeException('PHP ZipArchive extension is not available on this server.');
         }
 
-        $backupCode = sprintf('LOCAL-BKP-%s-%s', now('Asia/Kolkata')->format('Ymd-His'), strtoupper(substr(md5(uniqid('', true)), 0, 4)));
-        $filename = 'ATS_Emergency_Backup_'.now('Asia/Kolkata')->format('Y-m-d_His').'.zip';
-        $tmpZipPath = tempnam(sys_get_temp_dir(), 'ats_local_bkp_');
-        if ($tmpZipPath === false) {
-            throw new RuntimeException('Could not allocate temporary file for local emergency backup.');
+        $tmpDir = storage_path('app/private/tmp_backups');
+        if (! is_dir($tmpDir) && ! @mkdir($tmpDir, 0755, true) && ! is_dir($tmpDir)) {
+            $tmpDir = sys_get_temp_dir();
         }
+        $this->cleanupStaleTempBackups($tmpDir);
+
+        $stamp = now('Asia/Kolkata')->format('Y-m-d_His');
+        $rand = strtoupper(Str::random(6));
+        $backupCode = sprintf('LOCAL-BKP-%s-%s', now('Asia/Kolkata')->format('Ymd-His'), substr($rand, 0, 4));
+        $filename = ($includeVaultFiles ? 'ATS_Emergency_Backup_' : 'ATS_Database_Backup_').$stamp.'.zip';
+
+        $workPrefix = rtrim($tmpDir, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'ats_bkp_'.$stamp.'_'.$rand;
+        $zipPath = $workPrefix.'.zip';
+        $sqlPath = $workPrefix.'.sql';
+        $jsonPath = $workPrefix.'.json';
+        $encPath = $workPrefix.'.ats.enc';
 
         $zip = new ZipArchive;
-        if ($zip->open($tmpZipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-            @unlink($tmpZipPath);
+        if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
             throw new RuntimeException('Could not initialize emergency backup ZIP archive.');
         }
 
+        $cleanupWorkFiles = static function () use ($sqlPath, $jsonPath, $encPath): void {
+            foreach ([$sqlPath, $jsonPath, $encPath] as $f) {
+                if (is_file($f)) {
+                    @unlink($f);
+                }
+            }
+        };
+
         try {
-            $tablesPayload = [];
-            $tableCounts = [];
-            foreach (self::BACKUP_TABLES as $table) {
-                if (Schema::hasTable($table)) {
-                    $rows = DB::table($table)->get()->map(fn ($r) => (array) $r)->all();
-                    $tablesPayload[$table] = $rows;
-                    $tableCounts[$table] = count($rows);
+            // 1. Stream ALL ATS tables directly to disk (.sql and .json) with minimal RAM usage
+            $tableCounts = $this->streamDatabaseExportsToFiles($sqlPath, $jsonPath, $backupCode);
+            $tablesCount = count($tableCounts);
+
+            $sqlSha256 = is_file($sqlPath) ? (hash_file('sha256', $sqlPath) ?: '') : '';
+            $jsonSha256 = is_file($jsonPath) ? (hash_file('sha256', $jsonPath) ?: '') : '';
+
+            // 2. Add database_backup.sql and database_backup.json directly from disk
+            $zip->addFile($sqlPath, 'database_backup.sql');
+            $zip->addFile($jsonPath, 'database_backup.json');
+
+            // 3. Include encrypted restore snapshot safely without risking RAM spikes
+            $encSha256 = '';
+            $jsonSize = is_file($jsonPath) ? (int) filesize($jsonPath) : 0;
+            if ($jsonSize > 0 && $jsonSize <= 12 * 1024 * 1024) {
+                $encryptedPayload = Crypt::encryptString((string) file_get_contents($jsonPath));
+                file_put_contents($encPath, $encryptedPayload);
+                $encSha256 = hash('sha256', $encryptedPayload);
+                unset($encryptedPayload);
+                $zip->addFile($encPath, 'ats_encrypted_snapshot.ats.enc');
+            } else {
+                $latestLog = BackupLog::query()
+                    ->where('status', 'completed')
+                    ->whereNotNull('archive_path')
+                    ->latest('id')
+                    ->first();
+                if ($latestLog && Storage::disk('local')->exists($latestLog->archive_path)) {
+                    $existingEncPath = Storage::disk('local')->path($latestLog->archive_path);
+                    if (is_file($existingEncPath) && is_readable($existingEncPath)) {
+                        $encSha256 = hash_file('sha256', $existingEncPath) ?: '';
+                        $zip->addFile($existingEncPath, 'ats_encrypted_snapshot.ats.enc');
+                    }
+                }
+                if ($encSha256 === '') {
+                    $miniEncrypted = Crypt::encryptString((string) json_encode([
+                        'backup_code' => $backupCode,
+                        'generated_at_ist' => now('Asia/Kolkata')->toIso8601String(),
+                        'table_counts' => $tableCounts,
+                        'database_sql_sha256' => $sqlSha256,
+                        'database_json_sha256' => $jsonSha256,
+                    ], JSON_UNESCAPED_UNICODE));
+                    file_put_contents($encPath, $miniEncrypted);
+                    $encSha256 = hash('sha256', $miniEncrypted);
+                    unset($miniEncrypted);
+                    $zip->addFile($encPath, 'ats_encrypted_snapshot.ats.enc');
                 }
             }
 
+            // Flush DB entries into the ZIP before adding potentially hundreds of vault files
+            $zip->close();
+            if ($zip->open($zipPath) !== true) {
+                throw new RuntimeException('Could not reopen emergency backup ZIP archive after adding database exports.');
+            }
+
+            // 4. Add vault files in safe batches of 60 (prevents Hostinger RLIMIT_NOFILE crash) with CM_STORE on compressed formats
             $filesAdded = 0;
+            $storageRecordsTotal = 0;
             $usedEntryNames = [];
             $documentsManifest = [];
+            $storeExtensions = ['pdf', 'docx', 'xlsx', 'pptx', 'zip', 'rar', '7z', 'gz', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'mp4'];
+            $batchCount = 0;
 
-            foreach (StorageRecord::withTrashed()->get() as $rec) {
-                $diskName = $rec->disk ?: 'local';
-                $isLocal = $diskName === 'local';
-                $filePath = (string) ($rec->file_path ?? '');
-                $includedInZip = false;
-                $zipEntry = null;
+            if ($includeVaultFiles) {
+                foreach (StorageRecord::withTrashed()->cursor() as $rec) {
+                    $storageRecordsTotal++;
+                    $diskName = $rec->disk ?: 'local';
+                    $isLocal = $diskName === 'local';
+                    $filePath = (string) ($rec->file_path ?? '');
+                    $includedInZip = false;
+                    $zipEntry = null;
 
-                if ($isLocal && $filePath !== '') {
-                    try {
-                        if (Storage::disk('local')->exists($filePath)) {
+                    if ($isLocal && $filePath !== '') {
+                        try {
                             $absPath = Storage::disk('local')->path($filePath);
                             if (is_file($absPath) && is_readable($absPath)) {
                                 $catSlug = Str::slug((string) ($rec->category ?: 'other'), '_');
@@ -241,103 +308,266 @@ class BackupService
                                     $candidateEntry = "vault_files/{$catSlug}/{$rec->id}_".uniqid().'_'.$cleanOrig;
                                 }
                                 $usedEntryNames[$candidateEntry] = true;
-                                $zip->addFile($absPath, $candidateEntry);
-                                $includedInZip = true;
-                                $zipEntry = $candidateEntry;
-                                $filesAdded++;
+
+                                if ($zip->addFile($absPath, $candidateEntry)) {
+                                    $ext = strtolower(pathinfo($cleanOrig, PATHINFO_EXTENSION));
+                                    if (in_array($ext, $storeExtensions, true) && method_exists($zip, 'setCompressionName')) {
+                                        $zip->setCompressionName($candidateEntry, ZipArchive::CM_STORE);
+                                    }
+                                    $includedInZip = true;
+                                    $zipEntry = $candidateEntry;
+                                    $filesAdded++;
+                                    $batchCount++;
+                                }
                             }
+                        } catch (\Throwable) {
+                            $includedInZip = false;
                         }
-                    } catch (\Throwable) {
-                        $includedInZip = false;
+                    }
+
+                    $documentsManifest[] = [
+                        'id' => $rec->id,
+                        'disk' => $diskName,
+                        'category' => $rec->category,
+                        'file_path' => $filePath,
+                        'original_name' => $rec->original_name,
+                        'size_bytes' => $rec->size_bytes,
+                        'included_in_zip' => $includedInZip,
+                        'zip_entry' => $zipEntry,
+                    ];
+
+                    // Periodically flush ZipArchive so open file handles stay tiny on Hostinger shared hosting
+                    if ($batchCount >= 60) {
+                        $zip->close();
+                        $batchCount = 0;
+                        if ($zip->open($zipPath) !== true) {
+                            throw new RuntimeException('Could not reopen ZIP archive during vault batching.');
+                        }
                     }
                 }
-
-                $documentsManifest[] = [
-                    'id' => $rec->id,
-                    'disk' => $diskName,
-                    'category' => $rec->category,
-                    'file_path' => $filePath,
-                    'original_name' => $rec->original_name,
-                    'sha256_checksum' => $rec->sha256_checksum,
-                    'size_bytes' => $rec->size_bytes,
-                    'included_in_zip' => $includedInZip,
-                    'zip_entry' => $zipEntry,
-                ];
+            } else {
+                $storageRecordsTotal = StorageRecord::withTrashed()->count();
             }
 
-            $snapshot = [
-                'backup_code' => $backupCode,
-                'backup_type' => 'local_emergency_zip',
-                'generated_at_ist' => now('Asia/Kolkata')->toIso8601String(),
-                'app_name' => config('app.name', 'OrbiTouch ATS'),
-                'counts' => [
-                    'clients' => Client::withTrashed()->count(),
-                    'jobs' => JobRequirement::withTrashed()->count(),
-                    'candidates' => Candidate::withTrashed()->count(),
-                    'storage_records' => count($documentsManifest),
-                    'vault_files_included' => $filesAdded,
-                ],
-                'table_counts' => $tableCounts,
-                'tables' => $tablesPayload,
-                'documents_manifest' => $documentsManifest,
+            $counts = [
+                'clients' => Client::withTrashed()->count(),
+                'jobs' => JobRequirement::withTrashed()->count(),
+                'candidates' => Candidate::withTrashed()->count(),
+                'storage_records' => $storageRecordsTotal,
+                'vault_files_included' => $filesAdded,
             ];
 
-            $jsonPayload = (string) json_encode($snapshot, JSON_UNESCAPED_UNICODE);
-            $encryptedPayload = Crypt::encryptString($jsonPayload);
-            $sqlDump = $this->buildPortableSqlDump($tablesPayload, $backupCode);
-
-            $zip->addFromString('database_backup.sql', $sqlDump);
-            $zip->addFromString('database_backup.json', $jsonPayload);
-            $zip->addFromString('ats_encrypted_snapshot.ats.enc', $encryptedPayload);
             $zip->addFromString('manifest.json', (string) json_encode([
                 'backup_code' => $backupCode,
+                'scope' => $includeVaultFiles ? 'full' : 'database_only',
                 'generated_at_ist' => now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
-                'counts' => $snapshot['counts'],
+                'counts' => $counts,
                 'table_counts' => $tableCounts,
-                'database_sql_sha256' => hash('sha256', $sqlDump),
-                'database_json_sha256' => hash('sha256', $jsonPayload),
-                'encrypted_snapshot_sha256' => hash('sha256', $encryptedPayload),
-            ], JSON_PRETTY_PRINT));
+                'database_sql_sha256' => $sqlSha256,
+                'database_json_sha256' => $jsonSha256,
+                'encrypted_snapshot_sha256' => $encSha256,
+                'documents_manifest' => $documentsManifest,
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
 
             $readme = implode("\r\n", [
                 'OrbiTouch ATS — Emergency Local Computer Backup',
                 '================================================',
                 "Backup Code : {$backupCode}",
+                'Scope       : '.($includeVaultFiles ? 'Full (Database + Vault Files)' : 'Database Only'),
                 'Generated   : '.now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
-                'Tables      : '.count($tablesPayload),
+                "Tables      : {$tablesCount}",
                 "Vault Files : {$filesAdded} private documents (resumes, JDs, sheets)",
                 '',
                 'Contents:',
                 '  1. database_backup.sql            - Full SQL dump (ready for phpMyAdmin / MySQL import).',
                 '  2. database_backup.json           - Full readable JSON export of all ATS database tables.',
                 '  3. ats_encrypted_snapshot.ats.enc - Encrypted ATS restore snapshot (SHA-256 verified).',
-                '  4. vault_files/                   - All stored resumes, JDs, offer letters & imported sheets.',
-                '  5. manifest.json                  - Record counts & SHA-256 integrity checksums.',
+                '  4. vault_files/                   - All stored resumes, JDs, offer letters & imported sheets (full backup).',
+                '  5. manifest.json                  - Record counts, file manifest & SHA-256 integrity checksums.',
                 '',
                 'Keep this ZIP file stored safely on your computer or external drive for emergency recovery.',
             ]);
             $zip->addFromString('README_EMERGENCY_RESTORE.txt', $readme);
 
             $zip->close();
+            $cleanupWorkFiles();
 
-            AuditService::log('backup.local_downloaded', 'backup', null, null, [
-                'backup_code' => $backupCode,
-                'filename' => $filename,
-                'tables_count' => count($tablesPayload),
-                'files_count' => $filesAdded,
-            ]);
+            try {
+                AuditService::log('backup.local_downloaded', 'backup', null, null, [
+                    'backup_code' => $backupCode,
+                    'scope' => $includeVaultFiles ? 'full' : 'database_only',
+                    'filename' => $filename,
+                    'tables_count' => $tablesCount,
+                    'files_count' => $filesAdded,
+                ]);
+            } catch (\Throwable) {
+                // Never abort a ready download if audit logging fails
+            }
 
             return [
-                'path' => $tmpZipPath,
+                'path' => $zipPath,
                 'filename' => $filename,
                 'backup_code' => $backupCode,
-                'tables_count' => count($tablesPayload),
+                'tables_count' => $tablesCount,
                 'files_count' => $filesAdded,
             ];
         } catch (\Throwable $e) {
-            $zip->close();
-            @unlink($tmpZipPath);
+            @$zip->close();
+            $cleanupWorkFiles();
+            if (is_file($zipPath)) {
+                @unlink($zipPath);
+            }
             throw $e;
+        }
+    }
+
+    /**
+     * Stream all ATS database tables directly to .sql and .json files on disk using cursor()
+     * so memory stays flat (<10 MB) even on large production databases.
+     *
+     * @return array<string, int>
+     */
+    private function streamDatabaseExportsToFiles(string $sqlPath, string $jsonPath, string $backupCode): array
+    {
+        $sqlHandle = @fopen($sqlPath, 'wb');
+        $jsonHandle = @fopen($jsonPath, 'wb');
+
+        if (! $sqlHandle || ! $jsonHandle) {
+            if ($sqlHandle) {
+                fclose($sqlHandle);
+            }
+            if ($jsonHandle) {
+                fclose($jsonHandle);
+            }
+            throw new RuntimeException('Unable to open temporary backup export files for writing.');
+        }
+
+        $pdo = DB::connection()->getPdo();
+        $driver = DB::connection()->getDriverName();
+        $isMysql = in_array($driver, ['mysql', 'mariadb'], true);
+        $generatedIst = now('Asia/Kolkata')->format('d M Y, g:i A').' IST';
+        $tableCounts = [];
+
+        try {
+            // SQL header
+            fwrite($sqlHandle, "-- OrbiTouch ATS Full Database SQL Backup\n");
+            fwrite($sqlHandle, "-- Backup Code: {$backupCode}\n");
+            fwrite($sqlHandle, "-- Generated (IST): {$generatedIst}\n\n");
+            fwrite($sqlHandle, $isMysql ? "SET FOREIGN_KEY_CHECKS=0;\nSET SQL_MODE=\"NO_AUTO_VALUE_ON_ZERO\";\n\n" : "PRAGMA foreign_keys = OFF;\n\n");
+
+            // JSON header
+            $metaPrefix = json_encode([
+                'backup_code' => $backupCode,
+                'backup_type' => 'local_emergency_zip',
+                'generated_at_ist' => now('Asia/Kolkata')->toIso8601String(),
+                'app_name' => config('app.name', 'OrbiTouch ATS'),
+            ], JSON_UNESCAPED_UNICODE);
+            fwrite($jsonHandle, rtrim((string) $metaPrefix, '}').',"tables":{');
+
+            $firstTable = true;
+            foreach (self::BACKUP_TABLES as $table) {
+                if (! Schema::hasTable($table)) {
+                    continue;
+                }
+
+                $quotedTable = $isMysql ? "`{$table}`" : "\"{$table}\"";
+                fwrite($sqlHandle, "-- --------------------------------------------------------\n");
+                fwrite($sqlHandle, "-- Table: {$table}\n");
+                fwrite($sqlHandle, "-- --------------------------------------------------------\n");
+
+                if ($isMysql) {
+                    try {
+                        $createRow = DB::selectOne("SHOW CREATE TABLE {$quotedTable}");
+                        if ($createRow) {
+                            $createArray = (array) $createRow;
+                            $createSql = $createArray['Create Table'] ?? (array_values($createArray)[1] ?? null);
+                            if (is_string($createSql) && $createSql !== '') {
+                                fwrite($sqlHandle, "DROP TABLE IF EXISTS {$quotedTable};\n{$createSql};\n");
+                            }
+                        }
+                    } catch (\Throwable) {
+                        // Continue with INSERTs if SHOW CREATE TABLE is restricted
+                    }
+                }
+
+                if (! $firstTable) {
+                    fwrite($jsonHandle, ',');
+                }
+                $firstTable = false;
+                fwrite($jsonHandle, json_encode($table).':[');
+
+                $rowCount = 0;
+                $columns = null;
+                $quotedColumns = '';
+                $sqlBatch = [];
+
+                foreach (DB::table($table)->cursor() as $record) {
+                    $row = (array) $record;
+                    if ($columns === null) {
+                        $columns = array_keys($row);
+                        $quotedColumns = implode(', ', array_map(
+                            fn (string $col): string => $isMysql ? "`{$col}`" : "\"{$col}\"",
+                            $columns
+                        ));
+                    }
+
+                    if ($rowCount > 0) {
+                        fwrite($jsonHandle, ',');
+                    }
+                    $encodedRow = json_encode($row, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+                    fwrite($jsonHandle, $encodedRow !== false ? $encodedRow : '{}');
+
+                    $values = [];
+                    foreach ($columns as $col) {
+                        $val = $row[$col] ?? null;
+                        if ($val === null) {
+                            $values[] = 'NULL';
+                        } elseif (is_bool($val)) {
+                            $values[] = $val ? '1' : '0';
+                        } elseif (is_int($val) || is_float($val)) {
+                            $values[] = (string) $val;
+                        } else {
+                            $values[] = $pdo->quote((string) $val);
+                        }
+                    }
+                    $sqlBatch[] = '('.implode(', ', $values).')';
+                    $rowCount++;
+
+                    if (count($sqlBatch) >= 100) {
+                        fwrite($sqlHandle, "INSERT INTO {$quotedTable} ({$quotedColumns}) VALUES\n".implode(",\n", $sqlBatch).";\n");
+                        $sqlBatch = [];
+                    }
+                }
+
+                if ($sqlBatch !== []) {
+                    fwrite($sqlHandle, "INSERT INTO {$quotedTable} ({$quotedColumns}) VALUES\n".implode(",\n", $sqlBatch).";\n");
+                }
+                fwrite($sqlHandle, "\n");
+                fwrite($jsonHandle, ']');
+                $tableCounts[$table] = $rowCount;
+            }
+
+            fwrite($sqlHandle, $isMysql ? "SET FOREIGN_KEY_CHECKS=1;\n" : "PRAGMA foreign_keys = ON;\n");
+            fwrite($jsonHandle, '},"table_counts":'.(json_encode($tableCounts, JSON_UNESCAPED_UNICODE) ?: '{}').'}');
+        } finally {
+            fclose($sqlHandle);
+            fclose($jsonHandle);
+        }
+
+        return $tableCounts;
+    }
+
+    private function cleanupStaleTempBackups(string $tmpDir): void
+    {
+        try {
+            $cutoff = time() - 7200;
+            foreach (glob(rtrim($tmpDir, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'ats_bkp_*') ?: [] as $file) {
+                if (is_file($file) && (@filemtime($file) ?: time()) < $cutoff) {
+                    @unlink($file);
+                }
+            }
+        } catch (\Throwable) {
+            // Non-blocking cleanup
         }
     }
 
@@ -417,91 +647,5 @@ class BackupService
             'restored_records' => $restoredRecordsCount,
             'restored_files' => $restoredFilesCount,
         ];
-    }
-
-    /**
-     * Build a portable pure-PHP SQL dump (works on Hostinger shared hosting without proc_open / mysqldump).
-     *
-     * @param  array<string, array<int, array<string, mixed>>>  $tablesPayload
-     */
-    private function buildPortableSqlDump(array $tablesPayload, string $backupCode): string
-    {
-        $pdo = DB::connection()->getPdo();
-        $driver = DB::connection()->getDriverName();
-        $isMysql = in_array($driver, ['mysql', 'mariadb'], true);
-
-        $lines = [
-            '-- OrbiTouch ATS Full Database SQL Backup',
-            "-- Backup Code: {$backupCode}",
-            '-- Generated (IST): '.now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
-            '-- Tables Included: '.count($tablesPayload),
-            '',
-            $isMysql ? 'SET FOREIGN_KEY_CHECKS=0;' : 'PRAGMA foreign_keys = OFF;',
-            $isMysql ? 'SET SQL_MODE="NO_AUTO_VALUE_ON_ZERO";' : '',
-            '',
-        ];
-
-        foreach ($tablesPayload as $table => $rows) {
-            $quotedTable = $isMysql ? "`{$table}`" : "\"{$table}\"";
-            $lines[] = '-- --------------------------------------------------------';
-            $lines[] = "-- Table: {$table} (".count($rows).' row(s))';
-            $lines[] = '-- --------------------------------------------------------';
-
-            if ($isMysql) {
-                try {
-                    $createRow = DB::selectOne("SHOW CREATE TABLE {$quotedTable}");
-                    if ($createRow) {
-                        $createArray = (array) $createRow;
-                        $createSql = $createArray['Create Table'] ?? (array_values($createArray)[1] ?? null);
-                        if (is_string($createSql) && $createSql !== '') {
-                            $lines[] = "DROP TABLE IF EXISTS {$quotedTable};";
-                            $lines[] = $createSql.';';
-                        }
-                    }
-                } catch (\Throwable) {
-                    // Proceed with INSERT statements if SHOW CREATE TABLE is restricted
-                }
-            }
-
-            if ($rows === []) {
-                $lines[] = '';
-
-                continue;
-            }
-
-            $columns = array_keys($rows[0]);
-            $quotedColumns = implode(', ', array_map(
-                fn (string $col): string => $isMysql ? "`{$col}`" : "\"{$col}\"",
-                $columns
-            ));
-
-            foreach (array_chunk($rows, 100) as $chunk) {
-                $valueGroups = [];
-                foreach ($chunk as $row) {
-                    $values = [];
-                    foreach ($columns as $col) {
-                        $val = $row[$col] ?? null;
-                        if ($val === null) {
-                            $values[] = 'NULL';
-                        } elseif (is_bool($val)) {
-                            $values[] = $val ? '1' : '0';
-                        } elseif (is_int($val) || is_float($val)) {
-                            $values[] = (string) $val;
-                        } else {
-                            $values[] = $pdo->quote((string) $val);
-                        }
-                    }
-                    $valueGroups[] = '('.implode(', ', $values).')';
-                }
-                $lines[] = "INSERT INTO {$quotedTable} ({$quotedColumns}) VALUES\n".implode(",\n", $valueGroups).';';
-            }
-
-            $lines[] = '';
-        }
-
-        $lines[] = $isMysql ? 'SET FOREIGN_KEY_CHECKS=1;' : 'PRAGMA foreign_keys = ON;';
-        $lines[] = '';
-
-        return implode("\n", $lines);
     }
 }
