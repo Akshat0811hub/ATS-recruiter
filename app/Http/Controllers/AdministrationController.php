@@ -994,6 +994,91 @@ class AdministrationController extends Controller
             ->deleteFileAfterSend(true);
     }
 
+    public function initCompleteBackup()
+    {
+        @ini_set('memory_limit', '512M');
+        @set_time_limit(120);
+
+        try {
+            $result = $this->backupService->initCompleteBackupBuild();
+
+            return response()->json(['ok' => true, ...$result]);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json(['ok' => false, 'message' => $e->getMessage()], 500);
+        }
+    }
+
+    public function appendCompleteBackupChunk(Request $request)
+    {
+        @ini_set('memory_limit', '512M');
+        @set_time_limit(120);
+
+        $data = $request->validate([
+            'token' => ['required', 'string', 'min:12', 'max:64'],
+            'batch_size' => ['nullable', 'integer', 'min:10', 'max:100'],
+        ]);
+
+        try {
+            $result = $this->backupService->appendCompleteBackupChunk(
+                (string) $data['token'],
+                (int) ($data['batch_size'] ?? 55)
+            );
+
+            return response()->json(['ok' => true, ...$result]);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json(['ok' => false, 'message' => $e->getMessage()], 500);
+        }
+    }
+
+    public function finalizeCompleteBackup(Request $request)
+    {
+        @ini_set('memory_limit', '512M');
+        @set_time_limit(120);
+
+        $data = $request->validate([
+            'token' => ['required', 'string', 'min:12', 'max:64'],
+        ]);
+
+        try {
+            $ready = $this->backupService->finalizeCompleteBackupBuild((string) $data['token']);
+            $ready['download_url'] = route('admin.storage.backup-builder.download', ['token' => $ready['token']]);
+            $ready['delete_url'] = route('admin.storage.backup-builder.delete', ['token' => $ready['token']]);
+
+            return response()->json(['ok' => true, ...$ready]);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json(['ok' => false, 'message' => $e->getMessage()], 500);
+        }
+    }
+
+    public function downloadCompleteBackup(string $token)
+    {
+        @set_time_limit(0);
+
+        $bundle = $this->backupService->resolveReadyBackupZip($token);
+        if (! $bundle) {
+            return redirect()->route('admin.storage')->with('error', 'Backup ZIP expired or not found. Click "Build & Download Complete ATS Backup" to create a fresh one.');
+        }
+
+        return response()->download($bundle['path'], $bundle['filename'], [
+            'Content-Type' => 'application/zip',
+            'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
+            'Accept-Ranges' => 'bytes',
+        ]);
+    }
+
+    public function deleteCompleteBackup(string $token)
+    {
+        $this->backupService->deleteReadyBackupZip($token);
+
+        return response()->json(['ok' => true]);
+    }
+
     public function backups()
     {
         $backups = BackupLog::with('triggerer')->latest()->paginate(20);

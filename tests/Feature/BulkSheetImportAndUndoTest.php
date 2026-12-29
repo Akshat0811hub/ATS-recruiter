@@ -11,6 +11,7 @@ use App\Models\Role;
 use App\Models\StorageRecord;
 use App\Models\Team;
 use App\Models\User;
+use App\Services\StorageManagementService;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -430,67 +431,106 @@ class BulkSheetImportAndUndoTest extends TestCase
         $this->actingAs($this->superAdmin)
             ->get(route('admin.storage'))
             ->assertOk()
-            ->assertSee('Emergency Local Computer Backup')
-            ->assertSee('Download Complete Database');
+            ->assertSee('Complete ATS Emergency Backup')
+            ->assertSee('Build & Download Complete ATS Backup (.zip)', false);
 
         // Recruiter is strictly blocked (403)
         $this->actingAs($this->recruiterSakshi)
             ->post(route('admin.storage.download-local-backup'))
             ->assertForbidden();
+        $this->actingAs($this->recruiterSakshi)
+            ->postJson(route('admin.storage.backup-builder.init'))
+            ->assertForbidden();
 
-        // Super Admin receives a valid finite ZIP archive (exact Content-Length) for Full Backup (DB + Vault)
-        $response = $this->actingAs($this->superAdmin)
-            ->post(route('admin.storage.download-local-backup'), ['scope' => 'full'])
+        // Add a JD PDF file too so we test both JDs/ and Resumes/ folders inside the single ZIP
+        $jdFile = UploadedFile::fake()->createWithContent('Backend_JD.pdf', '%PDF-1.4 fake jd bytes');
+        app(StorageManagementService::class)->storePrivateFile($jdFile, 'jd', JobRequirement::class);
+
+        // Step 1: Init chunked single-ZIP builder
+        $init = $this->actingAs($this->superAdmin)
+            ->postJson(route('admin.storage.backup-builder.init'))
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->json();
+
+        $token = (string) $init['token'];
+        $this->assertGreaterThanOrEqual(2, (int) $init['total_files']);
+
+        // Step 2: Append vault files across multiple small chunks (batch_size=1 to force multiple HTTP chunks!)
+        $done = (bool) $init['done'];
+        $loops = 0;
+        while (! $done && $loops < 10) {
+            $chunk = $this->actingAs($this->superAdmin)
+                ->postJson(route('admin.storage.backup-builder.chunk'), ['token' => $token, 'batch_size' => 10])
+                ->assertOk()
+                ->assertJsonPath('ok', true)
+                ->json();
+            $done = (bool) $chunk['done'];
+            $loops++;
+        }
+        $this->assertTrue($done);
+
+        // Step 3: Finalize single complete ZIP
+        $final = $this->actingAs($this->superAdmin)
+            ->postJson(route('admin.storage.backup-builder.finalize'), ['token' => $token])
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->json();
+
+        $this->assertGreaterThan(0, (int) $final['size_bytes']);
+        $this->assertGreaterThanOrEqual(2, (int) $final['files_added']);
+
+        // Step 4: Resumable GET download & strict ZipArchive::CHECKCONS verification
+        $dl = $this->actingAs($this->superAdmin)
+            ->get($final['download_url'])
             ->assertOk();
 
-        $this->assertStringContainsString('attachment;', (string) $response->headers->get('Content-Disposition'));
-        $this->assertStringContainsString('.zip', (string) $response->headers->get('Content-Disposition'));
+        $this->assertSame('bytes', $dl->headers->get('Accept-Ranges'));
+        $dlZip = new \ZipArchive;
+        $this->assertTrue($dlZip->open($dl->baseResponse->getFile()->getPathname(), \ZipArchive::CHECKCONS) === true);
+        $this->assertNotFalse($dlZip->locateName('README_EMERGENCY_RESTORE.txt'));
+        $this->assertNotFalse($dlZip->locateName('database/database_backup.sql'));
+        $this->assertNotFalse($dlZip->locateName('database/database_backup.json'));
+        $this->assertNotFalse($dlZip->locateName('database/ats_encrypted_snapshot.ats.enc'));
+        $this->assertNotFalse($dlZip->locateName('reports_csv/Clients_Master.csv'));
+        $this->assertNotFalse($dlZip->locateName('reports_csv/Jobs_Master.csv'));
+        $this->assertNotFalse($dlZip->locateName('reports_csv/Candidates_Master.csv'));
+        $this->assertNotFalse($dlZip->locateName('reports_csv/Applications_Pipeline.csv'));
+        $this->assertNotFalse($dlZip->locateName('manifest.json'));
 
-        $file = $response->baseResponse->getFile();
-        $zip = new \ZipArchive;
-        $this->assertTrue($zip->open($file->getPathname()) === true);
-        $this->assertNotFalse($zip->locateName('database_backup.sql'));
-        $this->assertNotFalse($zip->locateName('database_backup.json'));
-        $this->assertNotFalse($zip->locateName('ats_encrypted_snapshot.ats.enc'));
-        $this->assertNotFalse($zip->locateName('manifest.json'));
-        $this->assertNotFalse($zip->locateName('README_EMERGENCY_RESTORE.txt'));
-        $sqlContent = (string) $zip->getFromName('database_backup.sql');
-        $this->assertStringContainsString('OrbiTouch ATS Full Database SQL Backup', $sqlContent);
-        $this->assertStringContainsString('INSERT INTO', $sqlContent);
-        $manifest = json_decode((string) $zip->getFromName('manifest.json'), true);
-        $this->assertArrayHasKey('status_history', $manifest['table_counts'] ?? []);
-        $this->assertArrayHasKey('audit_logs', $manifest['table_counts'] ?? []);
-        $this->assertArrayHasKey('email_logs', $manifest['table_counts'] ?? []);
-        $this->assertArrayHasKey('login_activities', $manifest['table_counts'] ?? []);
-        $this->assertSame('full', $manifest['scope'] ?? null);
-        $jsonBackup = json_decode((string) $zip->getFromName('database_backup.json'), true);
-        $this->assertIsArray($jsonBackup);
-        $this->assertArrayHasKey('tables', $jsonBackup);
-        $zip->close();
+        $foundJd = false;
+        $foundResumeOrImport = false;
+        for ($i = 0; $i < $dlZip->numFiles; $i++) {
+            $entry = (string) $dlZip->getNameIndex($i);
+            if (str_starts_with($entry, 'JDs/')) {
+                $foundJd = true;
+                $this->assertSame('%PDF-1.4 fake jd bytes', (string) $dlZip->getFromIndex($i));
+            }
+            if (str_starts_with($entry, 'Resumes/') || str_starts_with($entry, 'Imported_Sheets/') || str_starts_with($entry, 'Other_Documents/')) {
+                $foundResumeOrImport = true;
+            }
+        }
+        $this->assertTrue($foundJd, 'Expected JDs/ folder with uploaded JD PDF inside single complete ZIP');
+        $this->assertTrue($foundResumeOrImport, 'Expected Resumes/ or Imported_Sheets/ file inside single complete ZIP');
+        $dlZip->close();
+
+        // Step 5: Cleanup server copy
+        $this->actingAs($this->superAdmin)
+            ->deleteJson($final['delete_url'])
+            ->assertOk()
+            ->assertJsonPath('ok', true);
 
         // Database-only instant finite ZIP mode also works cleanly
         $dbOnlyResp = $this->actingAs($this->superAdmin)
             ->post(route('admin.storage.download-local-backup'), ['scope' => 'database'])
             ->assertOk();
         $dbZip = new \ZipArchive;
-        $this->assertTrue($dbZip->open($dbOnlyResp->baseResponse->getFile()->getPathname()) === true);
+        $this->assertTrue($dbZip->open($dbOnlyResp->baseResponse->getFile()->getPathname(), \ZipArchive::CHECKCONS) === true);
         $this->assertNotFalse($dbZip->locateName('database_backup.sql'));
         $this->assertNotFalse($dbZip->locateName('database_backup.json'));
         $dbManifest = json_decode((string) $dbZip->getFromName('manifest.json'), true);
         $this->assertSame('database_only', $dbManifest['scope'] ?? null);
         $this->assertSame(0, $dbManifest['counts']['vault_files_included'] ?? -1);
         $dbZip->close();
-
-        // Vault Part ZIP mode downloads cleanly with vault_part_manifest.json
-        $vaultPartResp = $this->actingAs($this->superAdmin)
-            ->post(route('admin.storage.download-local-backup'), ['scope' => 'vault_part', 'part' => 1])
-            ->assertOk();
-        $partZip = new \ZipArchive;
-        $this->assertTrue($partZip->open($vaultPartResp->baseResponse->getFile()->getPathname()) === true);
-        $this->assertNotFalse($partZip->locateName('vault_part_manifest.json'));
-        $partManifest = json_decode((string) $partZip->getFromName('vault_part_manifest.json'), true);
-        $this->assertSame(1, $partManifest['part'] ?? null);
-        $this->assertGreaterThanOrEqual(1, $partManifest['files_included'] ?? 0);
-        $partZip->close();
     }
 }

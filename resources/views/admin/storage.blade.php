@@ -8,65 +8,144 @@
     $fmt = fn(int $b) => $b >= 1073741824 ? number_format($b / 1073741824, 2).' GB' : ($b >= 1048576 ? number_format($b / 1048576, 2).' MB' : number_format($b / 1024, 1).' KB');
 @endphp
 
-<!-- Emergency Local Computer Backup Card (Downloads Finite Hostinger-Safe ZIPs Directly to Admin's Computer) -->
-<div class="mb-6 rounded-xl border border-emerald-200 bg-gradient-to-r from-emerald-50/80 via-white to-sky-50/60 p-5 text-xs shadow-2xs space-y-4">
+<!-- Emergency Local Computer Backup Card (1-Click Single Complete ZIP Builder with Live Progress + Resumable GET Download) -->
+<div x-data="{
+        building: false,
+        progress: 0,
+        statusText: '',
+        errorText: '',
+        ready: null,
+        csrf: document.querySelector('meta[name=csrf-token]')?.content || '{{ csrf_token() }}',
+        async postJson(url, payload = {}) {
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': this.csrf,
+                },
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.ok === false) {
+                throw new Error(data.message || ('Server returned HTTP ' + res.status));
+            }
+            return data;
+        },
+        async buildCompleteZip() {
+            if (this.building) return;
+            this.building = true;
+            this.errorText = '';
+            this.ready = null;
+            this.progress = 5;
+            this.statusText = 'Step 1/3: Exporting complete ATS database (46 tables SQL + JSON + Excel CSVs)...';
+            try {
+                const initData = await this.postJson('{{ route('admin.storage.backup-builder.init') }}');
+                const token = initData.token;
+                const totalFiles = Number(initData.total_files || 0);
+                let processed = 0;
+                let done = Boolean(initData.done);
+                this.progress = totalFiles > 0 ? 15 : 85;
+
+                while (!done) {
+                    this.statusText = `Step 2/3: Packing all JDs, Resumes & Documents (${processed} / ${totalFiles} files)...`;
+                    const chunk = await this.postJson('{{ route('admin.storage.backup-builder.chunk') }}', { token, batch_size: 55 });
+                    processed = Number(chunk.processed_files || 0);
+                    done = Boolean(chunk.done);
+                    const ratio = totalFiles > 0 ? (processed / totalFiles) : 1;
+                    this.progress = Math.min(92, Math.round(15 + (ratio * 77)));
+                }
+
+                this.statusText = 'Step 3/3: Finalizing single ZIP folder & SHA-256 checksums...';
+                this.progress = 96;
+                const finalData = await this.postJson('{{ route('admin.storage.backup-builder.finalize') }}', { token });
+                this.progress = 100;
+                this.ready = finalData;
+                this.statusText = `✅ Complete ATS Backup ZIP Ready (${finalData.size_formatted} · ${finalData.tables_count} DB tables · ${finalData.files_added} files). Starting download...`;
+
+                // Auto-start resumable GET download into laptop Downloads folder
+                const a = document.createElement('a');
+                a.href = finalData.download_url;
+                a.download = finalData.filename || 'OrbiTouch_ATS_Complete_Backup.zip';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+            } catch (err) {
+                this.errorText = err.message || 'Backup build failed. Please try again.';
+            } finally {
+                this.building = false;
+            }
+        },
+        async deleteTempZip() {
+            if (!this.ready?.delete_url) return;
+            await fetch(this.ready.delete_url, {
+                method: 'DELETE',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf },
+            }).catch(() => {});
+            this.ready = null;
+            this.statusText = 'Temporary ZIP copy cleaned from server.';
+            this.progress = 0;
+        }
+    }"
+    class="mb-6 rounded-xl border border-emerald-200 bg-gradient-to-r from-emerald-50/80 via-white to-sky-50/60 p-5 text-xs shadow-2xs space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-4">
         <div class="max-w-2xl">
             <div class="flex items-center gap-2">
                 <span class="inline-flex size-6 items-center justify-center rounded-full bg-emerald-600 text-xs font-bold text-white">💾</span>
-                <h2 class="text-sm font-bold text-slate-900">Emergency Local Computer Backup</h2>
-                <span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">Offline Safe Copy</span>
+                <h2 class="text-sm font-bold text-slate-900">Complete ATS Emergency Backup (1 Single ZIP Folder)</h2>
+                <span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">DB + All JDs + All Candidates + All Resumes</span>
             </div>
             <p class="mt-1 text-slate-600">
-                Download your <strong>complete ATS database (.sql + .json + encrypted snapshot — all 46 tables)</strong> in 1 second, plus download all stored resumes, JDs &amp; Excel sheets below in fast ~40 MB ZIP parts (zero timeout).
+                Builds <strong>ONE complete proper ZIP folder</strong> on your laptop containing: <strong>Full 46-Table Database</strong> (<code>database_backup.sql</code> + <code>.json</code> + encrypted snapshot), Excel-ready <strong>Clients / Jobs / Candidates / Pipeline CSVs</strong>, plus organized folders for <strong>all JDs</strong>, <strong>all Candidate Resumes</strong> (named with Candidate Name &amp; Code), and imported sheets — with zero timeout!
             </p>
         </div>
         <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button"
+                    @click="buildCompleteZip()"
+                    :disabled="building"
+                    class="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60">
+                <span x-text="building ? '⏳ Building Complete ZIP...' : '📦 Build & Download Complete ATS Backup (.zip)'"></span>
+            </button>
             <form method="POST" action="{{ route('admin.storage.download-local-backup') }}" data-allow-repeat="true" class="shrink-0">
                 @csrf
                 <input type="hidden" name="scope" value="database">
                 <button type="submit"
-                        class="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700">
-                    <span>⬇ Download Complete Database (.sql + .json .zip)</span>
+                        class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-4 py-2.5 text-xs font-bold text-emerald-800 shadow-2xs transition hover:bg-emerald-50">
+                    <span>🗄️ Database Only (.zip)</span>
                 </button>
             </form>
-            @if(count($vaultBackupParts ?? []) <= 1)
-                <form method="POST" action="{{ route('admin.storage.download-local-backup') }}" data-allow-repeat="true" class="shrink-0">
-                    @csrf
-                    <input type="hidden" name="scope" value="full">
-                    <button type="submit"
-                            class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-4 py-2.5 text-xs font-bold text-emerald-800 shadow-2xs transition hover:bg-emerald-50">
-                        <span>📦 Download Full Backup to My Computer (.zip)</span>
-                    </button>
-                </form>
-            @endif
         </div>
     </div>
 
-    @if(!empty($vaultBackupParts))
-        <div class="rounded-lg border border-emerald-200/80 bg-white/90 p-3.5">
-            <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                <div class="font-bold text-slate-800">
-                    📁 Stored Resumes, JDs &amp; Documents ({{ count($vaultBackupParts) }} fast ZIP {{ \Illuminate\Support\Str::plural('part', count($vaultBackupParts)) }})
-                </div>
-                <span class="text-[11px] text-slate-500">Split into ~40 MB parts so Hostinger never times out</span>
+    {{-- Live Progress Bar --}}
+    <div x-show="building || progress > 0" x-cloak class="space-y-2 rounded-lg border border-emerald-200 bg-white p-3.5">
+        <div class="flex items-center justify-between text-[11px] font-semibold text-slate-700">
+            <span x-text="statusText"></span>
+            <span class="tabular-nums font-bold text-emerald-700" x-text="progress + '%'"></span>
+        </div>
+        <div class="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+            <div class="h-full rounded-full bg-emerald-600 transition-all duration-300" :style="'width: ' + progress + '%'"></div>
+        </div>
+        <div x-show="ready" x-cloak class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+            <div class="text-[11px] text-slate-600">
+                Ready File: <strong class="text-slate-900" x-text="ready?.filename"></strong>
+                (<span x-text="ready?.size_formatted"></span> · <span x-text="ready?.tables_count"></span> DB tables · <span x-text="ready?.files_added"></span> JDs &amp; Resumes)
             </div>
-            <div class="flex flex-wrap gap-2">
-                @foreach($vaultBackupParts as $vp)
-                    <form method="POST" action="{{ route('admin.storage.download-local-backup') }}" data-allow-repeat="true">
-                        @csrf
-                        <input type="hidden" name="scope" value="vault_part">
-                        <input type="hidden" name="part" value="{{ $vp['part'] }}">
-                        <button type="submit"
-                                class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-800 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-900">
-                            <span>⬇ Part {{ $vp['part'] }}/{{ count($vaultBackupParts) }}</span>
-                            <span class="text-slate-500">({{ $vp['count'] }} files · {{ $vp['size_formatted'] }})</span>
-                        </button>
-                    </form>
-                @endforeach
+            <div class="flex items-center gap-2">
+                <a :href="ready?.download_url"
+                   :download="ready?.filename"
+                   class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700">
+                    ⬇ Download Ready ZIP (<span x-text="ready?.size_formatted"></span>)
+                </a>
+                <button type="button" @click="deleteTempZip()"
+                        class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">
+                    🗑️ Clear Server Copy
+                </button>
             </div>
         </div>
-    @endif
+    </div>
+
+    <p x-show="errorText" x-cloak x-text="errorText" class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800"></p>
 </div>
 
 <!-- Strict File Upload Filter & Quota Guardrails Panel -->

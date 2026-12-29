@@ -36,6 +36,42 @@ class StreamingZipWriter
     }
 
     /**
+     * Resume appending to an already-started ZIP file stream across sequential HTTP requests.
+     *
+     * @param  resource  $outputStream
+     * @param  array{offset: int, entry_count: int, central_directory_b64: array<int, string>}  $state
+     */
+    public static function resume($outputStream, array $state): self
+    {
+        $writer = new self($outputStream);
+        $writer->offset = (int) ($state['offset'] ?? 0);
+        $writer->entryCount = (int) ($state['entry_count'] ?? 0);
+        $writer->centralDirectory = array_map(
+            static fn (string $b64): string => base64_decode($b64, true) ?: '',
+            is_array($state['central_directory_b64'] ?? null) ? $state['central_directory_b64'] : []
+        );
+
+        return $writer;
+    }
+
+    /**
+     * Export internal ZIP offsets & central directory state so the next HTTP chunk can append in O(1).
+     *
+     * @return array{offset: int, entry_count: int, central_directory_b64: array<int, string>}
+     */
+    public function exportState(): array
+    {
+        return [
+            'offset' => $this->offset,
+            'entry_count' => $this->entryCount,
+            'central_directory_b64' => array_map(
+                static fn (string $entry): string => base64_encode($entry),
+                $this->centralDirectory
+            ),
+        ];
+    }
+
+    /**
      * Add an in-memory string entry (uses DEFLATE compression when smaller, else STORE).
      */
     public function addFromString(string $entryName, string $data, ?int $timestamp = null): void

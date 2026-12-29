@@ -228,6 +228,11 @@ Route::middleware(['auth'])->group(function () {
             Route::post('/storage/limits', [AdministrationController::class, 'updateStorageLimits'])->name('storage.limits');
             Route::post('/storage/overflow', [AdministrationController::class, 'updateOverflowStorage'])->name('storage.overflow');
             Route::post('/storage/download-local-backup', [AdministrationController::class, 'downloadLocalBackup'])->name('storage.download-local-backup');
+            Route::post('/storage/backup-builder/init', [AdministrationController::class, 'initCompleteBackup'])->name('storage.backup-builder.init');
+            Route::post('/storage/backup-builder/chunk', [AdministrationController::class, 'appendCompleteBackupChunk'])->name('storage.backup-builder.chunk');
+            Route::post('/storage/backup-builder/finalize', [AdministrationController::class, 'finalizeCompleteBackup'])->name('storage.backup-builder.finalize');
+            Route::get('/storage/backup-builder/download/{token}', [AdministrationController::class, 'downloadCompleteBackup'])->name('storage.backup-builder.download');
+            Route::delete('/storage/backup-builder/{token}', [AdministrationController::class, 'deleteCompleteBackup'])->name('storage.backup-builder.delete');
 
             Route::get('/backups', [AdministrationController::class, 'backups'])->name('backups');
             Route::post('/backups/run', [AdministrationController::class, 'runBackup'])->name('backups.run');

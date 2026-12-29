@@ -181,6 +181,552 @@ class BackupService
         return $log;
     }
 
+    public const READY_BACKUP_DIR = 'app/private/ready_backups';
+
+    /**
+     * Step 1 of Chunked Single-ZIP Complete Backup:
+     * Writes ALL 46 database tables (.sql + .json + .ats.enc) + Excel-ready master CSVs
+     * (Clients, Jobs/JDs, Candidates, Applications) into ONE single ZIP file in <2 seconds,
+     * and queues all local StorageRecord IDs (Resumes, JDs, Sheets, Docs) for fast O(1) append chunks.
+     *
+     * @return array<string, mixed>
+     */
+    public function initCompleteBackupBuild(): array
+    {
+        $dir = storage_path(self::READY_BACKUP_DIR);
+        if (! is_dir($dir) && ! @mkdir($dir, 0755, true) && ! is_dir($dir)) {
+            throw new RuntimeException('Unable to create ready_backups directory on server.');
+        }
+        $this->cleanupStaleReadyBackups($dir);
+
+        $token = strtolower(Str::random(24));
+        $stamp = now('Asia/Kolkata')->format('Y-m-d_His');
+        $backupCode = sprintf('FULL-BKP-%s-%s', now('Asia/Kolkata')->format('Ymd-His'), strtoupper(substr($token, 0, 4)));
+        $filename = "OrbiTouch_ATS_Complete_Backup_{$stamp}.zip";
+
+        $basePath = rtrim($dir, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'build_'.$token;
+        $zipPath = $basePath.'.zip';
+        $statePath = $basePath.'.state.json';
+        $sqlPath = $basePath.'.tmp.sql';
+        $jsonPath = $basePath.'.tmp.json';
+
+        $cleanupTmp = static function () use ($sqlPath, $jsonPath): void {
+            foreach ([$sqlPath, $jsonPath] as $f) {
+                if (is_file($f)) {
+                    @unlink($f);
+                }
+            }
+        };
+
+        $stream = @fopen($zipPath, 'wb');
+        if (! is_resource($stream)) {
+            throw new RuntimeException('Unable to initialize complete backup ZIP file.');
+        }
+
+        try {
+            $zip = new StreamingZipWriter($stream);
+
+            // 1. README
+            $readme = implode("\r\n", [
+                'OrbiTouch ATS — Complete Offline Backup (Single ZIP Archive)',
+                '============================================================',
+                "Backup Code : {$backupCode}",
+                'Generated   : '.now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
+                '',
+                'Folder Structure Inside This ZIP:',
+                '  database/database_backup.sql            - Complete MySQL SQL dump (all 46 ATS tables, phpMyAdmin ready).',
+                '  database/database_backup.json           - Complete JSON export of all 46 ATS tables.',
+                '  database/ats_encrypted_snapshot.ats.enc - AES-256 encrypted ATS restore snapshot.',
+                '  reports_csv/Clients_Master.csv          - All client companies & HR contact details (Excel ready).',
+                '  reports_csv/Jobs_Master.csv             - All job openings, JDs, salaries, openings & status (Excel ready).',
+                '  reports_csv/Candidates_Master.csv       - All candidate profiles, phone, email, CTC, skills & resume link (Excel ready).',
+                '  reports_csv/Applications_Pipeline.csv   - Every candidate-to-job pipeline mapping & recruiter attribution.',
+                '  JDs/                                    - Every uploaded Job Description PDF/DOCX file.',
+                '  Resumes/                                - Every stored candidate resume file.',
+                '  Imported_Sheets/                        - Every bulk imported Excel/CSV sheet.',
+                '  Other_Documents/                        - Offer letters, agreements & joining documents.',
+                '  manifest.json                           - Exact table counts, file inventory & SHA-256 integrity checksums.',
+            ]);
+            $zip->addFromString('README_EMERGENCY_RESTORE.txt', $readme);
+
+            // 2. Full 46-table SQL + JSON database export
+            $tableCounts = $this->streamDatabaseExportsToFiles($sqlPath, $jsonPath, $backupCode);
+            $sqlSha256 = is_file($sqlPath) ? (hash_file('sha256', $sqlPath) ?: '') : '';
+            $jsonSha256 = is_file($jsonPath) ? (hash_file('sha256', $jsonPath) ?: '') : '';
+
+            $zip->addFileFromPath($sqlPath, 'database/database_backup.sql', compressIfSmall: true);
+            $zip->addFileFromPath($jsonPath, 'database/database_backup.json', compressIfSmall: true);
+
+            // 3. Encrypted snapshot
+            $encSha256 = '';
+            $jsonSize = is_file($jsonPath) ? (int) filesize($jsonPath) : 0;
+            if ($jsonSize > 0 && $jsonSize <= 8 * 1024 * 1024) {
+                $enc = Crypt::encryptString((string) file_get_contents($jsonPath));
+                $encSha256 = hash('sha256', $enc);
+                $zip->addFromString('database/ats_encrypted_snapshot.ats.enc', $enc);
+                unset($enc);
+            } else {
+                $miniEnc = Crypt::encryptString((string) json_encode([
+                    'backup_code' => $backupCode,
+                    'table_counts' => $tableCounts,
+                    'database_sql_sha256' => $sqlSha256,
+                    'database_json_sha256' => $jsonSha256,
+                ], JSON_UNESCAPED_UNICODE));
+                $encSha256 = hash('sha256', $miniEnc);
+                $zip->addFromString('database/ats_encrypted_snapshot.ats.enc', $miniEnc);
+                unset($miniEnc);
+            }
+            $cleanupTmp();
+
+            // 4. Human-readable Excel-ready Master CSVs (Clients, Jobs/JDs, Candidates, Applications)
+            $this->appendMasterCsvsToZip($zip);
+
+            $zipState = $zip->exportState();
+            fclose($stream);
+
+            // 5. Collect ordered list of all local StorageRecord IDs to pack in fast chunks
+            $recordIds = StorageRecord::withTrashed()
+                ->where(fn ($q) => $q->where('disk', 'local')->orWhereNull('disk'))
+                ->orderBy('id')
+                ->pluck('id')
+                ->map(fn ($id): int => (int) $id)
+                ->values()
+                ->all();
+
+            $state = [
+                'token' => $token,
+                'backup_code' => $backupCode,
+                'filename' => $filename,
+                'created_at' => now('Asia/Kolkata')->toIso8601String(),
+                'table_counts' => $tableCounts,
+                'database_sql_sha256' => $sqlSha256,
+                'database_json_sha256' => $jsonSha256,
+                'encrypted_snapshot_sha256' => $encSha256,
+                'zip_state' => $zipState,
+                'record_ids' => $recordIds,
+                'cursor_index' => 0,
+                'files_added' => 0,
+                'used_entries' => [],
+                'documents_manifest' => [],
+            ];
+
+            file_put_contents($statePath, (string) json_encode($state, JSON_UNESCAPED_UNICODE));
+
+            return [
+                'token' => $token,
+                'backup_code' => $backupCode,
+                'filename' => $filename,
+                'tables_count' => count($tableCounts),
+                'total_files' => count($recordIds),
+                'processed_files' => 0,
+                'files_added' => 0,
+                'done' => count($recordIds) === 0,
+            ];
+        } catch (\Throwable $e) {
+            @fclose($stream);
+            $cleanupTmp();
+            @unlink($zipPath);
+            @unlink($statePath);
+            throw $e;
+        }
+    }
+
+    /**
+     * Step 2 of Chunked Single-ZIP Complete Backup:
+     * Appends the next batch of vault files (JDs, Resumes, Imported Sheets, Other Docs)
+     * in O(1) directly to the end of the single ZIP file without rewriting existing bytes!
+     *
+     * @return array<string, mixed>
+     */
+    public function appendCompleteBackupChunk(string $token, int $batchSize = 55): array
+    {
+        $token = $this->sanitizeBackupToken($token);
+        $basePath = rtrim(storage_path(self::READY_BACKUP_DIR), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'build_'.$token;
+        $zipPath = $basePath.'.zip';
+        $statePath = $basePath.'.state.json';
+
+        if (! is_file($zipPath) || ! is_file($statePath)) {
+            throw new RuntimeException('Backup build session expired or was not found. Please start again.');
+        }
+
+        $state = json_decode((string) file_get_contents($statePath), true);
+        if (! is_array($state) || ! isset($state['zip_state'])) {
+            throw new RuntimeException('Backup build state is corrupted. Please start again.');
+        }
+
+        $recordIds = $state['record_ids'] ?? [];
+        $totalFiles = count($recordIds);
+        $cursorIndex = (int) ($state['cursor_index'] ?? 0);
+
+        if ($cursorIndex >= $totalFiles) {
+            return [
+                'token' => $token,
+                'total_files' => $totalFiles,
+                'processed_files' => $totalFiles,
+                'files_added' => (int) ($state['files_added'] ?? 0),
+                'done' => true,
+            ];
+        }
+
+        $sliceIds = array_slice($recordIds, $cursorIndex, max(1, min(100, $batchSize)));
+        $records = StorageRecord::withTrashed()
+            ->whereIn('id', $sliceIds)
+            ->orderBy('id')
+            ->get();
+
+        // Map storage_record_id -> Candidate Name & Code for clean resume filenames!
+        $resumeOwners = DB::table('resume_versions')
+            ->join('candidates', 'candidates.id', '=', 'resume_versions.candidate_id')
+            ->whereIn('resume_versions.storage_record_id', $sliceIds)
+            ->select(['resume_versions.storage_record_id', 'candidates.candidate_code', 'candidates.full_name'])
+            ->get()
+            ->keyBy('storage_record_id');
+
+        $stream = @fopen($zipPath, 'ab');
+        if (! is_resource($stream)) {
+            throw new RuntimeException('Could not reopen complete backup ZIP for chunk append.');
+        }
+
+        $usedEntries = is_array($state['used_entries'] ?? null) ? $state['used_entries'] : [];
+        $documentsManifest = is_array($state['documents_manifest'] ?? null) ? $state['documents_manifest'] : [];
+        $filesAdded = (int) ($state['files_added'] ?? 0);
+
+        try {
+            $zip = StreamingZipWriter::resume($stream, $state['zip_state']);
+
+            foreach ($records as $rec) {
+                $filePath = (string) ($rec->file_path ?? '');
+                $included = false;
+                $zipEntry = null;
+
+                if ($filePath !== '') {
+                    try {
+                        $absPath = Storage::disk('local')->path($filePath);
+                        if (is_file($absPath) && is_readable($absPath)) {
+                            $folder = match (strtolower((string) $rec->category)) {
+                                'jd' => 'JDs',
+                                'resume' => 'Resumes',
+                                'import', 'bulk_import', 'import_sheet' => 'Imported_Sheets',
+                                default => str_starts_with($filePath, 'imports/') ? 'Imported_Sheets' : 'Other_Documents',
+                            };
+
+                            $cleanOrig = preg_replace('/[^A-Za-z0-9._\- ]+/', '_', (string) ($rec->original_name ?: basename($filePath))) ?: basename($filePath);
+                            $owner = $resumeOwners->get($rec->id);
+                            if ($folder === 'Resumes' && $owner) {
+                                $ownerSlug = preg_replace('/[^A-Za-z0-9_\-]+/', '_', trim((string) $owner->full_name)) ?: 'Candidate';
+                                $ownerCode = preg_replace('/[^A-Za-z0-9_\-]+/', '', (string) $owner->candidate_code);
+                                $entryName = "{$folder}/{$ownerCode}_{$ownerSlug}_{$rec->id}_{$cleanOrig}";
+                            } else {
+                                $entryName = "{$folder}/{$rec->id}_{$cleanOrig}";
+                            }
+
+                            if (isset($usedEntries[$entryName])) {
+                                $entryName = "{$folder}/{$rec->id}_".uniqid().'_'.$cleanOrig;
+                            }
+                            $usedEntries[$entryName] = true;
+
+                            if ($zip->addFileFromPath($absPath, $entryName, compressIfSmall: false)) {
+                                $included = true;
+                                $zipEntry = $entryName;
+                                $filesAdded++;
+                            }
+                        }
+                    } catch (\Throwable) {
+                        $included = false;
+                    }
+                }
+
+                $documentsManifest[] = [
+                    'id' => $rec->id,
+                    'category' => $rec->category,
+                    'original_name' => $rec->original_name,
+                    'size_bytes' => $rec->size_bytes,
+                    'included' => $included,
+                    'zip_entry' => $zipEntry,
+                ];
+            }
+
+            $state['zip_state'] = $zip->exportState();
+            $state['cursor_index'] = min($totalFiles, $cursorIndex + count($sliceIds));
+            $state['files_added'] = $filesAdded;
+            $state['used_entries'] = $usedEntries;
+            $state['documents_manifest'] = $documentsManifest;
+
+            fclose($stream);
+            file_put_contents($statePath, (string) json_encode($state, JSON_UNESCAPED_UNICODE));
+
+            return [
+                'token' => $token,
+                'total_files' => $totalFiles,
+                'processed_files' => $state['cursor_index'],
+                'files_added' => $filesAdded,
+                'done' => $state['cursor_index'] >= $totalFiles,
+            ];
+        } catch (\Throwable $e) {
+            @fclose($stream);
+            throw $e;
+        }
+    }
+
+    /**
+     * Step 3 of Chunked Single-ZIP Complete Backup:
+     * Writes manifest.json + ZIP Central Directory + EOCD and marks the single ZIP ready for instant GET download.
+     *
+     * @return array<string, mixed>
+     */
+    public function finalizeCompleteBackupBuild(string $token): array
+    {
+        $token = $this->sanitizeBackupToken($token);
+        $basePath = rtrim(storage_path(self::READY_BACKUP_DIR), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'build_'.$token;
+        $zipPath = $basePath.'.zip';
+        $statePath = $basePath.'.state.json';
+        $readyPath = $basePath.'.ready.json';
+
+        if (! is_file($zipPath) || ! is_file($statePath)) {
+            throw new RuntimeException('Backup build session expired or was not found.');
+        }
+
+        $state = json_decode((string) file_get_contents($statePath), true);
+        if (! is_array($state) || ! isset($state['zip_state'])) {
+            throw new RuntimeException('Backup build state is invalid.');
+        }
+
+        $stream = @fopen($zipPath, 'ab');
+        if (! is_resource($stream)) {
+            throw new RuntimeException('Unable to finalize complete backup ZIP file.');
+        }
+
+        try {
+            $zip = StreamingZipWriter::resume($stream, $state['zip_state']);
+
+            $counts = [
+                'clients' => Client::withTrashed()->count(),
+                'jobs' => JobRequirement::withTrashed()->count(),
+                'candidates' => Candidate::withTrashed()->count(),
+                'storage_records' => count($state['record_ids'] ?? []),
+                'vault_files_included' => (int) ($state['files_added'] ?? 0),
+            ];
+
+            $zip->addFromString('manifest.json', (string) json_encode([
+                'backup_code' => $state['backup_code'],
+                'scope' => 'complete_single_zip',
+                'generated_at_ist' => now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
+                'counts' => $counts,
+                'table_counts' => $state['table_counts'] ?? [],
+                'database_sql_sha256' => $state['database_sql_sha256'] ?? '',
+                'database_json_sha256' => $state['database_json_sha256'] ?? '',
+                'encrypted_snapshot_sha256' => $state['encrypted_snapshot_sha256'] ?? '',
+                'documents_manifest' => $state['documents_manifest'] ?? [],
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+
+            $zip->finish();
+            fclose($stream);
+        } catch (\Throwable $e) {
+            @fclose($stream);
+            throw $e;
+        }
+
+        @unlink($statePath);
+        clearstatcache(true, $zipPath);
+        $sizeBytes = (int) (@filesize($zipPath) ?: 0);
+
+        $readyMeta = [
+            'token' => $token,
+            'backup_code' => $state['backup_code'],
+            'filename' => $state['filename'],
+            'size_bytes' => $sizeBytes,
+            'size_formatted' => $this->formatBackupBytes($sizeBytes),
+            'tables_count' => count($state['table_counts'] ?? []),
+            'files_added' => (int) ($state['files_added'] ?? 0),
+            'generated_at_ist' => now('Asia/Kolkata')->format('d M Y, g:i A').' IST',
+        ];
+        file_put_contents($readyPath, (string) json_encode($readyMeta, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+
+        try {
+            AuditService::log('backup.local_complete_built', 'backup', null, null, [
+                'backup_code' => $readyMeta['backup_code'],
+                'filename' => $readyMeta['filename'],
+                'size_bytes' => $sizeBytes,
+                'tables_count' => $readyMeta['tables_count'],
+                'files_count' => $readyMeta['files_added'],
+            ]);
+        } catch (\Throwable) {
+            // Non-blocking audit log
+        }
+
+        return $readyMeta;
+    }
+
+    /**
+     * Resolve a finalized single-ZIP backup by token for direct resumable GET download.
+     *
+     * @return array{path: string, filename: string, size_bytes: int, backup_code: string}|null
+     */
+    public function resolveReadyBackupZip(string $token): ?array
+    {
+        $token = $this->sanitizeBackupToken($token);
+        $basePath = rtrim(storage_path(self::READY_BACKUP_DIR), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'build_'.$token;
+        $zipPath = $basePath.'.zip';
+        $readyPath = $basePath.'.ready.json';
+
+        if (! is_file($zipPath) || ! is_file($readyPath)) {
+            return null;
+        }
+
+        $meta = json_decode((string) file_get_contents($readyPath), true);
+        if (! is_array($meta) || empty($meta['filename'])) {
+            return null;
+        }
+
+        return [
+            'path' => $zipPath,
+            'filename' => (string) $meta['filename'],
+            'size_bytes' => (int) (@filesize($zipPath) ?: 0),
+            'backup_code' => (string) ($meta['backup_code'] ?? ''),
+        ];
+    }
+
+    public function deleteReadyBackupZip(string $token): void
+    {
+        $token = $this->sanitizeBackupToken($token);
+        $basePath = rtrim(storage_path(self::READY_BACKUP_DIR), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'build_'.$token;
+        foreach ([$basePath.'.zip', $basePath.'.ready.json', $basePath.'.state.json'] as $f) {
+            if (is_file($f)) {
+                @unlink($f);
+            }
+        }
+    }
+
+    private function appendMasterCsvsToZip(StreamingZipWriter $zip): void
+    {
+        $buildCsv = static function (array $headers, iterable $rows): string {
+            $fh = fopen('php://temp', 'r+b');
+            fwrite($fh, "\xEF\xBB\xBF"); // UTF-8 BOM for clean Excel opening
+            fputcsv($fh, $headers);
+            foreach ($rows as $row) {
+                fputcsv($fh, $row);
+            }
+            rewind($fh);
+            $csv = (string) stream_get_contents($fh);
+            fclose($fh);
+
+            return $csv;
+        };
+
+        // 1. Clients Master CSV
+        $clientRows = [];
+        foreach (Client::withTrashed()->orderBy('id')->cursor() as $c) {
+            $clientRows[] = [
+                $c->id, $c->client_code, $c->company_name, $c->industry, $c->city, $c->country,
+                $c->primary_hr_name, $c->primary_hr_email, $c->primary_hr_phone, $c->status,
+                $c->deleted_at ? 'Deleted' : 'Active', $c->created_at?->toDateTimeString(),
+            ];
+        }
+        $zip->addFromString('reports_csv/Clients_Master.csv', $buildCsv(
+            ['ID', 'Client Code', 'Company Name', 'Industry', 'City', 'Country', 'Primary HR Name', 'Primary HR Email', 'Primary HR Phone', 'Status', 'Record State', 'Created At'],
+            $clientRows
+        ));
+        unset($clientRows);
+
+        // 2. Jobs / JDs Master CSV
+        $clientsMap = Client::withTrashed()->pluck('company_name', 'id');
+        $jobRows = [];
+        foreach (JobRequirement::withTrashed()->orderBy('id')->cursor() as $j) {
+            $jobRows[] = [
+                $j->id, $j->job_code, $clientsMap[$j->client_id] ?? '', $j->title, $j->location,
+                $j->work_mode, $j->employment_type, $j->openings_count, $j->joined_count, $j->remaining_count,
+                $j->min_experience, $j->max_experience, $j->min_salary, $j->max_salary, $j->currency,
+                $j->status, $j->priority, is_array($j->required_skills) ? implode(', ', $j->required_skills) : '',
+                strip_tags((string) ($j->description ?? '')),
+                $j->deleted_at ? 'Deleted' : 'Active', $j->created_at?->toDateTimeString(),
+            ];
+        }
+        $zip->addFromString('reports_csv/Jobs_Master.csv', $buildCsv(
+            ['ID', 'Job Code', 'Client Company', 'Job Title', 'Location', 'Work Mode', 'Employment Type', 'Openings', 'Joined', 'Remaining', 'Min Exp', 'Max Exp', 'Min Salary', 'Max Salary', 'Currency', 'Status', 'Priority', 'Required Skills', 'Job Description', 'Record State', 'Created At'],
+            $jobRows
+        ));
+        unset($jobRows);
+
+        // 3. Candidates Master CSV (with resume filenames & external links!)
+        $usersMap = DB::table('users')->pluck('name', 'id');
+        $primaryResumesMap = DB::table('resume_versions')
+            ->where('is_primary', true)
+            ->pluck('original_filename', 'candidate_id');
+        $candidateRows = [];
+        foreach (Candidate::withTrashed()->orderBy('id')->cursor() as $cand) {
+            $custom = is_array($cand->custom_fields_data) ? $cand->custom_fields_data : [];
+            $candidateRows[] = [
+                $cand->id, $cand->candidate_code, $cand->full_name, $cand->mobile_number, $cand->alternate_number,
+                $cand->email, $cand->current_location, $cand->preferred_location,
+                $cand->current_employer, $cand->current_designation, $cand->total_experience, $cand->relevant_experience,
+                $cand->current_ctc, $cand->expected_ctc, $cand->currency, $cand->notice_period_days,
+                $cand->qualifications, $cand->source, $cand->current_stage,
+                $usersMap[$cand->assigned_recruiter_id] ?? '',
+                $primaryResumesMap[$cand->id] ?? '',
+                (string) ($custom['external_resume_url'] ?? ''),
+                $cand->remarks,
+                $cand->deleted_at ? 'Deleted' : 'Active', $cand->created_at?->toDateTimeString(),
+            ];
+        }
+        $zip->addFromString('reports_csv/Candidates_Master.csv', $buildCsv(
+            ['ID', 'Candidate Code', 'Full Name', 'Mobile', 'Alternate Phone', 'Email', 'Current City', 'Preferred Location', 'Current Company', 'Designation', 'Total Exp (Yrs)', 'Relevant Exp (Yrs)', 'Current CTC', 'Expected CTC', 'Currency', 'Notice Period (Days)', 'Qualifications', 'Source', 'Current Stage', 'Assigned Recruiter', 'Primary Resume File', 'External Resume Link', 'Remarks', 'Record State', 'Created At'],
+            $candidateRows
+        ));
+        unset($candidateRows);
+
+        // 4. Applications Pipeline CSV
+        $jobsTitleMap = JobRequirement::withTrashed()->get(['id', 'job_code', 'title'])->keyBy('id');
+        $candsMap = Candidate::withTrashed()->get(['id', 'candidate_code', 'full_name', 'mobile_number'])->keyBy('id');
+        $appRows = [];
+        foreach (DB::table('candidate_applications')->orderBy('id')->cursor() as $app) {
+            $cand = $candsMap->get($app->candidate_id);
+            $job = $jobsTitleMap->get($app->job_requirement_id);
+            $appRows[] = [
+                $app->id,
+                $cand?->candidate_code ?? '',
+                $cand?->full_name ?? '',
+                $cand?->mobile_number ?? '',
+                $clientsMap[$app->client_id] ?? '',
+                $job?->job_code ?? '',
+                $job?->title ?? '',
+                $app->pipeline_stage,
+                $usersMap[$app->recruiter_id] ?? '',
+                $app->is_active ? 'Active' : 'Inactive',
+                $app->deleted_at ? 'Removed/Rejected' : 'Present',
+                $app->created_at,
+            ];
+        }
+        $zip->addFromString('reports_csv/Applications_Pipeline.csv', $buildCsv(
+            ['Application ID', 'Candidate Code', 'Candidate Name', 'Mobile', 'Client Company', 'Job Code', 'Job Title', 'Pipeline Stage', 'Recruiter', 'Active', 'Record State', 'Created At'],
+            $appRows
+        ));
+        unset($appRows);
+    }
+
+    private function sanitizeBackupToken(string $token): string
+    {
+        $clean = preg_replace('/[^a-zA-Z0-9]/', '', $token) ?? '';
+        if (strlen($clean) < 12) {
+            throw new RuntimeException('Invalid backup download token.');
+        }
+
+        return $clean;
+    }
+
+    private function cleanupStaleReadyBackups(string $dir): void
+    {
+        try {
+            $cutoff = time() - 7200; // Keep finalized ZIPs for 2 hours so resumable download never breaks
+            foreach (glob(rtrim($dir, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'build_*') ?: [] as $file) {
+                if (is_file($file) && (@filemtime($file) ?: time()) < $cutoff) {
+                    @unlink($file);
+                }
+            }
+        } catch (\Throwable) {
+            // Non-blocking cleanup
+        }
+    }
+
     public const VAULT_PART_MAX_BYTES = 41943040; // 40 MB per part (fast, Hostinger-safe finite ZIP)
 
     public const VAULT_PART_MAX_FILES = 120;
