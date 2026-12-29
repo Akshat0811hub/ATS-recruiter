@@ -25,7 +25,7 @@
     $maxUploadBytesGlobal = $maxUploadKbGlobal * 1024;
     $maxUploadMbGlobal = round($maxUploadKbGlobal / 1024, 1);
 @endphp
-<body class="overflow-x-hidden bg-[#F4F6FB] font-sans text-slate-800 antialiased selection:bg-violet-100 selection:text-violet-900"
+<body class="overflow-x-clip bg-[#F4F6FB] font-sans text-slate-800 antialiased selection:bg-violet-100 selection:text-violet-900"
       data-max-upload-bytes="{{ $maxUploadBytesGlobal }}"
       data-max-upload-mb="{{ $maxUploadMbGlobal }}"
       data-allowed-extensions="pdf,doc,docx,rtf,txt,png,jpg,jpeg,csv,xlsx"
@@ -84,7 +84,7 @@
     }
 @endphp
 
-<div class="flex min-h-dvh w-full max-w-full flex-col overflow-x-hidden">
+<div class="flex min-h-dvh w-full max-w-full flex-col overflow-x-clip">
     <!-- Classy Royal Gradient Topbar (IntelloHire Muscle-Memory Layout) -->
     <header class="app-topbar sticky top-0 z-30 flex h-14 w-full items-center justify-between gap-2 bg-gradient-to-r from-[#4C1D95] via-[#5B21B6] to-[#4F46E5] px-3 text-white shadow-md sm:gap-3 sm:px-6">
         <div class="flex min-w-0 items-center gap-2 sm:gap-3">

@@ -10,6 +10,7 @@ use App\Models\CandidateSkill;
 use App\Models\Client;
 use App\Models\ImportExportLog;
 use App\Models\JobRequirement;
+use App\Models\Permission;
 use App\Models\ResumeVersion;
 use App\Models\SystemSetting;
 use App\Models\User;
@@ -938,6 +939,12 @@ class CandidateController extends Controller
     public function destroy(Request $request, Candidate $candidate)
     {
         $user = RecruitmentAccess::effectiveUser() ?? Auth::user();
+        abort_unless(
+            $user->isSuperAdmin() || $user->hasPermission(Permission::CANDIDATES_DELETE),
+            403,
+            'Only authorised administrators or managers with delete permission can delete candidates.'
+        );
+
         if (
             $user->isRecruiter()
             && (int) $candidate->assigned_recruiter_id !== (int) $user->id

@@ -93,6 +93,7 @@ class DatabaseSeeder extends Seeder
             'candidates.view' => ['View Candidate Master Database', 'candidates', ['super_admin', 'manager', 'team_leader', 'recruiter']],
             'candidates.create' => ['Create Candidate Profiles', 'candidates', ['super_admin', 'manager', 'team_leader', 'recruiter']],
             'candidates.update' => ['Update Candidate Profiles', 'candidates', ['super_admin', 'manager', 'team_leader', 'recruiter']],
+            'candidates.delete' => ['Delete Candidates Permanently', 'candidates', ['super_admin', 'manager']],
             'candidates.merge' => ['Merge Duplicate Candidates', 'candidates', ['super_admin', 'manager']],
             'candidates.import' => ['Bulk Import Candidates', 'candidates', ['super_admin', 'manager', 'team_leader']],
             'candidates.export' => ['Export Candidate Data', 'candidates', ['super_admin', 'manager']],

@@ -35,6 +35,7 @@ class AuthorizeRecruitmentAccess
             $name === 'candidates.export' => 'candidates.export',
             $name === 'candidates.import', $name === 'candidates.import-template', $name === 'candidates.import-undo', $name === 'candidates.import-sync-resumes' => 'candidates.import',
             $name === 'candidates.merge' => 'candidates.merge',
+            $name === 'candidates.destroy' => Permission::CANDIDATES_DELETE,
             str_starts_with($name, 'candidates.') => $request->isMethod('GET') ? 'candidates.view' : 'candidates.update',
             str_starts_with($name, 'tasks.') => 'tasks.manage',
             $name === 'applications.screening.store' => 'screening.perform',

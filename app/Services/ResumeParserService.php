@@ -427,30 +427,57 @@ class ResumeParserService
 
     private function extractEmail(string $text): ?string
     {
-        $label = '(?:(?:candidate|applicant|personal|primary)\h+)?e-?mail(?:\h+(?:address|id))?\h*[:=]\s*';
         $pattern = '[A-Z0-9._%+\-]+(?:\h+[-._%+]\h*[A-Z0-9]+)?\h*@\h*[A-Z0-9\-]+(?:\h*\.\h*[A-Z0-9\-]+)*\h*\.\h*[A-Z]{2,}(?![A-Z0-9])';
-        foreach (['/(?:^|[|;])\h*'.$label.'('.$pattern.')/im', '/('.$pattern.')/i'] as $regex) {
-            preg_match_all($regex, $text, $matches);
-            $emails = [];
-            foreach ($matches[1] as $raw) {
-                $email = strtolower(preg_replace('/\h+/', '', $raw) ?? '');
-                if (strlen($email) <= 180 && filter_var($email, FILTER_VALIDATE_EMAIL)
-                    && ! preg_match('/^(?:hr|careers|info|support|admin|noreply|no-reply|contact|jobs|recruitment)@/i', $email)) {
-                    $emails[$email] = true;
+        $label = '(?:(candidate|applicant|primary|personal|alternate|alternative|secondary|other)\h+)?e[ -]?mail(?:\h+(?:id|address))?(?![\p{L}\p{M}])';
+        $ranks = ['candidate' => 3, 'applicant' => 3, 'primary' => 2, 'personal' => 2, '' => 1];
+        $ranked = [];
+        $lines = preg_split('/\R/u', $text) ?: [];
+
+        foreach ($lines as $index => $line) {
+            foreach (preg_split('/[|;•]/u', $line) ?: [] as $segment) {
+                $segment = trim($segment);
+                if (preg_match('/^'.$label.'\h*[:=\-––]?\h*(.*)$/iu', $segment, $match)) {
+                    $qualifier = strtolower($match[1]);
+                    if (! isset($ranks[$qualifier])) {
+                        continue;
+                    }
+                    $rank = $ranks[$qualifier];
+                    $segment = trim($match[2]);
+                    if ($segment === '') {
+                        $nextLine = trim($lines[$index + 1] ?? '');
+                        if (preg_match('/^'.$pattern.'$/iu', $nextLine) && ! preg_match('/^'.$label.'$/iu', trim($lines[$index - 1] ?? ''))) {
+                            $segment = $nextLine;
+                        }
+                    }
+                } else {
+                    $rank = 0;
+                    if (preg_match('/^(?:alternate|alternative|secondary|other)\h+e[ -]?mail/iu', trim($lines[$index - 1] ?? ''))) {
+                        continue;
+                    }
                 }
-            }
-            if ($emails !== []) {
-                return count($emails) === 1 ? array_key_first($emails) : null;
+
+                preg_match_all('/'.$pattern.'/iu', $segment, $matches);
+                foreach ($matches[0] as $rawEmail) {
+                    $email = strtolower(preg_replace('/\s+/u', '', $rawEmail) ?? $rawEmail);
+                    if (filter_var($email, FILTER_VALIDATE_EMAIL) && ! $this->isGenericMailbox($email)) {
+                        $ranked[$rank][$email] = true;
+                    }
+                }
             }
         }
 
-        return null;
+        krsort($ranked);
+        $best = reset($ranked);
+
+        return is_array($best) && count($best) === 1 ? array_key_first($best) : null;
     }
 
-    /**
-     * @param  list<string>  $lines
-     * @return array{?string, ?string}
-     */
+    private function isGenericMailbox(string $email): bool
+    {
+        return strlen($email) > 180
+            || preg_match('/^(?:hr|careers|info|support|admin|noreply|no-reply|contact|jobs|recruitment)@/i', $email) === 1;
+    }
+
     private function extractPhones(array $lines): array
     {
         $label = '(?:mobile|mob\.?|phone|ph\.?|tel(?:ephone)?|contact|whatsapp|cell)(?:\h+(?:number|no\.?))?';

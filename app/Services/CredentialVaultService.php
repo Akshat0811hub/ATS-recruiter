@@ -119,9 +119,11 @@ class CredentialVaultService
 
                 foreach ($users as $user) {
                     $entry = $vaultMap[(string) $user->id] ?? null;
-                    $password = $entry['password'] ?? (($entry['status'] ?? '') === 'changed_by_user'
-                        ? '[Changed personally by user]'
-                        : '[Not recorded yet]');
+                    $password = match ($entry['status'] ?? '') {
+                        'changed_by_user' => '[Personal password set by user]',
+                        'admin_issued' => '[Protected — Issued via Vault; reset in Admin if needed]',
+                        default => '[Protected — Reset in Admin if needed]',
+                    };
                     $roleName = $user->role?->name ?? 'User';
                     $status = $user->is_active ? 'Active' : 'Inactive';
                     $updatedAt = (string) ($entry['updated_at'] ?? $user->updated_at?->toDateTimeString() ?? '');

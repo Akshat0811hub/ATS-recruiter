@@ -870,10 +870,10 @@
          :class="toastType === 'error' ? 'bg-rose-600' : 'bg-emerald-600'"
          x-text="toastMessage"></div>
 
-    {{-- Main Layout: Full-Width Candidate Kanban Columns (Right Panel opens when a candidate is clicked) --}}
-    <div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
+    {{-- Main Layout: Full-Width Candidate Kanban Columns (Fixed Right-Side Pop-Up Panel opens right in view at any scroll position!) --}}
+    <div class="relative">
         {{-- Kanban Columns --}}
-        <div :class="selectedApp ? 'xl:col-span-8' : 'xl:col-span-12'" class="overflow-x-auto pb-2">
+        <div :class="selectedApp ? 'xl:pr-[476px]' : ''" class="overflow-x-auto pb-2 transition-all duration-200">
             <div class="flex min-w-full gap-4">
                 @foreach($stageColumns as $col)
                     <div class="flex min-w-[270px] flex-1 flex-col rounded-xl border border-slate-200/90 bg-white/90 shadow-2xs transition">
@@ -964,10 +964,26 @@
             </div>
         </div>
 
-        {{-- Right-Side Candidate Detail & Screening Feedback Panel (Shown ONLY when a candidate is selected) --}}
-        <div x-show="selectedApp !== null" x-cloak class="xl:col-span-4">
+        {{-- Mobile / Tablet Backdrop when Right-Side Candidate Pop-Up Panel is open --}}
+        <div x-show="selectedApp !== null"
+             x-cloak
+             x-transition.opacity
+             @click="selectedApp = null"
+             class="fixed inset-0 z-30 bg-slate-900/25 xl:hidden"></div>
+
+        {{-- Floating Fixed Right-Side Candidate Detail & Actions Pop-Up Panel (Always visible at current scroll position — no scrolling back up!) --}}
+        <div x-show="selectedApp !== null"
+             x-cloak
+             x-transition:enter="transition ease-out duration-200"
+             x-transition:enter-start="translate-x-6 opacity-0"
+             x-transition:enter-end="translate-x-0 opacity-100"
+             x-transition:leave="transition ease-in duration-150"
+             x-transition:leave-start="translate-x-0 opacity-100"
+             x-transition:leave-end="translate-x-6 opacity-0"
+             @keydown.escape.window="if (selectedApp && !resumeModal && !editCandidate && !scheduleModal && !followUpModal && !transferModal && !deleteCandidateTarget) selectedApp = null"
+             class="fixed right-3 top-16 bottom-3 z-40 w-[min(460px,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-2xl border border-violet-200/90 bg-white p-5 text-xs shadow-2xl ring-1 ring-slate-900/5">
             <template x-if="selectedApp">
-                <div class="sticky top-18 rounded-xl border border-slate-200 bg-white p-5 text-xs shadow-sm space-y-4">
+                <div class="space-y-4">
                     {{-- Candidate Header --}}
                     <div class="flex items-start justify-between gap-3">
                         <div class="flex items-center gap-3 min-w-0">
@@ -1037,11 +1053,13 @@
                                     <button type="submit" class="text-[10px] font-bold text-amber-600 hover:underline">ON HOLD</button>
                                 </form>
                             @endif
-                            <button type="button"
-                                    @click="deleteCandidateTarget = { id: selectedApp.candidate_id, name: selectedApp.full_name, code: selectedApp.candidate_code }"
-                                    class="text-[10px] font-bold text-rose-600 hover:underline">
-                                DELETE
-                            </button>
+                            @if($effUser->isSuperAdmin() || $effUser->hasPermission(\App\Models\Permission::CANDIDATES_DELETE))
+                                <button type="button"
+                                        @click="deleteCandidateTarget = { id: selectedApp.candidate_id, name: selectedApp.full_name, code: selectedApp.candidate_code }"
+                                        class="text-[10px] font-bold text-rose-600 hover:underline">
+                                    DELETE
+                                </button>
+                            @endif
                         </div>
                     </div>
 

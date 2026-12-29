@@ -442,7 +442,7 @@ class ProductivityAndReportController extends Controller
         if ($recruiter) {
             $recruiterId = null;
         }
-        $visible = fn ($q) => $recruiter ? RecruitmentAccess::scope($q) : $q;
+        $visible = fn ($q) => RecruitmentAccess::scope($q);
 
         $applyDate = static function ($query, string $column, bool $dateOnly = false) use ($fromDate, $toDate) {
             if ($fromDate && $toDate) {
@@ -494,20 +494,23 @@ class ProductivityAndReportController extends Controller
                             $q->when($jobId, fn ($sq) => $sq->where('job_requirement_id', $jobId))
                                 ->when($clientId, fn ($sq) => $sq->whereHas('jobRequirement', fn ($jr) => $jr->where('client_id', $clientId)));
                         },
-                        'clientSubmissions' => function ($q) use ($applyDate, $clientId, $jobId, $status) {
+                        'clientSubmissions' => function ($q) use ($applyDate, $clientId, $jobId, $status, $visible) {
+                            $q = $visible($q);
                             $applyDate($q, 'client_submissions.submitted_at');
                             $q->when($clientId, fn ($sq) => $sq->where('client_id', $clientId))
                                 ->when($jobId, fn ($sq) => $sq->where('job_requirement_id', $jobId))
                                 ->when($status, fn ($sq) => $sq->where('client_decision', $status));
                         },
-                        'candidateApplications as active_apps' => function ($q) use ($applyDate, $clientId, $jobId, $status) {
+                        'candidateApplications as active_apps' => function ($q) use ($applyDate, $clientId, $jobId, $status, $visible) {
+                            $q = $visible($q);
                             $q->where('is_active', true)
                                 ->when($clientId, fn ($sq) => $sq->where('client_id', $clientId))
                                 ->when($jobId, fn ($sq) => $sq->where('job_requirement_id', $jobId))
                                 ->when($status, fn ($sq) => $sq->where('pipeline_stage', $status));
                             $applyDate($q, 'candidate_applications.created_at');
                         },
-                        'candidateApplications as joined_apps' => function ($q) use ($applyDate, $clientId, $jobId) {
+                        'candidateApplications as joined_apps' => function ($q) use ($applyDate, $clientId, $jobId, $visible) {
+                            $q = $visible($q);
                             $q->where('pipeline_stage', 'joined')
                                 ->when($clientId, fn ($sq) => $sq->where('client_id', $clientId))
                                 ->when($jobId, fn ($sq) => $sq->where('job_requirement_id', $jobId));

@@ -11,6 +11,7 @@ use App\Models\InterviewFeedback;
 use App\Models\InterviewRecord;
 use App\Models\InterviewRoundDefinition;
 use App\Models\JobRequirement;
+use App\Models\ScheduledWhatsAppMessage;
 use App\Models\SystemSetting;
 use App\Services\AuditService;
 use App\Services\EmailService;
@@ -117,19 +118,65 @@ class InterviewController extends Controller
         }
 
         $scheduledAt = Carbon::parse($data['interview_date'].' '.$data['interview_time']);
+        $newStart = $scheduledAt->copy();
+        $newEnd = $scheduledAt->copy()->addMinutes(max(10, (int) $data['duration_minutes']));
 
-        // Conflict Detection for Candidate across all scheduled interviews in the organisation
-        $candidateConflict = InterviewRecord::where('candidate_id', $application->candidate_id)
-            ->where('candidate_application_id', '!=', $application->id)
+        $hasOverlap = static function (InterviewRecord $existing) use ($newStart, $newEnd): bool {
+            $exStart = $existing->scheduled_at
+                ? $existing->scheduled_at->copy()
+                : Carbon::parse($existing->interview_date->toDateString().' '.$existing->interview_time);
+            $exEnd = $exStart->copy()->addMinutes(max(10, (int) ($existing->duration_minutes ?: 45)));
+
+            return $exStart->lt($newEnd) && $exEnd->gt($newStart);
+        };
+
+        // 1. Overlapping duration conflict check for Candidate across all active scheduled interviews
+        $sameDayCandidateInterviews = InterviewRecord::where('candidate_id', $application->candidate_id)
+            ->where(function ($q) use ($application, $roundNumber) {
+                $q->where('candidate_application_id', '!=', $application->id)
+                    ->orWhere('round_number', '!=', $roundNumber);
+            })
             ->whereDate('interview_date', $data['interview_date'])
-            ->where('interview_time', $data['interview_time'])
             ->whereIn('status', ['scheduled', 'rescheduled'])
-            ->exists();
+            ->get(['id', 'interview_date', 'interview_time', 'scheduled_at', 'duration_minutes', 'round_name']);
 
+        $candidateConflict = $sameDayCandidateInterviews->first($hasOverlap);
         if ($candidateConflict) {
             return back()->withErrors([
-                'conflict' => "Schedule conflict detected: {$application->candidate?->full_name} already has another interview scheduled on {$data['interview_date']} at {$data['interview_time']}.",
+                'conflict' => "Schedule conflict detected: {$application->candidate?->full_name} already has an overlapping interview ({$candidateConflict->round_name}) on {$data['interview_date']} at {$candidateConflict->interview_time}.",
             ]);
+        }
+
+        // 2. Overlapping duration conflict check for Interviewer (by interviewer email or explicit interviewer name)
+        $interviewerEmail = strtolower(trim((string) ($data['interviewer_email'] ?? '')));
+        $interviewerName = trim((string) ($data['interviewer_name'] ?? ''));
+        $isGenericInterviewer = in_array(strtolower($interviewerName), ['', 'hiring panel', 'hr', 'panel', 'client'], true);
+
+        if ($interviewerEmail !== '' || ! $isGenericInterviewer) {
+            $sameDayInterviewerInterviews = InterviewRecord::query()
+                ->where(function ($q) use ($application, $roundNumber) {
+                    $q->where('candidate_application_id', '!=', $application->id)
+                        ->orWhere('round_number', '!=', $roundNumber);
+                })
+                ->whereDate('interview_date', $data['interview_date'])
+                ->whereIn('status', ['scheduled', 'rescheduled'])
+                ->where(function ($q) use ($interviewerEmail, $interviewerName, $isGenericInterviewer) {
+                    if ($interviewerEmail !== '') {
+                        $q->whereRaw('LOWER(interviewer_email) = ?', [$interviewerEmail]);
+                    }
+                    if (! $isGenericInterviewer) {
+                        $method = $interviewerEmail !== '' ? 'orWhereRaw' : 'whereRaw';
+                        $q->{$method}('LOWER(interviewer_name) = ?', [strtolower($interviewerName)]);
+                    }
+                })
+                ->get(['id', 'interview_date', 'interview_time', 'scheduled_at', 'duration_minutes', 'interviewer_name']);
+
+            $interviewerConflict = $sameDayInterviewerInterviews->first($hasOverlap);
+            if ($interviewerConflict) {
+                return back()->withErrors([
+                    'conflict' => "Interviewer conflict detected: {$interviewerConflict->interviewer_name} already has an overlapping interview on {$data['interview_date']} at {$interviewerConflict->interview_time}.",
+                ]);
+            }
         }
 
         return DB::transaction(function () use ($request, $application, $data, $roundNumber, $scheduledAt) {
@@ -204,6 +251,16 @@ class InterviewController extends Controller
                     $targetStage,
                     ($isReschedule ? 'Rescheduled ' : 'Scheduled ').$roundName
                 );
+            }
+
+            if ($isReschedule) {
+                ScheduledWhatsAppMessage::where('candidate_application_id', $application->id)
+                    ->where('status', 'scheduled')
+                    ->whereNotNull('interview_at')
+                    ->update([
+                        'status' => 'cancelled',
+                        'status_detail' => "Cancelled automatically because {$roundName} was rescheduled to {$data['interview_date']} {$data['interview_time']}.",
+                    ]);
             }
 
             if ($application->jobRequirement?->status === 'sourcing_in_progress') {
@@ -428,6 +485,15 @@ class InterviewController extends Controller
             ]);
 
             $app = $interview->candidateApplication;
+            if (in_array($data['status'], ['cancelled', 'no_show', 'failed'], true)) {
+                ScheduledWhatsAppMessage::where('candidate_application_id', $interview->candidate_application_id)
+                    ->where('status', 'scheduled')
+                    ->whereNotNull('interview_at')
+                    ->update([
+                        'status' => 'cancelled',
+                        'status_detail' => "Cancelled automatically because {$interview->round_name} was marked {$data['status']}.",
+                    ]);
+            }
             if ($app) {
                 if ($data['status'] === 'failed') {
                     // Retain all earlier round information; mark application as rejected unless overridden later

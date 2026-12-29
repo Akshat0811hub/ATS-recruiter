@@ -3,10 +3,12 @@
 namespace App\Services;
 
 use App\Models\CandidateApplication;
+use App\Models\InterviewRecord;
 use App\Models\ScheduledWhatsAppMessage;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
 
@@ -170,6 +172,29 @@ class WhatsAppSchedulingService
             $this->finish($message, 'cancelled', 'The interview time has already passed.');
 
             return;
+        }
+
+        if ($message->interview_at !== null) {
+            $hasAnyInterview = InterviewRecord::where('candidate_application_id', $application->id)->exists();
+            if ($hasAnyInterview) {
+                $targetLocal = $message->interview_at->copy()->timezone(self::TIMEZONE);
+                $matchingActive = InterviewRecord::where('candidate_application_id', $application->id)
+                    ->whereIn('status', ['scheduled', 'rescheduled'])
+                    ->get(['scheduled_at', 'interview_date', 'interview_time'])
+                    ->contains(function (InterviewRecord $rec) use ($targetLocal): bool {
+                        $slot = $rec->scheduled_at
+                            ? $rec->scheduled_at->copy()->timezone(self::TIMEZONE)
+                            : Carbon::parse($rec->interview_date->toDateString().' '.$rec->interview_time, self::TIMEZONE);
+
+                        return abs($slot->diffInMinutes($targetLocal, false)) <= 5;
+                    });
+
+                if (! $matchingActive) {
+                    $this->finish($message, 'cancelled', 'The interview slot was rescheduled or cancelled.');
+
+                    return;
+                }
+            }
         }
 
         $parameters = $message->parameters;

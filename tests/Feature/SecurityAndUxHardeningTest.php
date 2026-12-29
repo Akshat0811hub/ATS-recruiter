@@ -1,0 +1,262 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Candidate;
+use App\Models\CandidateApplication;
+use App\Models\Client;
+use App\Models\InterviewRecord;
+use App\Models\JobAssignment;
+use App\Models\JobRequirement;
+use App\Models\Permission;
+use App\Models\Role;
+use App\Models\ScheduledWhatsAppMessage;
+use App\Models\User;
+use App\Services\CredentialVaultService;
+use App\Services\ResumeParserService;
+use Database\Seeders\DatabaseSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Storage;
+use Tests\TestCase;
+
+class SecurityAndUxHardeningTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private User $superAdmin;
+
+    private User $recruiter;
+
+    private Client $client;
+
+    private JobRequirement $job;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        (new DatabaseSeeder)->seedCoreFoundation();
+
+        $this->superAdmin = User::whereHas('role', fn ($q) => $q->where('slug', 'super_admin'))->firstOrFail();
+        $recruiterRole = Role::where('slug', 'recruiter')->firstOrFail();
+
+        $this->recruiter = User::factory()->create([
+            'is_active' => true,
+            'role_id' => $recruiterRole->id,
+        ]);
+
+        $this->client = Client::create([
+            'company_name' => 'OrbiTouch Test Corp',
+            'status' => 'active',
+            'primary_hr_name' => 'HR Lead',
+            'primary_hr_email' => 'hr@orbitouch.test',
+            'primary_hr_phone' => '9811110000',
+        ]);
+
+        $this->job = JobRequirement::create([
+            'client_id' => $this->client->id,
+            'title' => 'Full Stack Engineer',
+            'location' => 'Noida',
+            'status' => 'sourcing_in_progress',
+            'openings_count' => 2,
+        ]);
+
+        JobAssignment::create([
+            'job_requirement_id' => $this->job->id,
+            'recruiter_id' => $this->recruiter->id,
+            'assigned_by' => $this->superAdmin->id,
+            'status' => 'active',
+        ]);
+    }
+
+    public function test_all_sidebar_routes_render_cleanly_for_super_admin_and_recruiter(): void
+    {
+        $adminRoutes = [
+            'dashboard', 'jobs.index', 'candidates.index', 'applications.index', 'pipeline.index',
+            'submissions.index', 'interviews.index', 'offers.index', 'joinings.index', 'clients.index',
+            'my-work', 'tasks.index', 'calendar', 'management.recruiter-performance',
+            'management.client-performance', 'reports.index', 'admin.teams', 'admin.assistant.index',
+            'admin.users', 'admin.credentials', 'admin.roles', 'admin.settings', 'admin.email-templates',
+            'admin.custom-fields', 'admin.storage', 'admin.backups', 'admin.recovery',
+            'admin.audit-logs', 'admin.system-health',
+        ];
+
+        foreach ($adminRoutes as $routeName) {
+            $this->actingAs($this->superAdmin)
+                ->get(route($routeName))
+                ->assertOk();
+        }
+
+        $recruiterRoutes = [
+            'dashboard', 'jobs.index', 'candidates.index', 'applications.index', 'pipeline.index',
+            'submissions.index', 'interviews.index', 'offers.index', 'joinings.index', 'clients.index',
+            'my-work', 'tasks.index', 'calendar', 'management.recruiter-performance',
+        ];
+
+        foreach ($recruiterRoutes as $routeName) {
+            $this->actingAs($this->recruiter)
+                ->get(route($routeName))
+                ->assertOk();
+        }
+    }
+
+    public function test_storage_page_hides_removed_download_database_buttons_and_job_tracker_renders_floating_panel(): void
+    {
+        $this->actingAs($this->superAdmin)
+            ->get(route('admin.storage'))
+            ->assertOk()
+            ->assertDontSee('Complete ATS Emergency Backup')
+            ->assertDontSee('Database Only (.zip)');
+
+        $this->actingAs($this->superAdmin)
+            ->get(route('jobs.show', $this->job))
+            ->assertOk()
+            ->assertSee('fixed right-3 top-16 bottom-3 z-40');
+    }
+
+    public function test_resume_parser_handles_emails_without_missing_method_crash(): void
+    {
+        $file = UploadedFile::fake()->createWithContent('cv.txt', implode("\n", [
+            'Rahul Verma',
+            'Candidate Email: rahul.verma@example.com',
+            'HR Contact: hr@company.com',
+            'Mobile: 9812345678',
+            'Location: Noida',
+            'Total Experience: 4 years',
+        ]));
+
+        $parsed = app(ResumeParserService::class)->parseUploadedFile($file);
+        $this->assertSame('rahul.verma@example.com', $parsed['email']);
+        $this->assertSame('9812345678', $parsed['mobile_number']);
+    }
+
+    public function test_credential_vault_never_writes_plaintext_passwords_to_disk_csv_or_txt(): void
+    {
+        Storage::fake('local');
+        $vault = app(CredentialVaultService::class);
+        $vault->recordIssuedPassword($this->recruiter, 'SuperSecret!9988', 'Test');
+
+        $csv = (string) Storage::disk('local')->get(CredentialVaultService::LIVE_CSV_PATH);
+        $txt = (string) Storage::disk('local')->get(CredentialVaultService::LIVE_TXT_PATH);
+
+        $this->assertStringContainsString($this->recruiter->email, $csv);
+        $this->assertStringNotContainsString('SuperSecret!9988', $csv);
+        $this->assertStringNotContainsString('SuperSecret!9988', $txt);
+    }
+
+    public function test_candidate_delete_requires_separate_delete_permission(): void
+    {
+        $candidate = Candidate::create([
+            'full_name' => 'Protected Candidate',
+            'mobile_number' => '9876501234',
+            'assigned_recruiter_id' => $this->recruiter->id,
+            'created_by' => $this->recruiter->id,
+        ]);
+
+        // Recruiter has candidates.update but NOT candidates.delete -> 403 Forbidden
+        $this->assertTrue($this->recruiter->hasPermission('candidates.update'));
+        $this->assertFalse($this->recruiter->hasPermission(Permission::CANDIDATES_DELETE));
+
+        $this->actingAs($this->recruiter)
+            ->delete(route('candidates.destroy', $candidate))
+            ->assertForbidden();
+        $this->assertDatabaseHas('candidates', ['id' => $candidate->id, 'deleted_at' => null]);
+
+        // Super Admin can delete cleanly
+        $this->actingAs($this->superAdmin)
+            ->delete(route('candidates.destroy', $candidate))
+            ->assertRedirect();
+        $this->assertSoftDeleted('candidates', ['id' => $candidate->id]);
+    }
+
+    public function test_interview_blocks_overlapping_duration_slots_and_cancels_stale_whatsapp_reminders_on_reschedule(): void
+    {
+        $cand1 = Candidate::create([
+            'full_name' => 'Slot Candidate One',
+            'mobile_number' => '9876501111',
+            'assigned_recruiter_id' => $this->superAdmin->id,
+            'created_by' => $this->superAdmin->id,
+        ]);
+        $cand2 = Candidate::create([
+            'full_name' => 'Slot Candidate Two',
+            'mobile_number' => '9876502222',
+            'assigned_recruiter_id' => $this->superAdmin->id,
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        $app1 = CandidateApplication::create([
+            'candidate_id' => $cand1->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'recruiter_id' => $this->superAdmin->id,
+            'pipeline_stage' => 'submitted',
+        ]);
+        $app2 = CandidateApplication::create([
+            'candidate_id' => $cand2->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'recruiter_id' => $this->superAdmin->id,
+            'pipeline_stage' => 'submitted',
+        ]);
+
+        // Schedule Round 1 for Candidate 1 at 10:00 for 60 mins with Panelist Ananya
+        $this->actingAs($this->superAdmin)
+            ->post(route('applications.interviews.schedule', $app1), [
+                'round_number' => 1,
+                'interview_date' => '2026-12-30',
+                'interview_time' => '10:00',
+                'duration_minutes' => 60,
+                'mode' => 'video',
+                'interviewer_name' => 'Ananya Director',
+                'interviewer_email' => 'ananya@orbitouch.test',
+            ])
+            ->assertRedirect();
+
+        // Overlapping slot (10:30, 45 mins) for SAME Interviewer Ananya must be blocked!
+        $this->actingAs($this->superAdmin)
+            ->post(route('applications.interviews.schedule', $app2), [
+                'round_number' => 1,
+                'interview_date' => '2026-12-30',
+                'interview_time' => '10:30',
+                'duration_minutes' => 45,
+                'mode' => 'video',
+                'interviewer_name' => 'Ananya Director',
+                'interviewer_email' => 'ananya@orbitouch.test',
+            ])
+            ->assertSessionHasErrors('conflict');
+
+        // Queue a pending WhatsApp interview reminder for old 10:00 slot
+        $reminder = ScheduledWhatsAppMessage::create([
+            'candidate_application_id' => $app1->id,
+            'candidate_id' => $cand1->id,
+            'recruiter_id' => $this->superAdmin->id,
+            'template_key' => 'interview_reminder',
+            'campaign_name' => 'interview_rem',
+            'sender_number' => '919999999999',
+            'sender_key_fingerprint' => 'abc',
+            'recipient_number' => '919876501111',
+            'parameters' => ['Slot Candidate One'],
+            'interview_at' => Carbon::parse('2026-12-30 10:00:00', 'Asia/Kolkata')->utc(),
+            'send_at' => Carbon::parse('2026-12-30 09:00:00', 'Asia/Kolkata')->utc(),
+            'status' => 'scheduled',
+        ]);
+
+        // Reschedule Candidate 1 Round 1 to 15:00 -> stale 10:00 WhatsApp reminder must be cancelled automatically!
+        $this->actingAs($this->superAdmin)
+            ->post(route('applications.interviews.schedule', $app1), [
+                'round_number' => 1,
+                'interview_date' => '2026-12-30',
+                'interview_time' => '15:00',
+                'duration_minutes' => 45,
+                'mode' => 'video',
+                'interviewer_name' => 'Ananya Director',
+                'interviewer_email' => 'ananya@orbitouch.test',
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        $this->assertSame('cancelled', $reminder->fresh()->status);
+        $this->assertSame(1, InterviewRecord::where('candidate_application_id', $app1->id)->count());
+    }
+}

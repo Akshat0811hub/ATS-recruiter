@@ -114,11 +114,14 @@
                         class="rounded-lg bg-emerald-600 px-4 py-2 font-bold text-white shadow-xs transition hover:bg-emerald-700">
                     ✎ Edit Profile
                 </button>
-                <button type="button"
-                        @click="showDeleteModal = true"
-                        class="rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 font-semibold text-rose-700 transition hover:bg-rose-600 hover:text-white">
-                    🗑 Delete Candidate
-                </button>
+                @php $candEffUser = \App\Services\RecruitmentAccess::effectiveUser() ?? auth()->user(); @endphp
+                @if($candEffUser && ($candEffUser->isSuperAdmin() || $candEffUser->hasPermission(\App\Models\Permission::CANDIDATES_DELETE)))
+                    <button type="button"
+                            @click="showDeleteModal = true"
+                            class="rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 font-semibold text-rose-700 transition hover:bg-rose-600 hover:text-white">
+                        🗑 Delete Candidate
+                    </button>
+                @endif
             </div>
         </div>
 

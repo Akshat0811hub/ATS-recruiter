@@ -1099,12 +1099,12 @@ class WorkspaceReliabilityTest extends TestCase
 
         $this->assertStringContainsString('Riya Verma', $csv);
         $this->assertStringContainsString('riya.verma@orbitouch-hr.com', $csv);
-        $this->assertStringContainsString('Riya@1234', $csv);
+        $this->assertStringNotContainsString('Riya@1234', $csv);
         $this->assertStringContainsString('Riya Verma', $txt);
         $this->assertStringContainsString('riya.verma@orbitouch-hr.com', $txt);
-        $this->assertStringContainsString('Riya@1234', $txt);
+        $this->assertStringNotContainsString('Riya@1234', $txt);
 
-        // Updating user email & password auto-updates the live files
+        // Updating user email & password auto-updates the live files without exposing plaintext password
         $riya = User::where('email', 'riya.verma@orbitouch-hr.com')->firstOrFail();
         $this->actingAs($this->superAdmin)->put("/admin/users/{$riya->id}", [
             'name' => 'Riya Verma',
@@ -1116,7 +1116,7 @@ class WorkspaceReliabilityTest extends TestCase
 
         $updatedCsv = (string) Storage::disk('local')->get(CredentialVaultService::LIVE_CSV_PATH);
         $this->assertStringContainsString('riya.v@orbitouch-hr.com', $updatedCsv);
-        $this->assertStringContainsString('RiyaNew@5678', $updatedCsv);
+        $this->assertStringNotContainsString('RiyaNew@5678', $updatedCsv);
 
         // Super Admin can download both CSV and TXT live files; Recruiter gets 403
         $this->actingAs($this->superAdmin)->get('/admin/credentials/download/csv')->assertOk();
@@ -1820,7 +1820,7 @@ class WorkspaceReliabilityTest extends TestCase
         $csv = (string) Storage::disk('local')->get(CredentialVaultService::LIVE_CSV_PATH);
         $this->assertStringContainsString('Shriparna Acharya', $csv);
         $this->assertStringContainsString('shriparna@orbitouch-hr.com', $csv);
-        $this->assertStringContainsString('Shriparna@1234', $csv);
+        $this->assertStringNotContainsString('Shriparna@1234', $csv);
     }
 
     public function test_edit_profile_modal_enforces_all_mandatory_fields_experiences_and_first_academic_entry(): void
