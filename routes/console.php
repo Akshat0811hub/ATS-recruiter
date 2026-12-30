@@ -160,12 +160,14 @@ Schedule::call(function (): void {
     ->everyMinute()
     ->withoutOverlapping(2);
 
-Schedule::call(function (): void {
-    Artisan::call('ats:backup', ['--type' => 'full']);
-})->name('ats-daily-backup')
-    ->dailyAt('02:00')
-    ->timezone('Asia/Kolkata')
-    ->withoutOverlapping();
+if (config('ats.backup_enabled')) {
+    Schedule::call(function (): void {
+        Artisan::call('ats:backup', ['--type' => 'full']);
+    })->name('ats-daily-backup')
+        ->dailyAt('02:00')
+        ->timezone('Asia/Kolkata')
+        ->withoutOverlapping();
+}
 
 Schedule::call(function (): void {
     Artisan::call('ats:storage-check');

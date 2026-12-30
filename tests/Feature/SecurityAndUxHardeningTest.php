@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\SendCandidateShareEmail;
 use App\Models\Candidate;
 use App\Models\CandidateApplication;
 use App\Models\Client;
@@ -18,8 +19,13 @@ use App\Services\ResumeParserService;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Mail\Mailer;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\Mailer\Exception\TransportException;
+use Symfony\Component\Mailer\Transport\Smtp\SmtpTransport;
 use Tests\TestCase;
 
 class SecurityAndUxHardeningTest extends TestCase
@@ -327,6 +333,62 @@ class SecurityAndUxHardeningTest extends TestCase
         // Verify temporary extra attachment files are cleaned up after terminating callback
         $remainingTemps = glob(storage_path('app/private/tmp_share_mail/share_'.$this->job->id.'_*.bin')) ?: [];
         $this->assertSame([], $remainingTemps);
+    }
+
+    public function test_live_candidate_share_waits_for_smtp_acceptance_and_can_switch_gmail_ports_before_sending(): void
+    {
+        config([
+            'mail.mailers.smtp.host' => 'smtp.gmail.com',
+            'mail.mailers.smtp.port' => 465,
+            'mail.mailers.smtp.username' => 'sender@example.com',
+            'mail.mailers.smtp.password' => 'test-smtp-password',
+        ]);
+        Bus::fake([SendCandidateShareEmail::class]);
+
+        $candidate = Candidate::create([
+            'full_name' => 'Queued Share Candidate',
+            'mobile_number' => '9876540012',
+            'assigned_recruiter_id' => $this->superAdmin->id,
+            'created_by' => $this->superAdmin->id,
+        ]);
+        $application = CandidateApplication::create([
+            'candidate_id' => $candidate->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'recruiter_id' => $this->superAdmin->id,
+            'pipeline_stage' => 'screened',
+        ]);
+
+        $this->actingAs($this->superAdmin)->post(route('jobs.share.send', $this->job), [
+            'application_ids' => [$application->id],
+            'to_emails' => 'client.hr@example.com',
+            'subject' => 'Candidate shortlist',
+            'body' => 'Please review these candidates.',
+        ])->assertRedirect(route('jobs.share', $this->job))->assertSessionHasNoErrors();
+
+        $log = EmailLog::where('template_slug', 'share_candidates_with_client')->sole();
+        $this->assertSame('queued', $log->delivery_status);
+        $this->assertDatabaseMissing('client_submissions', ['candidate_application_id' => $application->id]);
+        $job = Bus::dispatched(SendCandidateShareEmail::class)->sole();
+
+        $firstTransport = $this->mock(SmtpTransport::class, fn ($mock) => $mock
+            ->shouldReceive('start')->once()->andThrow(new TransportException('Connection timed out')));
+        $firstMailer = \Mockery::mock(Mailer::class);
+        $firstMailer->shouldReceive('getSymfonyTransport')->once()->andReturn($firstTransport);
+        $secondTransport = \Mockery::mock(SmtpTransport::class);
+        $secondTransport->shouldReceive('start')->once();
+        $secondMailer = \Mockery::mock(Mailer::class);
+        $secondMailer->shouldReceive('getSymfonyTransport')->once()->andReturn($secondTransport);
+        $secondMailer->shouldReceive('html')->once();
+
+        Mail::shouldReceive('build')->with(\Mockery::on(fn (array $config): bool => $config['port'] === 465))->once()->andReturn($firstMailer);
+        Mail::shouldReceive('build')->with(\Mockery::on(fn (array $config): bool => $config['port'] === 587 && $config['require_tls']))->once()->andReturn($secondMailer);
+
+        $job->handle();
+        $job->handle();
+
+        $this->assertSame('smtp_accepted', $log->refresh()->delivery_status);
+        $this->assertDatabaseHas('client_submissions', ['candidate_application_id' => $application->id]);
     }
 
     public function test_team_leader_can_view_and_move_all_candidates_forward_and_backward_in_pipeline(): void

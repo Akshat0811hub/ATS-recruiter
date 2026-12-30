@@ -381,8 +381,9 @@ class AtsHealthMonitor
         // 8. Backups Health
         $latestBackup = BackupLog::query()->latest('id')->first(['status', 'completed_at']);
         $lastSuccessfulBackup = BackupLog::query()->where('status', 'completed')->latest('completed_at')->value('completed_at');
-        $backupOverdue = ! $lastSuccessfulBackup || Carbon::parse($lastSuccessfulBackup)->lt(now()->subHours(36));
-        $backupFailed = $latestBackup?->status === 'failed';
+        $backupEnabled = (bool) config('ats.backup_enabled');
+        $backupOverdue = $backupEnabled && (! $lastSuccessfulBackup || Carbon::parse($lastSuccessfulBackup)->lt(now()->subHours(36)));
+        $backupFailed = $backupEnabled && $latestBackup?->status === 'failed';
 
         // 9. Application Error Logs (Last 12h)
         $logErrors = $this->scanRecentLogErrors(12);
@@ -527,11 +528,12 @@ class AtsHealthMonitor
                 'id' => 'backups',
                 'label' => 'Encrypted Backups',
                 'status' => ($backupOverdue || $backupFailed) ? 'warn' : 'pass',
-                'summary' => $backupFailed
-                    ? 'Latest backup attempt failed'
-                    : ($backupOverdue
-                        ? 'No successful backup in the last 36 hours'
-                        : 'Latest backup healthy ('.Carbon::parse($lastSuccessfulBackup)->timezone(AssistantQueries::TIMEZONE)->format('d M, g:i A').' IST)'),
+                'summary' => match (true) {
+                    ! $backupEnabled => 'Automatic ATS backups are disabled',
+                    $backupFailed => 'Latest backup attempt failed',
+                    $backupOverdue => 'No successful backup in the last 36 hours',
+                    default => 'Latest backup healthy ('.Carbon::parse($lastSuccessfulBackup)->timezone(AssistantQueries::TIMEZONE)->format('d M, g:i A').' IST)',
+                },
                 'count' => ($backupOverdue || $backupFailed) ? 1 : 0,
                 'url' => route('admin.backups', absolute: false),
             ],

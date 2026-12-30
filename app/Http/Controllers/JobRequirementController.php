@@ -2,17 +2,16 @@
 
 namespace App\Http\Controllers;
 
+use App\Jobs\SendCandidateShareEmail;
 use App\Models\AtsNotification;
 use App\Models\CandidateApplication;
 use App\Models\Client;
 use App\Models\ClientContact;
-use App\Models\ClientSubmission;
 use App\Models\EmailLog;
 use App\Models\InterviewRoundDefinition;
 use App\Models\JobAssignment;
 use App\Models\JobRequirement;
 use App\Models\JobScreeningQuestion;
-use App\Models\SystemSetting;
 use App\Models\Team;
 use App\Models\User;
 use App\Services\AuditService;
@@ -23,10 +22,8 @@ use App\Services\StorageManagementService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -1639,68 +1636,18 @@ class JobRequirementController extends Controller
             }
         }
 
-        // Always send from fixed official address orbitouch.neetu@gmail.com
-        $fixedFromEmail = 'orbitouch.neetu@gmail.com';
-        $fromName = (string) (SystemSetting::getValue('smtp_from_name', 'OrbiTouch HR') ?: 'OrbiTouch HR');
+        $useLiveSmtp = SendCandidateShareEmail::smtpConfiguration() !== null;
+        $submissions = $selectedApps->map(fn (CandidateApplication $app): array => [
+            'candidate_application_id' => $app->id,
+            'job_requirement_id' => $job->id,
+            'candidate_id' => $app->candidate_id,
+            'client_id' => $job->client_id,
+            'recruiter_id' => $sender->id,
+            'resume_version_id' => $app->candidate?->primaryResume?->id,
+            'snapshot_candidate_name' => $app->candidate?->full_name ?? 'Candidate',
+            'screening_summary' => 'Shared via Client Email ('.$data['subject'].')',
+        ])->all();
 
-        // Resolve SMTP credentials (prefer encrypted UI Settings if saved, else server .env)
-        $smtpHost = trim((string) (SystemSetting::getValue('smtp_host') ?: config('mail.mailers.smtp.host') ?: 'smtp.gmail.com'));
-        $smtpPort = (int) (SystemSetting::getValue('smtp_port') ?: config('mail.mailers.smtp.port') ?: 465);
-        $smtpScheme = trim((string) (SystemSetting::getValue('smtp_scheme') ?: config('mail.mailers.smtp.scheme') ?: 'smtps'));
-        $smtpUser = trim((string) (SystemSetting::getValue('smtp_username') ?: config('mail.mailers.smtp.username') ?: $fixedFromEmail));
-        $smtpPass = '';
-
-        $smtpEnc = SystemSetting::getValue('smtp_password_enc');
-        if (! empty($smtpEnc)) {
-            try {
-                $smtpPass = (string) preg_replace('/\s+/', '', Crypt::decryptString((string) $smtpEnc));
-            } catch (\Throwable) {
-                $smtpPass = '';
-            }
-        }
-        if ($smtpPass === '') {
-            $smtpPass = (string) preg_replace('/\s+/', '', (string) (config('mail.mailers.smtp.password') ?? ''));
-        }
-
-        // orbitouch-hr.com & gmail.com are hosted on Google Workspace -> never dial smtp.hostinger.com
-        if (
-            (str_ends_with(strtolower($smtpUser), '@orbitouch-hr.com') || str_ends_with(strtolower($smtpUser), '@gmail.com'))
-            && in_array(strtolower($smtpHost), ['', '127.0.0.1', 'localhost', 'smtp.hostinger.com'], true)
-        ) {
-            $smtpHost = 'smtp.gmail.com';
-            $smtpPort = 465;
-            $smtpScheme = 'smtps';
-        }
-
-        // Prevent SSL/STARTTLS mismatch hangs (port 465 = smtps, port 587 = smtp)
-        if ($smtpPort === 465) {
-            $smtpScheme = 'smtps';
-        } elseif ($smtpPort === 587) {
-            $smtpScheme = 'smtp';
-        }
-
-        $useLiveSmtp = $smtpPass !== '' && $smtpHost !== '' && $smtpUser !== '';
-
-        // Record ClientSubmission entries immediately so candidates appear as Shared right away without blocking on SMTP
-        foreach ($selectedApps as $app) {
-            ClientSubmission::firstOrCreate(
-                [
-                    'candidate_application_id' => $app->id,
-                    'job_requirement_id' => $job->id,
-                ],
-                [
-                    'candidate_id' => $app->candidate_id,
-                    'client_id' => $job->client_id,
-                    'recruiter_id' => $sender->id,
-                    'resume_version_id' => $app->candidate?->primaryResume?->id,
-                    'snapshot_candidate_name' => $app->candidate?->full_name ?? 'Candidate',
-                    'screening_summary' => 'Shared via Client Email ('.$data['subject'].')',
-                    'submitted_at' => now(),
-                ]
-            );
-        }
-
-        $emailLog = null;
         try {
             $emailLog = EmailLog::create([
                 'template_slug' => 'share_candidates_with_client',
@@ -1709,18 +1656,47 @@ class JobRequirementController extends Controller
                 'subject' => Str::limit((string) $data['subject'], 255, ''),
                 'body_preview' => Str::limit(strip_tags($resolvedBody), 500, ''),
                 'delivery_status' => $useLiveSmtp ? 'queued' : 'simulated_local',
-                'smtp_response' => $useLiveSmtp ? 'Queued for immediate post-response SMTP dispatch' : 'Recorded locally (SMTP password not configured)',
+                'smtp_response' => $useLiveSmtp ? 'Waiting for the email worker' : 'Recorded locally (SMTP password not configured)',
                 'related_type' => JobRequirement::class,
                 'related_id' => $job->id,
                 'triggered_by' => $sender->id,
                 'sent_at' => $useLiveSmtp ? null : now(),
             ]);
-        } catch (\Throwable $e) {
-            Log::warning('Failed to create share EmailLog entry', ['job_id' => $job->id, 'error' => $e->getMessage()]);
+
+            if ($useLiveSmtp) {
+                Bus::dispatch(new SendCandidateShareEmail($emailLog->id, [
+                    'to' => $toList,
+                    'cc' => $ccList,
+                    'bcc' => $bccList,
+                    'subject' => $data['subject'],
+                    'html' => $htmlEmail,
+                    'reply_email' => $sender->email ?: SendCandidateShareEmail::FROM_EMAIL,
+                    'reply_name' => $sender->name,
+                    'attachments' => $attachments,
+                ], $submissions));
+            } else {
+                SendCandidateShareEmail::recordSubmissions($submissions);
+                foreach ($tempFilesToCleanup as $tmpPath) {
+                    @unlink($tmpPath);
+                }
+            }
+        } catch (\Throwable $exception) {
+            foreach ($tempFilesToCleanup as $tmpPath) {
+                @unlink($tmpPath);
+            }
+            if (isset($emailLog) && $emailLog->delivery_status === 'queued') {
+                EmailLog::whereKey($emailLog->id)->where('delivery_status', 'queued')->update([
+                    'delivery_status' => 'failed',
+                    'smtp_response' => 'The email could not be queued.',
+                ]);
+            }
+            report($exception);
+
+            return back()->withInput()->withErrors(['email' => 'Could not process this client share. Check its email status before trying again.']);
         }
 
-        AuditService::log('job.candidates_shared_with_client', $job, $job->id, null, [
-            'from' => $fixedFromEmail,
+        AuditService::log($useLiveSmtp ? 'job.candidate_share_email_queued' : 'job.candidates_shared_with_client', $job, $job->id, null, [
+            'from' => SendCandidateShareEmail::FROM_EMAIL,
             'to' => $toList,
             'candidates_count' => $selectedApps->count(),
             'attachments_count' => count($attachments),
@@ -1728,119 +1704,16 @@ class JobRequirementController extends Controller
             'smtp_live' => $useLiveSmtp,
         ]);
 
-        $dispatchEmail = function () use (
-            $useLiveSmtp,
-            $smtpHost,
-            $smtpPort,
-            $smtpScheme,
-            $smtpUser,
-            $smtpPass,
-            $fixedFromEmail,
-            $fromName,
-            $htmlEmail,
-            $toList,
-            $ccList,
-            $bccList,
-            $data,
-            $sender,
-            $attachments,
-            $tempFilesToCleanup,
-            $emailLog,
-            $job
-        ): void {
-            if (function_exists('ignore_user_abort')) {
-                @ignore_user_abort(true);
-            }
-            @set_time_limit(180);
-
-            try {
-                if ($useLiveSmtp) {
-                    config([
-                        'mail.default' => 'smtp',
-                        'mail.mailers.smtp.host' => $smtpHost,
-                        'mail.mailers.smtp.port' => $smtpPort,
-                        'mail.mailers.smtp.scheme' => $smtpScheme,
-                        'mail.mailers.smtp.username' => $smtpUser,
-                        'mail.mailers.smtp.password' => $smtpPass,
-                        'mail.mailers.smtp.timeout' => 20,
-                        'mail.from.address' => $fixedFromEmail,
-                        'mail.from.name' => $fromName,
-                    ]);
-                    Mail::purge('smtp');
-                }
-
-                $mailer = $useLiveSmtp ? Mail::mailer('smtp') : Mail::mailer();
-                $mailer->html($htmlEmail, function ($message) use ($toList, $ccList, $bccList, $data, $sender, $attachments, $fixedFromEmail, $fromName) {
-                    $message->from($fixedFromEmail, $fromName);
-                    $message->to($toList);
-                    if (! empty($ccList)) {
-                        $message->cc($ccList);
-                    }
-                    if (! empty($bccList)) {
-                        $message->bcc($bccList);
-                    }
-                    $message->subject($data['subject']);
-                    $message->replyTo($sender->email ?: $fixedFromEmail, $sender->name);
-                    foreach ($attachments as $att) {
-                        if (! empty($att['local_path']) && is_file($att['local_path'])) {
-                            $message->attach($att['local_path'], ['as' => $att['name'], 'mime' => $att['mime']]);
-                        } elseif (! empty($att['disk']) && ! empty($att['file_path'])) {
-                            $bytes = Storage::disk($att['disk'])->get($att['file_path']);
-                            if ($bytes !== null) {
-                                $message->attachData($bytes, $att['name'], ['mime' => $att['mime']]);
-                            }
-                        }
-                    }
-                });
-
-                if ($emailLog) {
-                    $emailLog->update([
-                        'delivery_status' => $useLiveSmtp ? 'smtp_accepted' : 'simulated_local',
-                        'smtp_response' => $useLiveSmtp
-                            ? "Accepted by {$smtpHost}:{$smtpPort} at ".now()->toIso8601String()
-                            : 'Dispatched via local mailer',
-                        'sent_at' => now(),
-                    ]);
-                }
-            } catch (\Throwable $e) {
-                Log::error('Share candidates email dispatch failed', [
-                    'job_id' => $job->id,
-                    'host' => $smtpHost,
-                    'port' => $smtpPort,
-                    'error' => $e->getMessage(),
-                ]);
-
-                if ($emailLog) {
-                    try {
-                        $emailLog->update([
-                            'delivery_status' => 'failed',
-                            'smtp_response' => Str::limit("SMTP delivery failed ({$smtpHost}:{$smtpPort}): ".$e->getMessage(), 1000, ''),
-                        ]);
-                    } catch (\Throwable) {
-                        // Never throw inside terminating callback
-                    }
-                }
-            } finally {
-                foreach ($tempFilesToCleanup as $tmpPath) {
-                    @unlink($tmpPath);
-                }
-            }
-        };
-
-        // Run SMTP delivery right after HTTP response flushes (litespeed_finish_request / fastcgi_finish_request)
-        // so large resume attachments or slow Gmail SMTP NEVER trigger a 504 Gateway Timeout on Hostinger!
-        app()->terminating($dispatchEmail);
-
         if (! $useLiveSmtp) {
             return redirect()->route('jobs.share', $job)
-                ->with('success', "Recorded share of {$selectedApps->count()} candidate(s) to ".implode(', ', $toList).' — Note: Enter your orbitouch.neetu@gmail.com 16-letter Google App Password once in Settings → Email Configuration to deliver live emails to client inboxes.');
+                ->with('success', "Recorded share of {$selectedApps->count()} candidate(s) locally. Configure SMTP in Settings to send client emails.");
         }
 
         $skippedNote = $skippedAttachmentCount > 0
-            ? " ({$skippedAttachmentCount} oversized resume attachment(s) skipped to stay within Gmail's 25 MB limit)"
+            ? " ({$skippedAttachmentCount} oversized attachment(s) skipped)"
             : '';
 
         return redirect()->route('jobs.share', $job)
-            ->with('success', "Shared {$selectedApps->count()} candidate(s) from {$fixedFromEmail} to ".implode(', ', $toList).' with '.count($attachments)." attachment(s){$skippedNote}. Email delivery is completing cleanly in the background.");
+            ->with('success', "Email queued for {$selectedApps->count()} candidate(s) with ".count($attachments)." attachment(s){$skippedNote}. Check delivery status on this page.");
     }
 }

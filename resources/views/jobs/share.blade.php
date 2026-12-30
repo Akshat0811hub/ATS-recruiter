@@ -52,6 +52,14 @@
             <span class="font-bold">Last Email Delivery Failed ({{ $latestShareEmailLog->created_at?->timezone('Asia/Kolkata')->format('j M, g:i A') }}):</span>
             <span>{{ $latestShareEmailLog->smtp_response ?: 'Check Settings → Email Configuration.' }}</span>
         </div>
+    @elseif (isset($latestShareEmailLog) && in_array($latestShareEmailLog->delivery_status, ['queued', 'sending'], true))
+        <p role="status" class="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs text-indigo-900">
+            Email {{ $latestShareEmailLog->delivery_status }}. Refresh this page to check delivery.
+        </p>
+    @elseif (isset($latestShareEmailLog) && $latestShareEmailLog->delivery_status === 'smtp_accepted')
+        <p role="status" class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900">
+            Last email accepted by the SMTP provider.
+        </p>
     @endif
 
     {{-- Filter Bar (Screenshot 5) --}}
