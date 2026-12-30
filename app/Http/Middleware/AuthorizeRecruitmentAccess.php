@@ -68,7 +68,7 @@ class AuthorizeRecruitmentAccess
             }
         }
         if ($name === 'pipeline.index') {
-            abort_unless($actor->hasPermission(Permission::PIPELINE_VIEW) && $actor->hasPermission('candidates.view'), 403, 'Your role does not allow viewing the Visual Pipeline.');
+            abort_unless($actor->isTeamLeader() || ($actor->hasPermission(Permission::PIPELINE_VIEW) && $actor->hasPermission('candidates.view')), 403, 'Your role does not allow viewing the Visual Pipeline.');
         } elseif ($permission === Permission::PIPELINE_MOVE) {
             abort_unless($actor->canMovePipelineStages(), 403, 'Your role does not allow moving candidates across pipeline stages.');
         } elseif (in_array($name, ['candidates.show', 'candidates.preview'], true)) {

@@ -82,6 +82,23 @@ class RecruitmentAccess
 
             return $query;
         }
+        // Team Leaders can view and move all candidates across all job pipelines (while View As still scopes to the impersonated recruiter).
+        if ($user->isTeamLeader() && in_array($model::class, [
+            JobRequirement::class,
+            Client::class,
+            Candidate::class,
+            CandidateApplication::class,
+            ClientSubmission::class,
+            InterviewRecord::class,
+            Offer::class,
+            JoiningRecord::class,
+            Placement::class,
+            ReplacementRecord::class,
+            CallLog::class,
+            User::class,
+        ], true)) {
+            return $query;
+        }
         $staffIds = self::staffIds($user);
         if ($model instanceof User) {
             $builder->whereIn('users.id', $staffIds);

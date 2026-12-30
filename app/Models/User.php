@@ -202,7 +202,7 @@ class User extends Authenticatable
 
     public function canMovePipelineStages(): bool
     {
-        if ($this->isSuperAdmin()) {
+        if ($this->isSuperAdmin() || $this->isTeamLeader()) {
             return true;
         }
 

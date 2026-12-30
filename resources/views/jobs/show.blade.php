@@ -1237,6 +1237,38 @@
                             </div>
                         </div>
 
+                        {{-- Quick Jump to Any Pipeline Stage Forward or Back (Super Admin & Team Leader) --}}
+                        @if($effUser->hasRole(['super_admin', 'team_leader']))
+                            <form x-show="!selectedApp.is_rejected && joiningFormAppId !== selectedApp.app_id"
+                                  x-cloak
+                                  method="POST"
+                                  :action="'{{ url('/applications') }}/' + selectedApp.app_id + '/transition'"
+                                  class="rounded-xl border border-violet-200/80 bg-violet-50/40 p-2.5">
+                                @csrf
+                                <input type="hidden" name="lock_version" :value="selectedApp.lock_version">
+                                <input type="hidden" name="leave_job_status" value="1">
+                                <label class="mb-1.5 block text-[11px] font-bold text-violet-900">Move to Any Stage (Forward / Back)</label>
+                                <div class="flex items-center gap-2">
+                                    <select name="target_stage" :value="selectedApp.stage" class="field h-8 flex-1 bg-white py-1 text-xs">
+                                        <option value="sourced">Leads (Sourced)</option>
+                                        <option value="screened">Internal Screening</option>
+                                        <option value="submitted">Screening (Client)</option>
+                                        <option value="interview_scheduled">{{ $round1Label }}</option>
+                                        <option value="interview_in_progress">{{ $round2Label }}</option>
+                                        <option value="selected">Selected</option>
+                                        <option value="offer_released">Offer Released</option>
+                                        <option value="joining_pending">Joining Pending</option>
+                                        <option value="joined">Joined</option>
+                                        <option value="on_hold">On Hold</option>
+                                        <option value="dropped_out">Dropped Out</option>
+                                    </select>
+                                    <button type="submit" class="h-8 shrink-0 rounded-lg bg-violet-700 px-3 text-xs font-bold text-white transition hover:bg-violet-800">
+                                        Move
+                                    </button>
+                                </div>
+                            </form>
+                        @endif
+
                         {{-- Joined Card Action Buttons (Only buttons shown initially; forms open on click; Move to Job Status only after Joined) --}}
                         <div x-show="selectedApp.stage === 'joined' && selectedApp.column !== 'job-status' && !selectedApp.is_resigned && joiningFormAppId !== selectedApp.app_id" x-cloak class="space-y-3">
                             <div x-show="selectedApp.joining_completed" class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-1.5">

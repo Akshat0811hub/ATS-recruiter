@@ -328,4 +328,106 @@ class SecurityAndUxHardeningTest extends TestCase
         $remainingTemps = glob(storage_path('app/private/tmp_share_mail/share_'.$this->job->id.'_*.bin')) ?: [];
         $this->assertSame([], $remainingTemps);
     }
+
+    public function test_team_leader_can_view_and_move_all_candidates_forward_and_backward_in_pipeline(): void
+    {
+        $tlRole = Role::where('slug', 'team_leader')->firstOrFail();
+        $teamLeader = User::create([
+            'employee_code' => 'ORB-TL-PIPE1',
+            'organisation_id' => $this->superAdmin->organisation_id,
+            'role_id' => $tlRole->id,
+            'name' => 'Team Leader Pipeline',
+            'email' => 'tl.pipeline@orbitouch.test',
+            'password' => bcrypt('Secret@123'),
+            'is_active' => true,
+        ]);
+
+        // Candidate & application owned by Super Admin (NOT under TL's reporting_manager_id!)
+        $adminCandidate = Candidate::create([
+            'full_name' => 'Admin Sourced Candidate',
+            'mobile_number' => '9876549988',
+            'email' => 'admin.cand@example.com',
+            'assigned_recruiter_id' => $this->superAdmin->id,
+            'created_by' => $this->superAdmin->id,
+        ]);
+        $adminApp = CandidateApplication::create([
+            'candidate_id' => $adminCandidate->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'recruiter_id' => $this->superAdmin->id,
+            'pipeline_stage' => 'sourced',
+        ]);
+
+        // Candidate & application owned by an unassigned Recruiter (NOT under TL's reporting_manager_id!)
+        $recCandidate = Candidate::create([
+            'full_name' => 'Recruiter Sourced Candidate',
+            'mobile_number' => '9876549977',
+            'email' => 'rec.cand@example.com',
+            'assigned_recruiter_id' => $this->recruiter->id,
+            'created_by' => $this->recruiter->id,
+        ]);
+        $recApp = CandidateApplication::create([
+            'candidate_id' => $recCandidate->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'recruiter_id' => $this->recruiter->id,
+            'pipeline_stage' => 'screened',
+        ]);
+
+        // TL sees both candidates on Job Tracker (with direct Forward/Back stage jumper) & Visual Pipeline
+        $this->actingAs($teamLeader)
+            ->get(route('jobs.show', $this->job))
+            ->assertOk()
+            ->assertSee('Admin Sourced Candidate')
+            ->assertSee('Recruiter Sourced Candidate')
+            ->assertSee('Move to Any Stage (Forward / Back)');
+
+        $this->actingAs($teamLeader)
+            ->get(route('pipeline.index'))
+            ->assertOk()
+            ->assertSee('Admin Sourced Candidate')
+            ->assertSee('Recruiter Sourced Candidate');
+
+        // TL moves Admin's candidate FORWARD (sourced -> interview_scheduled -> joined) and BACKWARD (joined -> screened)
+        $this->actingAs($teamLeader)
+            ->postJson(route('applications.transition', $adminApp), [
+                'target_stage' => 'interview_scheduled',
+                'lock_version' => $adminApp->lock_version,
+            ])
+            ->assertOk()
+            ->assertJsonPath('new_stage', 'interview_scheduled');
+
+        $this->actingAs($teamLeader)
+            ->postJson(route('applications.transition', $adminApp), [
+                'target_stage' => 'joined',
+                'lock_version' => $adminApp->fresh()->lock_version,
+            ])
+            ->assertOk()
+            ->assertJsonPath('new_stage', 'joined');
+
+        $this->actingAs($teamLeader)
+            ->postJson(route('applications.transition', $adminApp), [
+                'target_stage' => 'screened',
+                'lock_version' => $adminApp->fresh()->lock_version,
+            ])
+            ->assertOk()
+            ->assertJsonPath('new_stage', 'screened');
+
+        // TL also moves unassigned Recruiter's candidate backward (screened -> sourced)
+        $this->actingAs($teamLeader)
+            ->postJson(route('applications.transition', $recApp), [
+                'target_stage' => 'sourced',
+                'lock_version' => $recApp->lock_version,
+            ])
+            ->assertOk()
+            ->assertJsonPath('new_stage', 'sourced');
+
+        // Recruiter STILL remains isolated and cannot move Admin's candidate
+        $this->actingAs($this->recruiter)
+            ->postJson(route('applications.transition', $adminApp), [
+                'target_stage' => 'submitted',
+                'lock_version' => $adminApp->fresh()->lock_version,
+            ])
+            ->assertForbidden();
+    }
 }
