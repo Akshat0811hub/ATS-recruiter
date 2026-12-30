@@ -7,19 +7,19 @@
 @source '../views/**/*.blade.php';
 
 @theme {
-    --text-xs: 1rem;
-    --text-sm: 1.125rem;
-    --text-base: 1.25rem;
-    --text-lg: 1.375rem;
-    --text-xl: 1.5rem;
-    --text-2xl: 1.75rem;
-    --text-3xl: 2.125rem;
-    --text-4xl: 2.5rem;
-    --text-5xl: 3.25rem;
-    --text-6xl: 4rem;
-    --text-7xl: 4.75rem;
-    --text-8xl: 6.25rem;
-    --text-9xl: 8.25rem;
+    --text-xs: 0.9375rem;
+    --text-sm: 1.0625rem;
+    --text-base: 1.1875rem;
+    --text-lg: 1.3125rem;
+    --text-xl: 1.4375rem;
+    --text-2xl: 1.6875rem;
+    --text-3xl: 2.0625rem;
+    --text-4xl: 2.4375rem;
+    --text-5xl: 3.1875rem;
+    --text-6xl: 3.9375rem;
+    --text-7xl: 4.6875rem;
+    --text-8xl: 6.1875rem;
+    --text-9xl: 8.1875rem;
     --font-sans: 'Instrument Sans', 'Inter', 'Segoe UI', ui-sans-serif, system-ui, -apple-system, sans-serif;
     --color-orbit-navy: #0B1528;
     --color-orbit-navy-light: #13223E;
@@ -85,10 +85,10 @@
 }
 
 @layer utilities {
-    .text-\[9px\] { font-size: 0.8125rem; }
-    .text-\[10px\] { font-size: 0.875rem; }
-    .text-\[11px\] { font-size: 0.9375rem; }
-    .text-\[13px\] { font-size: 1.0625rem; }
+    .text-\[9px\] { font-size: 0.75rem; }
+    .text-\[10px\] { font-size: 0.8125rem; }
+    .text-\[11px\] { font-size: 0.875rem; }
+    .text-\[13px\] { font-size: 1rem; }
 }
 
 button, a, input, select, textarea, summary { -webkit-tap-highlight-color: transparent; }

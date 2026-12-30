@@ -369,7 +369,7 @@ class SecurityAndUxHardeningTest extends TestCase
         $log = EmailLog::where('template_slug', 'share_candidates_with_client')->sole();
         $this->assertSame('queued', $log->delivery_status);
         $this->assertDatabaseMissing('client_submissions', ['candidate_application_id' => $application->id]);
-        $job = Bus::dispatched(SendCandidateShareEmail::class)->sole();
+        $job = Bus::dispatchedAfterResponse(SendCandidateShareEmail::class)->sole();
 
         $firstTransport = $this->mock(SmtpTransport::class, fn ($mock) => $mock
             ->shouldReceive('start')->once()->andThrow(new TransportException('Connection timed out')));
@@ -389,6 +389,54 @@ class SecurityAndUxHardeningTest extends TestCase
 
         $this->assertSame('smtp_accepted', $log->refresh()->delivery_status);
         $this->assertDatabaseHas('client_submissions', ['candidate_application_id' => $application->id]);
+        $this->assertSame(587, cache('ats_gmail_working_port'));
+    }
+
+    public function test_share_email_never_deletes_permanent_candidate_resume_file_on_local_disk(): void
+    {
+        $tmpResumePath = storage_path('app/private/resumes/test_permanent_resume_'.uniqid().'.pdf');
+        if (! is_dir(dirname($tmpResumePath))) {
+            @mkdir(dirname($tmpResumePath), 0775, true);
+        }
+        file_put_contents($tmpResumePath, '%PDF-1.4 sample');
+
+        try {
+            $log = EmailLog::create([
+                'template_slug' => 'share_candidates_with_client',
+                'recipient_email' => 'client@example.com',
+                'subject' => 'Resume Preservation Check',
+                'body_preview' => 'Testing',
+                'delivery_status' => 'queued',
+                'related_type' => JobRequirement::class,
+                'related_id' => $this->job->id,
+                'triggered_by' => $this->superAdmin->id,
+            ]);
+
+            $job = new SendCandidateShareEmail($log->id, [
+                'to' => ['client@example.com'],
+                'cc' => [],
+                'bcc' => [],
+                'subject' => 'Resume Preservation Check',
+                'html' => '<p>Hello</p>',
+                'reply_email' => 'sender@example.com',
+                'reply_name' => 'Sender',
+                'attachments' => [[
+                    'disk' => 'local',
+                    'file_path' => 'resumes/'.basename($tmpResumePath),
+                    'local_path' => $tmpResumePath,
+                    'is_temp' => false,
+                    'name' => 'Candidate_CV.pdf',
+                    'mime' => 'application/pdf',
+                ]],
+            ], []);
+
+            // Even when SMTP fails/runs, permanent candidate resume file MUST remain intact on disk!
+            $job->failed(new \RuntimeException('Simulated failure'));
+
+            $this->assertFileExists($tmpResumePath);
+        } finally {
+            @unlink($tmpResumePath);
+        }
     }
 
     public function test_team_leader_can_view_and_move_all_candidates_forward_and_backward_in_pipeline(): void

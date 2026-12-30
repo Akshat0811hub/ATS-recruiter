@@ -10,6 +10,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Mail\Mailer;
 use Illuminate\Mail\Message;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -68,6 +69,14 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
             $port = 465;
         }
 
+        // Reuse the fastest verified Gmail port from cache so we never wait on a blocked port twice.
+        if (strtolower($host) === 'smtp.gmail.com' && in_array($port, [465, 587], true)) {
+            $cachedPort = Cache::get('ats_gmail_working_port');
+            if (in_array($cachedPort, [465, 587], true)) {
+                $port = (int) $cachedPort;
+            }
+        }
+
         return [
             'transport' => 'smtp',
             'host' => $host,
@@ -77,13 +86,18 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
             },
             'username' => $user,
             'password' => $password,
-            'timeout' => 10,
+            'timeout' => 6,
             'require_tls' => $port !== 465,
         ];
     }
 
     public function handle(): void
     {
+        if (function_exists('ignore_user_abort')) {
+            @ignore_user_abort(true);
+        }
+        @set_time_limit(120);
+
         if (! EmailLog::whereKey($this->emailLogId)->where('delivery_status', 'queued')->update([
             'delivery_status' => 'sending',
             'smtp_response' => 'Connecting to the SMTP provider',
@@ -107,7 +121,7 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
                 $message->subject($this->message['subject'])->replyTo($this->message['reply_email'], $this->message['reply_name']);
 
                 foreach ($this->message['attachments'] as $attachment) {
-                    if ($attachment['local_path']) {
+                    if ($attachment['local_path'] && is_file($attachment['local_path'])) {
                         $message->attach($attachment['local_path'], ['as' => $attachment['name'], 'mime' => $attachment['mime']]);
 
                         continue;
@@ -128,6 +142,8 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
             ]);
 
             self::recordSubmissions($this->submissions);
+        } catch (Throwable $exception) {
+            $this->failed($exception);
         } finally {
             $this->removeTemporaryFiles();
         }
@@ -143,6 +159,9 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
 
         try {
             $transport->start();
+            if (strtolower($smtp['host']) === 'smtp.gmail.com' && in_array($smtp['port'], [465, 587], true)) {
+                Cache::put('ats_gmail_working_port', $smtp['port'], now()->addHours(24));
+            }
         } catch (TransportExceptionInterface $exception) {
             if (strtolower($smtp['host']) !== 'smtp.gmail.com'
                 || ! in_array($smtp['port'], [465, 587], true)
@@ -156,6 +175,7 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
             $smtp['require_tls'] = $smtp['port'] !== 465;
             $mailer = Mail::build($smtp);
             $mailer->getSymfonyTransport()->start();
+            Cache::put('ats_gmail_working_port', $smtp['port'], now()->addHours(24));
         }
 
         return $mailer;
@@ -192,9 +212,19 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
 
     private function removeTemporaryFiles(): void
     {
+        $tmpRoot = realpath(storage_path('app/private/tmp_share_mail'));
+        if ($tmpRoot === false) {
+            return;
+        }
+
         foreach ($this->message['attachments'] as $attachment) {
-            if ($attachment['local_path'] && is_file($attachment['local_path'])) {
-                unlink($attachment['local_path']);
+            if (empty($attachment['is_temp']) || empty($attachment['local_path'])) {
+                continue;
+            }
+
+            $realFile = realpath((string) $attachment['local_path']);
+            if ($realFile !== false && str_starts_with($realFile, $tmpRoot) && is_file($realFile)) {
+                @unlink($realFile);
             }
         }
     }

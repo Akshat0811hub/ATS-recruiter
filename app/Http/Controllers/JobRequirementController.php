@@ -1605,6 +1605,7 @@ class JobRequirementController extends Controller
                     'disk' => $sr->disk,
                     'file_path' => $sr->file_path,
                     'local_path' => $isLocalDisk ? Storage::disk($sr->disk)->path($sr->file_path) : null,
+                    'is_temp' => false,
                     'name' => $app->candidate?->primaryResume?->original_filename ?: $sr->original_name,
                     'mime' => $sr->mime_type ?: 'application/octet-stream',
                 ];
@@ -1626,6 +1627,7 @@ class JobRequirementController extends Controller
                         'disk' => null,
                         'file_path' => null,
                         'local_path' => $tmpCopy,
+                        'is_temp' => true,
                         'name' => $extra->getClientOriginalName(),
                         'mime' => $extra->getMimeType() ?: 'application/octet-stream',
                     ];
@@ -1664,7 +1666,9 @@ class JobRequirementController extends Controller
             ]);
 
             if ($useLiveSmtp) {
-                Bus::dispatch(new SendCandidateShareEmail($emailLog->id, [
+                // Dispatch immediately after HTTP response flushes so the page reloads in <0.5s with zero 504
+                // AND sends right away without waiting on a separate Hostinger queue cron interval.
+                Bus::dispatchAfterResponse(new SendCandidateShareEmail($emailLog->id, [
                     'to' => $toList,
                     'cc' => $ccList,
                     'bcc' => $bccList,
@@ -1714,6 +1718,6 @@ class JobRequirementController extends Controller
             : '';
 
         return redirect()->route('jobs.share', $job)
-            ->with('success', "Email queued for {$selectedApps->count()} candidate(s) with ".count($attachments)." attachment(s){$skippedNote}. Check delivery status on this page.");
+            ->with('success', "Sending {$selectedApps->count()} candidate(s) with ".count($attachments)." attachment(s){$skippedNote} in the background — status updates automatically in a few seconds.");
     }
 }
