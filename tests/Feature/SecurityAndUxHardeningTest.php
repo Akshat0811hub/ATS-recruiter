@@ -715,4 +715,62 @@ class SecurityAndUxHardeningTest extends TestCase
             ])
             ->assertForbidden();
     }
+
+    public function test_share_email_places_candidates_table_below_intro_lines_and_above_signature_when_placeholder_removed(): void
+    {
+        config([
+            'mail.mailers.smtp.host' => 'smtp.gmail.com',
+            'mail.mailers.smtp.port' => 587,
+            'mail.mailers.smtp.username' => 'orbitouch.neetu@gmail.com',
+            'mail.mailers.smtp.password' => 'test-app-password',
+        ]);
+        Bus::fake([SendCandidateShareEmail::class]);
+
+        $candidate = Candidate::create([
+            'full_name' => 'Chiragkumar Chauhan',
+            'mobile_number' => '9601287669',
+            'email' => 'chirag@example.com',
+            'assigned_recruiter_id' => $this->superAdmin->id,
+            'created_by' => $this->superAdmin->id,
+        ]);
+        $application = CandidateApplication::create([
+            'candidate_id' => $candidate->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'recruiter_id' => $this->superAdmin->id,
+            'pipeline_stage' => 'screened',
+        ]);
+
+        $bodyWithoutPlaceholder = "Dear Payal,\n\nHope you are doing well!\n\nPlease find the profiles below, and help us with the feedback.\n\nJyoti Shah\n9211711373";
+
+        $this->actingAs($this->superAdmin)
+            ->postJson(route('jobs.share.send', $this->job), [
+                'application_ids' => [$application->id],
+                'to_emails' => 'client@example.com',
+                'subject' => 'Profiles || Quality Control Head',
+                'body' => $bodyWithoutPlaceholder,
+                'attach_resumes' => '0',
+            ])
+            ->assertStatus(202);
+
+        $dispatched = Bus::dispatchedAfterResponse(SendCandidateShareEmail::class)->sole();
+        $html = $dispatched->message['html'];
+
+        $posDear = strpos($html, 'Dear Payal,');
+        $posHope = strpos($html, 'Hope you are doing well!');
+        $posIntro = strpos($html, 'Please find the profiles below, and help us with the feedback.');
+        $posTable = strpos($html, '<table');
+        $posSig = strpos($html, 'Jyoti Shah');
+
+        $this->assertNotFalse($posDear);
+        $this->assertNotFalse($posHope);
+        $this->assertNotFalse($posIntro);
+        $this->assertNotFalse($posTable);
+        $this->assertNotFalse($posSig);
+
+        $this->assertLessThan($posHope, $posDear);
+        $this->assertLessThan($posIntro, $posHope);
+        $this->assertLessThan($posTable, $posIntro);
+        $this->assertLessThan($posSig, $posTable);
+    }
 }

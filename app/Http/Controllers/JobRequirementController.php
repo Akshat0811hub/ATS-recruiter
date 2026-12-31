@@ -1612,12 +1612,14 @@ class JobRequirementController extends Controller
         $escapedBody = nl2br(e($resolvedBody));
         if (str_contains($escapedBody, '{{candidates_table}}')) {
             $bodyWithTable = str_replace('{{candidates_table}}', $tableHtml, $escapedBody);
+        } elseif (preg_match('/((?:please\s+find|find\s+(?:the\s+)?(?:profiles?|candidates?|resumes?|details?)\s+below|attached\s+(?:herewith|below)|help\s+us\s+with\s+(?:the\s+)?feedback)[^\n<]*(?:<br\s*\/?>\s*)*)/i', $escapedBody, $im, PREG_OFFSET_CAPTURE)) {
+            $pos = $im[0][1] + strlen($im[0][0]);
+            $before = rtrim(substr($escapedBody, 0, $pos));
+            $after = ltrim(substr($escapedBody, $pos));
+            $bodyWithTable = $before.'<br>'.$tableHtml.($after !== '' ? '<br>'.$after : '');
         } elseif (preg_match('/(<br\s*\/?>\s*)*((?:warm|best|kind|thanks\s*(?:&amp;|&)\s*)?regards\b|sincerely\b|thank\s+you\b)/i', $escapedBody, $m, PREG_OFFSET_CAPTURE)) {
             $pos = $m[0][1];
             $bodyWithTable = substr($escapedBody, 0, $pos).'<br>'.$tableHtml.'<br>'.substr($escapedBody, $pos);
-        } elseif (preg_match('/^(dear\b[^\n<]*(?:<br\s*\/?>\s*){1,2})/i', $escapedBody, $dm)) {
-            $pos = strlen($dm[0]);
-            $bodyWithTable = substr($escapedBody, 0, $pos).$tableHtml.'<br>'.substr($escapedBody, $pos);
         } else {
             $bodyWithTable = $escapedBody.'<br>'.$tableHtml;
         }
