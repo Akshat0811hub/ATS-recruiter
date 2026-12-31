@@ -46,6 +46,7 @@ return [
             'username' => trim((string) env('MAIL_USERNAME', '')) ?: null,
             'password' => preg_replace('/\s+/', '', (string) env('MAIL_PASSWORD', '')) ?: null,
             'timeout' => (int) env('MAIL_TIMEOUT', 20),
+            'source_ip' => env('MAIL_SOURCE_IP', '0.0.0.0') ?: null,
             'local_domain' => env('MAIL_EHLO_DOMAIN', parse_url((string) env('APP_URL', 'http://localhost'), PHP_URL_HOST)),
         ],
 

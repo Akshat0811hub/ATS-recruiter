@@ -12,12 +12,15 @@ use Illuminate\Mail\Mailer;
 use Illuminate\Mail\Message;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
+use Symfony\Component\Mailer\Transport\Smtp\EsmtpTransport;
 use Symfony\Component\Mailer\Transport\Smtp\SmtpTransport;
+use Symfony\Component\Mailer\Transport\Smtp\Stream\SocketStream;
 use Throwable;
 
 class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
@@ -26,6 +29,16 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
 
     public const FROM_EMAIL = 'orbitouch.neetu@gmail.com';
 
+    public const TEMPLATE = 'share_candidates_with_client';
+
+    public const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024;
+
+    public const SIZE_ERROR = 'Attachments exceed 18 MB. Select fewer candidates or remove the additional file.';
+
+    private const STALE_SECONDS = 120;
+
+    private const UNCONFIRMED = 'SMTP acceptance could not be confirmed. Check the sender’s Sent folder before resending.';
+
     public int $tries = 1;
 
     public int $timeout = 50;
@@ -33,7 +46,7 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
     public bool $failOnTimeout = true;
 
     /**
-     * @param  array{to:list<string>, cc:list<string>, bcc:list<string>, subject:string, html:string, reply_email:string, reply_name:string, attachments:list<array{disk:?string, file_path:?string, local_path:?string, name:string, mime:string}>}  $message
+     * @param  array{to:list<string>, cc:list<string>, bcc:list<string>, subject:string, html:string, reply_email:string, reply_name:string, attachments:list<array{disk:?string, file_path:?string, local_path:?string, is_temp:bool, name:string, mime:string}>}  $message
      * @param  list<array<string, mixed>>  $submissions
      */
     public function __construct(
@@ -42,15 +55,43 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
         public array $submissions,
     ) {}
 
-    /** @return array{transport:string, host:string, port:int, scheme:string, username:string, password:string, timeout:int, require_tls:bool}|null */
+    public static function expireIfStale(EmailLog $log): void
+    {
+        if (! in_array($log->delivery_status, ['queued', 'sending'], true)) {
+            return;
+        }
+
+        $queued = $log->delivery_status === 'queued';
+        $timestamp = $queued ? 'created_at' : 'updated_at';
+        $cutoff = now()->subSeconds(self::STALE_SECONDS);
+        if ($log->{$timestamp}->gte($cutoff)) {
+            return;
+        }
+
+        EmailLog::whereKey($log->id)->where('delivery_status', $log->delivery_status)
+            ->where($timestamp, '<', $cutoff)->update([
+                'delivery_status' => 'failed',
+                'smtp_response' => $queued ? 'The email did not start sending. Please try again.' : self::UNCONFIRMED,
+            ]);
+        $log->refresh();
+    }
+
+    public static function hasSmtpCredentials(): bool
+    {
+        return filled(config('mail.mailers.smtp.password')) || filled(SystemSetting::getValue('smtp_password_enc'));
+    }
+
+    /** @return array{transport:string, host:string, port:int, scheme:string, username:string, password:string, timeout:int, source_ip:string, require_tls:bool}|null */
     public static function smtpConfiguration(): ?array
     {
-        $host = trim((string) (SystemSetting::getValue('smtp_host') ?: config('mail.mailers.smtp.host') ?: 'smtp.gmail.com'));
-        $port = (int) (SystemSetting::getValue('smtp_port') ?: config('mail.mailers.smtp.port') ?: 465);
-        $scheme = trim((string) (SystemSetting::getValue('smtp_scheme') ?: config('mail.mailers.smtp.scheme') ?: 'smtps'));
-        $user = trim((string) (SystemSetting::getValue('smtp_username') ?: config('mail.mailers.smtp.username') ?: self::FROM_EMAIL));
+        $settings = SystemSetting::whereIn('key', ['smtp_host', 'smtp_port', 'smtp_scheme', 'smtp_username', 'smtp_password_enc'])
+            ->pluck('value', 'key');
+        $host = trim((string) ($settings->get('smtp_host') ?: config('mail.mailers.smtp.host') ?: 'smtp.gmail.com'));
+        $port = (int) ($settings->get('smtp_port') ?: config('mail.mailers.smtp.port') ?: 465);
+        $scheme = trim((string) ($settings->get('smtp_scheme') ?: config('mail.mailers.smtp.scheme') ?: 'smtps'));
+        $user = trim((string) ($settings->get('smtp_username') ?: config('mail.mailers.smtp.username') ?: self::FROM_EMAIL));
         $password = '';
-        $encrypted = SystemSetting::getValue('smtp_password_enc');
+        $encrypted = $settings->get('smtp_password_enc');
         if ($encrypted) {
             try {
                 $password = Crypt::decryptString((string) $encrypted);
@@ -87,6 +128,7 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
             'username' => $user,
             'password' => $password,
             'timeout' => 6,
+            'source_ip' => '0.0.0.0',
             'require_tls' => $port !== 465,
         ];
     }
@@ -98,19 +140,40 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
         }
         @set_time_limit(120);
 
-        if (! EmailLog::whereKey($this->emailLogId)->where('delivery_status', 'queued')->update([
-            'delivery_status' => 'sending',
-            'smtp_response' => 'Connecting to the SMTP provider',
-        ])) {
+        $claimed = EmailLog::whereKey($this->emailLogId)
+            ->where('delivery_status', 'queued')
+            ->where('created_at', '>=', now()->subSeconds(self::STALE_SECONDS))
+            ->update([
+                'delivery_status' => 'sending',
+                'smtp_response' => 'Preparing attachments…',
+            ]);
+
+        if (! $claimed) {
+            $log = EmailLog::find($this->emailLogId);
+            if ($log) {
+                self::expireIfStale($log);
+            }
+            if (! $log || $log->delivery_status === 'failed') {
+                $this->removeTemporaryFiles();
+            }
+
             return;
         }
 
+        $accepted = false;
+        $transmitting = false;
         try {
             $smtp = self::smtpConfiguration() ?? throw new RuntimeException('SMTP credentials are unavailable.');
+            $attachments = $this->prepareAttachments();
+            if (! EmailLog::whereKey($this->emailLogId)->where('delivery_status', 'sending')
+                ->update(['smtp_response' => 'Connecting to the mail server…'])) {
+                return;
+            }
             $mailer = $this->connect($smtp);
             $fromName = (string) (SystemSetting::getValue('smtp_from_name', 'OrbiTouch HR') ?: 'OrbiTouch HR');
 
-            $mailer->html($this->message['html'], function (Message $message) use ($fromName): void {
+            $transmitting = true;
+            $sent = $mailer->html($this->message['html'], function (Message $message) use ($fromName, $attachments): void {
                 $message->from(self::FROM_EMAIL, $fromName)->to($this->message['to']);
                 if ($this->message['cc'] !== []) {
                     $message->cc($this->message['cc']);
@@ -120,36 +183,78 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
                 }
                 $message->subject($this->message['subject'])->replyTo($this->message['reply_email'], $this->message['reply_name']);
 
-                foreach ($this->message['attachments'] as $attachment) {
-                    if ($attachment['local_path'] && is_file($attachment['local_path'])) {
+                foreach ($attachments as $attachment) {
+                    if ($attachment['local_path']) {
                         $message->attach($attachment['local_path'], ['as' => $attachment['name'], 'mime' => $attachment['mime']]);
-
-                        continue;
+                    } else {
+                        $message->attachData($attachment['data'], $attachment['name'], ['mime' => $attachment['mime']]);
                     }
-
-                    $bytes = Storage::disk($attachment['disk'])->get($attachment['file_path']);
-                    if ($bytes === null) {
-                        throw new RuntimeException('A selected résumé is no longer available.');
-                    }
-                    $message->attachData($bytes, $attachment['name'], ['mime' => $attachment['mime']]);
                 }
             });
+            if ($sent === null) {
+                throw new RuntimeException('No SMTP confirmation.');
+            }
 
-            EmailLog::whereKey($this->emailLogId)->update([
-                'delivery_status' => 'smtp_accepted',
-                'smtp_response' => 'Accepted by the configured SMTP provider',
-                'sent_at' => now(),
-            ]);
-
-            self::recordSubmissions($this->submissions);
+            $accepted = true;
+            DB::transaction(function (): void {
+                self::recordSubmissions($this->submissions);
+                $this->markAccepted('Email accepted by the mail server for '.count($this->submissions).' candidate(s).');
+            }, 3);
         } catch (Throwable $exception) {
-            $this->failed($exception);
+            if ($accepted) {
+                $this->markAccepted('Email accepted, but the candidate list could not be updated. Contact an administrator before resending.');
+                report($exception);
+            } else {
+                $this->recordFailure($exception, $transmitting);
+            }
         } finally {
             $this->removeTemporaryFiles();
         }
     }
 
-    private function connect(array $smtp): Mailer
+    private function markAccepted(string $message): void
+    {
+        EmailLog::whereKey($this->emailLogId)->update([
+            'delivery_status' => 'smtp_accepted',
+            'smtp_response' => $message,
+            'sent_at' => now(),
+        ]);
+    }
+
+    /** @return list<array{local_path:?string, name:string, mime:string, data?:string}> */
+    private function prepareAttachments(): array
+    {
+        $attachments = [];
+        $totalBytes = 0;
+        foreach ($this->message['attachments'] as $attachment) {
+            if ($attachment['local_path']) {
+                if (! is_file($attachment['local_path']) || ! is_readable($attachment['local_path'])) {
+                    throw new RuntimeException('Attachment unavailable.');
+                }
+                $totalBytes += filesize($attachment['local_path']);
+            } else {
+                try {
+                    $bytes = Storage::disk($attachment['disk'])->get($attachment['file_path']);
+                } catch (Throwable $exception) {
+                    throw new RuntimeException('Attachment unavailable.', previous: $exception);
+                }
+                if ($bytes === null) {
+                    throw new RuntimeException('Attachment unavailable.');
+                }
+                $totalBytes += strlen($bytes);
+                $attachment['data'] = $bytes;
+            }
+
+            if ($totalBytes > self::MAX_ATTACHMENT_BYTES) {
+                throw new RuntimeException(self::SIZE_ERROR);
+            }
+            $attachments[] = $attachment;
+        }
+
+        return $attachments;
+    }
+
+    public static function connectMailer(array $smtp): Mailer
     {
         $mailer = Mail::build($smtp);
         $transport = $mailer->getSymfonyTransport();
@@ -174,11 +279,25 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
             $smtp['scheme'] = $smtp['port'] === 465 ? 'smtps' : 'smtp';
             $smtp['require_tls'] = $smtp['port'] !== 465;
             $mailer = Mail::build($smtp);
-            $mailer->getSymfonyTransport()->start();
+            $transport = $mailer->getSymfonyTransport();
+            $transport->start();
             Cache::put('ats_gmail_working_port', $smtp['port'], now()->addHours(24));
         }
 
+        // After the fast 6s connect succeeds, raise the stream timeout to 25s so large PDF uploads & Gmail scanning never time out.
+        if (in_array(get_class($transport), [EsmtpTransport::class, SmtpTransport::class], true)) {
+            $stream = $transport->getStream();
+            if ($stream instanceof SocketStream) {
+                $stream->setTimeout(25);
+            }
+        }
+
         return $mailer;
+    }
+
+    private function connect(array $smtp): Mailer
+    {
+        return self::connectMailer($smtp);
     }
 
     /** @param  list<array<string, mixed>>  $submissions */
@@ -197,19 +316,20 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
 
     public function failed(?Throwable $exception): void
     {
+        $this->recordFailure($exception, true);
         $this->removeTemporaryFiles();
+    }
 
-        $reason = 'SMTP acceptance could not be confirmed. Check the sender inbox before resending.';
-        if ($exception) {
-            $msg = $exception->getMessage();
-            if (preg_match('/535|auth|username and password not accepted|invalid login/i', $msg)) {
-                $reason = 'Gmail SMTP authentication failed — please verify the 16-letter Google App Password in Settings → Email Configuration.';
-            } elseif (preg_match('/timed?\s*out|could not be established|connection refused/i', $msg)) {
-                $reason = 'Could not reach Gmail SMTP server in time — please retry in a moment.';
-            } elseif (preg_match('/message size|too large|exceeds/i', $msg)) {
-                $reason = 'Total resume attachment size exceeded Gmail limits — try sharing fewer resumes per email.';
-            }
-        }
+    private function recordFailure(?Throwable $exception, bool $transmitting): void
+    {
+        $message = $exception?->getMessage() ?? '';
+        $reason = match (true) {
+            $message === 'Attachment unavailable.' => 'An attachment could not be read. Check the selected résumés and additional file.',
+            $message === 'SMTP credentials are unavailable.', (bool) preg_match('/535|auth|username and password not accepted|invalid login/i', $message) => 'Mail sign-in failed. Check the SMTP username and app password in Settings.',
+            $message === self::SIZE_ERROR, (bool) preg_match('/message size|too large|exceeds/i', $message) => self::SIZE_ERROR,
+            ! $transmitting && (bool) preg_match('/timed?\s*out|could not be established|connection refused/i', $message) => 'Could not connect to the mail server. Please try again.',
+            default => self::UNCONFIRMED,
+        };
 
         EmailLog::whereKey($this->emailLogId)->whereIn('delivery_status', ['queued', 'sending'])->update([
             'delivery_status' => 'failed',
@@ -219,7 +339,7 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
         Log::warning('Candidate share email job could not complete', [
             'email_log_id' => $this->emailLogId,
             'exception_type' => $exception ? get_class($exception) : null,
-            'message' => $exception?->getMessage(),
+            'reason' => $reason,
         ]);
     }
 

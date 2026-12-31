@@ -7,6 +7,7 @@ use App\Models\AtsNotification;
 use App\Models\CandidateApplication;
 use App\Models\Client;
 use App\Models\ClientContact;
+use App\Models\ClientSubmission;
 use App\Models\EmailLog;
 use App\Models\InterviewRoundDefinition;
 use App\Models\JobAssignment;
@@ -19,6 +20,8 @@ use App\Services\EmailService;
 use App\Services\JobDuplicateService;
 use App\Services\RecruitmentAccess;
 use App\Services\StorageManagementService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
@@ -26,6 +29,8 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Illuminate\View\View;
 
 class JobRequirementController extends Controller
 {
@@ -1422,7 +1427,7 @@ class JobRequirementController extends Controller
         return redirect()->route('jobs.table', $job)->with('success', 'Custom table columns saved successfully.');
     }
 
-    public function shareCandidates(Request $request, JobRequirement $job)
+    public function shareCandidates(Request $request, JobRequirement $job): View
     {
         $job->load(['client', 'assignments.recruiter', 'interviewRoundDefinitions']);
         $columns = $this->getJobTableColumns($job);
@@ -1452,22 +1457,7 @@ class JobRequirementController extends Controller
         $defaultBcc = (string) ($savedTemplate['bcc_emails'] ?? '');
         $defaultSubject = (string) ($savedTemplate['subject'] ?? "Profiles || {$job->title} @ {$job->client?->company_name} || orbitouch outsourcing private limited");
         $defaultBody = (string) ($savedTemplate['body'] ?? "Dear Sir/Ma'am,\n\nHope you are doing well!\n\nPlease find the profiles below, and help us with the feedback.\n\n{{candidates_table}}\n\nWarm Regards,\n{{recruiter_name}}\n{{recruiter_designation}}\n{{recruiter_email}} | {{recruiter_phone}}\nOrbitouch Outsourcing Private Limited");
-        // Automatically resolve stale queued/sending logs older than 2 minutes so an abandoned job never blocks the UI.
-        EmailLog::query()
-            ->where('related_type', JobRequirement::class)
-            ->where('related_id', $job->id)
-            ->whereIn('delivery_status', ['queued', 'sending'])
-            ->where('created_at', '<', now()->subMinutes(2))
-            ->update([
-                'delivery_status' => 'failed',
-                'smtp_response' => 'Previous email attempt timed out in queue. You can safely resend.',
-            ]);
-
-        $latestShareEmailLog = EmailLog::query()
-            ->where('related_type', JobRequirement::class)
-            ->where('related_id', $job->id)
-            ->latest('id')
-            ->first();
+        $latestShareEmailLog = $this->findShareEmail($job, $sender);
 
         return view('jobs.share', compact(
             'job',
@@ -1488,38 +1478,70 @@ class JobRequirementController extends Controller
         ));
     }
 
-    public function shareEmailStatus(JobRequirement $job)
+    private function findShareEmail(JobRequirement $job, User $sender, ?int $id = null, ?string $requestId = null): ?EmailLog
     {
-        EmailLog::query()
+        $query = EmailLog::query()
+            ->where('template_slug', SendCandidateShareEmail::TEMPLATE)
             ->where('related_type', JobRequirement::class)
             ->where('related_id', $job->id)
-            ->whereIn('delivery_status', ['queued', 'sending'])
-            ->where('created_at', '<', now()->subMinutes(2))
-            ->update([
-                'delivery_status' => 'failed',
-                'smtp_response' => 'Previous email attempt timed out in queue. You can safely resend.',
-            ]);
+            ->where('triggered_by', $sender->id);
 
-        $latest = EmailLog::query()
-            ->where('related_type', JobRequirement::class)
-            ->where('related_id', $job->id)
-            ->latest('id')
-            ->first();
+        if ($id !== null) {
+            $query->whereKey($id);
+        }
+        if ($requestId !== null) {
+            $query->where('share_request_id', $requestId);
+        }
 
-        return response()->json([
-            'id' => $latest?->id,
-            'status' => $latest?->delivery_status ?? 'none',
-            'message' => $latest?->smtp_response ?? '',
-            'sent_at' => $latest?->sent_at?->timezone('Asia/Kolkata')->format('j M, g:i A'),
-        ]);
+        $log = $id !== null || $requestId !== null ? $query->firstOrFail() : $query->latest('id')->first();
+        if ($log) {
+            SendCandidateShareEmail::expireIfStale($log);
+        }
+
+        return $log;
     }
 
-    public function sendShareCandidatesEmail(Request $request, JobRequirement $job)
+    public function shareEmailStatus(Request $request, JobRequirement $job): JsonResponse
+    {
+        $request->validate([
+            'id' => ['sometimes', 'integer', 'min:1'],
+            'request_id' => ['sometimes', 'uuid'],
+        ]);
+        $log = $this->findShareEmail(
+            $job,
+            RecruitmentAccess::effectiveUser() ?? $request->user(),
+            $request->has('id') ? $request->integer('id') : null,
+            $request->query('request_id')
+        );
+
+        return $this->shareStatusResponse($log);
+    }
+
+    private function shareStatusResponse(?EmailLog $log, int $httpStatus = 200): JsonResponse
+    {
+        $sharedIds = in_array($log?->delivery_status, ['smtp_accepted', 'simulated_local'], true)
+            ? RecruitmentAccess::query(ClientSubmission::class)
+                ->where('job_requirement_id', $log->related_id)
+                ->pluck('candidate_application_id')
+            : [];
+
+        return response()->json([
+            'id' => $log?->id,
+            'request_id' => $log?->share_request_id,
+            'status' => $log?->delivery_status ?? 'none',
+            'message' => $log?->smtp_response ?? '',
+            'sent_at' => $log?->sent_at?->timezone('Asia/Kolkata')->format('j M, g:i A'),
+            'shared_ids' => $sharedIds,
+        ], $httpStatus)->header('Cache-Control', 'private, no-store');
+    }
+
+    public function sendShareCandidatesEmail(Request $request, JobRequirement $job): JsonResponse|RedirectResponse
     {
         $maxKb = $this->storageService->getMaxFileUploadKb();
         $data = $request->validate([
             'application_ids' => ['required', 'array', 'min:1'],
-            'application_ids.*' => ['integer', 'exists:candidate_applications,id'],
+            'application_ids.*' => ['required', 'integer', 'min:1'],
+            'request_id' => ['sometimes', 'uuid'],
             'from_email' => ['nullable', 'email', 'max:180'],
             'to_emails' => ['required', 'string', 'max:500'],
             'cc_emails' => ['nullable', 'string', 'max:500'],
@@ -1533,44 +1555,42 @@ class JobRequirementController extends Controller
             'to_emails.required' => 'Please enter at least one client recipient email address (To).',
         ]);
 
-        $parseEmails = fn (?string $raw): array => collect(preg_split('/[\s,;]+/', (string) $raw, -1, PREG_SPLIT_NO_EMPTY))
-            ->filter(fn ($e) => filter_var($e, FILTER_VALIDATE_EMAIL))
-            ->unique()
-            ->values()
-            ->all();
+        $parseEmails = function (string $field) use ($data): array {
+            $addresses = preg_split('/[\s,;]+/', (string) ($data[$field] ?? ''), -1, PREG_SPLIT_NO_EMPTY);
+            foreach ($addresses as $address) {
+                if (! filter_var($address, FILTER_VALIDATE_EMAIL)) {
+                    throw ValidationException::withMessages([$field => 'Please check the email addresses in '.strtoupper(strtok($field, '_')).'.']);
+                }
+            }
 
-        $toList = $parseEmails($data['to_emails']);
+            return array_values(array_unique($addresses));
+        };
+
+        $toList = $parseEmails('to_emails');
         if (empty($toList)) {
-            return back()->withInput()->withErrors(['to_emails' => 'Please enter a valid recipient email address in To.']);
+            throw ValidationException::withMessages(['to_emails' => 'Please enter a valid recipient email address in To.']);
         }
-        $ccList = $parseEmails($data['cc_emails'] ?? '');
-        $bccList = $parseEmails($data['bcc_emails'] ?? '');
+        $ccList = $parseEmails('cc_emails');
+        $bccList = $parseEmails('bcc_emails');
 
-        // Persist the recruiter's edited email template on this job so they don't have to re-edit every time
-        $customFields = is_array($job->custom_fields_data) ? $job->custom_fields_data : [];
-        $customFields['share_email_template'] = [
-            'to_emails' => trim((string) $data['to_emails']),
-            'cc_emails' => trim((string) ($data['cc_emails'] ?? '')),
-            'bcc_emails' => trim((string) ($data['bcc_emails'] ?? '')),
-            'subject' => (string) $data['subject'],
-            'body' => (string) $data['body'],
-            'updated_by' => Auth::id(),
-            'updated_at' => now()->toIso8601String(),
-        ];
-        $job->update(['custom_fields_data' => $customFields]);
-
-        $sender = RecruitmentAccess::effectiveUser() ?? Auth::user();
+        $sender = RecruitmentAccess::effectiveUser() ?? $request->user();
         $columns = $this->getJobTableColumns($job);
+        $applicationIds = array_unique(array_map('intval', $data['application_ids']));
         $selectedApps = RecruitmentAccess::scope($job->applications())
-            ->with(['candidate.primaryResume.storageRecord', 'candidate.skills', 'recruiter', 'jobRequirement'])
-            ->whereIn('id', $data['application_ids'])
+            ->with(['candidate.primaryResume.storageRecord', 'candidate.skills', 'candidate.assignedRecruiter', 'recruiter', 'jobRequirement'])
+            ->whereIn('id', $applicationIds)
             ->whereNotIn('pipeline_stage', self::REJECTED_STAGES)
             ->get();
 
-        if ($selectedApps->isEmpty()) {
-            return back()->withInput()->withErrors([
-                'application_ids' => 'Rejected candidates cannot be shared with the client. Please select at least one non-rejected candidate.',
+        if ($selectedApps->count() !== count($applicationIds)) {
+            throw ValidationException::withMessages([
+                'application_ids' => 'One or more candidates are unavailable or rejected. Please check your selection.',
             ]);
+        }
+
+        $useLiveSmtp = SendCandidateShareEmail::hasSmtpCredentials();
+        if (! $useLiveSmtp && app()->environment('production')) {
+            throw ValidationException::withMessages(['email' => 'Email was not sent. Configure SMTP in Settings before sharing candidates.']);
         }
 
         $resolvedBody = str_replace(
@@ -1606,77 +1626,35 @@ class JobRequirementController extends Controller
             .'<div>'.$bodyWithTable.'</div>'
             .'</div>';
 
-        // Prepare attachment descriptors without reading every PDF into memory up-front.
-        // Cap total raw attachments at 18 MB so MIME base64 stays safely under Gmail's 25 MB limit.
-        $maxAttachmentBytes = 18 * 1024 * 1024;
-        $totalAttachmentBytes = 0;
-        $skippedAttachmentCount = 0;
         $attachments = [];
-        $tempFilesToCleanup = [];
-
+        $totalBytes = 0;
         if ($request->boolean('attach_resumes', true)) {
             foreach ($selectedApps as $app) {
-                $sr = $app->candidate?->primaryResume?->storageRecord;
-                if (! $sr || ! Storage::disk($sr->disk)->exists($sr->file_path)) {
+                $resume = $app->candidate?->primaryResume;
+                $record = $resume?->storageRecord;
+                if (! $record) {
                     continue;
                 }
 
-                $sizeBytes = (int) ($sr->size_bytes ?: 0);
-                if ($sizeBytes <= 0) {
-                    try {
-                        $sizeBytes = (int) Storage::disk($sr->disk)->size($sr->file_path);
-                    } catch (\Throwable) {
-                        $sizeBytes = 0;
-                    }
-                }
-
-                if ($totalAttachmentBytes + $sizeBytes > $maxAttachmentBytes && count($attachments) > 0) {
-                    $skippedAttachmentCount++;
-
-                    continue;
-                }
-
-                $totalAttachmentBytes += $sizeBytes;
-                $isLocalDisk = config("filesystems.disks.{$sr->disk}.driver") === 'local';
+                $totalBytes += (int) $record->size_bytes;
                 $attachments[] = [
-                    'disk' => $sr->disk,
-                    'file_path' => $sr->file_path,
-                    'local_path' => $isLocalDisk ? Storage::disk($sr->disk)->path($sr->file_path) : null,
+                    'disk' => $record->disk,
+                    'file_path' => $record->file_path,
+                    'local_path' => config("filesystems.disks.{$record->disk}.driver") === 'local'
+                        ? Storage::disk($record->disk)->path($record->file_path)
+                        : null,
                     'is_temp' => false,
-                    'name' => $app->candidate?->primaryResume?->original_filename ?: $sr->original_name,
-                    'mime' => $sr->mime_type ?: 'application/octet-stream',
+                    'name' => $resume->original_filename ?: $record->original_name,
+                    'mime' => $record->mime_type ?: 'application/octet-stream',
                 ];
             }
         }
 
-        if ($request->hasFile('extra_attachment') && $request->file('extra_attachment')->isValid()) {
-            $extra = $request->file('extra_attachment');
-            $extraSize = (int) ($extra->getSize() ?: 0);
-            if ($totalAttachmentBytes + $extraSize <= $maxAttachmentBytes || count($attachments) === 0) {
-                $tmpDir = storage_path('app/private/tmp_share_mail');
-                if (! is_dir($tmpDir)) {
-                    @mkdir($tmpDir, 0775, true);
-                }
-                $tmpCopy = $tmpDir.'/share_'.$job->id.'_'.Str::uuid()->toString().'.bin';
-                if (@copy($extra->getRealPath(), $tmpCopy)) {
-                    $tempFilesToCleanup[] = $tmpCopy;
-                    $attachments[] = [
-                        'disk' => null,
-                        'file_path' => null,
-                        'local_path' => $tmpCopy,
-                        'is_temp' => true,
-                        'name' => $extra->getClientOriginalName(),
-                        'mime' => $extra->getMimeType() ?: 'application/octet-stream',
-                    ];
-                    $totalAttachmentBytes += $extraSize;
-                }
-            } else {
-                $skippedAttachmentCount++;
-            }
+        $extra = $request->file('extra_attachment');
+        if ($totalBytes + (int) $extra?->getSize() > SendCandidateShareEmail::MAX_ATTACHMENT_BYTES) {
+            throw ValidationException::withMessages(['attach_resumes' => SendCandidateShareEmail::SIZE_ERROR]);
         }
 
-        $useLiveSmtp = SendCandidateShareEmail::smtpConfiguration() !== null;
-        $isHeavyBatch = $totalAttachmentBytes > (5 * 1024 * 1024) || count($attachments) > 5;
         $submissions = $selectedApps->map(fn (CandidateApplication $app): array => [
             'candidate_application_id' => $app->id,
             'job_requirement_id' => $job->id,
@@ -1688,22 +1666,64 @@ class JobRequirementController extends Controller
             'screening_summary' => 'Shared via Client Email ('.$data['subject'].')',
         ])->all();
 
-        $startedAt = microtime(true);
-        $sentImmediately = false;
-
+        $temporaryPath = null;
         try {
-            $emailLog = EmailLog::create([
-                'template_slug' => 'share_candidates_with_client',
-                'recipient_email' => Str::limit(implode(', ', $toList), 180, ''),
-                'recipient_name' => Str::limit((string) ($job->client?->company_name ?? ''), 150, ''),
-                'subject' => Str::limit((string) $data['subject'], 255, ''),
-                'body_preview' => Str::limit(strip_tags($resolvedBody), 500, ''),
-                'delivery_status' => $useLiveSmtp ? 'queued' : 'simulated_local',
-                'smtp_response' => $useLiveSmtp ? ($isHeavyBatch ? 'Sending large attachment batch in background' : 'Connecting to SMTP provider') : 'Recorded locally (SMTP password not configured)',
+            $emailLog = EmailLog::firstOrCreate([
                 'related_type' => JobRequirement::class,
                 'related_id' => $job->id,
                 'triggered_by' => $sender->id,
+                'template_slug' => SendCandidateShareEmail::TEMPLATE,
+                'share_request_id' => $data['request_id'] ?? (string) Str::uuid(),
+            ], [
+                'recipient_email' => Str::limit(implode(', ', $toList), 180, ''),
+                'recipient_name' => Str::limit((string) ($job->client?->company_name ?? ''), 150, ''),
+                'subject' => $data['subject'],
+                'body_preview' => Str::limit(strip_tags($resolvedBody), 500, ''),
+                'delivery_status' => $useLiveSmtp ? 'queued' : 'simulated_local',
+                'smtp_response' => $useLiveSmtp ? 'Queued for delivery.' : 'Recorded locally. SMTP is not configured and no email was sent.',
                 'sent_at' => $useLiveSmtp ? null : now(),
+            ]);
+
+            if (! $emailLog->wasRecentlyCreated) {
+                SendCandidateShareEmail::expireIfStale($emailLog);
+
+                return $this->shareResult($request, $job, $emailLog);
+            }
+
+            $customFields = $job->custom_fields_data ?? [];
+            $customFields['share_email_template'] = [
+                'to_emails' => $data['to_emails'],
+                'cc_emails' => $data['cc_emails'] ?? '',
+                'bcc_emails' => $data['bcc_emails'] ?? '',
+                'subject' => $data['subject'],
+                'body' => $data['body'],
+                'updated_by' => Auth::id(),
+                'updated_at' => now()->toIso8601String(),
+            ];
+            $job->update(['custom_fields_data' => $customFields]);
+
+            if ($useLiveSmtp && $extra) {
+                $filename = 'share_'.$job->id.'_'.Str::uuid().'.bin';
+                $mime = $extra->getMimeType() ?: 'application/octet-stream';
+                $temporaryPath = $extra->move(storage_path('app/private/tmp_share_mail'), $filename)->getPathname();
+                $attachments[] = [
+                    'disk' => null,
+                    'file_path' => null,
+                    'local_path' => $temporaryPath,
+                    'is_temp' => true,
+                    'name' => $extra->getClientOriginalName(),
+                    'mime' => $mime,
+                ];
+            }
+
+            AuditService::log($useLiveSmtp ? 'job.candidate_share_email_queued' : 'job.candidates_shared_with_client', $job, $job->id, null, [
+                'email_log_id' => $emailLog->id,
+                'from' => SendCandidateShareEmail::FROM_EMAIL,
+                'to' => $toList,
+                'candidates_count' => $selectedApps->count(),
+                'attachments_count' => count($attachments),
+                'smtp_live' => $useLiveSmtp,
+                'delivery_status' => $emailLog->delivery_status,
             ]);
 
             if ($useLiveSmtp) {
@@ -1718,68 +1738,45 @@ class JobRequirementController extends Controller
                     'attachments' => $attachments,
                 ], $submissions);
 
-                if ($isHeavyBatch) {
-                    // Large multi-resume batches (>5 MB or >5 PDFs) dispatch right after HTTP flush to avoid 504 timeouts.
-                    Bus::dispatchAfterResponse($shareJob);
-                } else {
-                    // Standard shares (1-5 resumes, <=5 MB) send immediately so delivery & "Shared" status confirm in 2-4s with zero queue wait!
-                    $shareJob->handle();
-                    $emailLog->refresh();
-                    $sentImmediately = true;
+                Bus::dispatchAfterResponse($shareJob);
+                // The scheduled worker can recover a request killed before termination. Only one process can claim this log.
+                if (in_array(config('queue.connections.'.config('queue.default').'.driver'), ['database', 'redis'], true)) {
+                    rescue(fn () => Bus::dispatch((clone $shareJob)->delay(10)));
                 }
             } else {
                 SendCandidateShareEmail::recordSubmissions($submissions);
-                foreach ($tempFilesToCleanup as $tmpPath) {
-                    @unlink($tmpPath);
-                }
             }
         } catch (\Throwable $exception) {
-            foreach ($tempFilesToCleanup as $tmpPath) {
-                @unlink($tmpPath);
+            if ($temporaryPath && is_file($temporaryPath)) {
+                @unlink($temporaryPath);
             }
-            if (isset($emailLog) && in_array($emailLog->delivery_status, ['queued', 'sending'], true)) {
-                EmailLog::whereKey($emailLog->id)->whereIn('delivery_status', ['queued', 'sending'])->update([
+            if (isset($emailLog) && $emailLog->wasRecentlyCreated) {
+                $emailLog->update([
                     'delivery_status' => 'failed',
-                    'smtp_response' => 'The email could not be sent right now. Please try again.',
+                    'smtp_response' => 'Could not prepare this email. Please check the attachments and try again.',
+                    'sent_at' => null,
                 ]);
             }
             report($exception);
 
-            return back()->withInput()->withErrors(['email' => 'Could not process this client share. Check its email status before trying again.']);
+            throw ValidationException::withMessages(['email' => 'Could not prepare this email. Please check the attachments and try again.']);
         }
 
-        AuditService::log($useLiveSmtp ? ($sentImmediately ? 'job.candidates_shared_with_client' : 'job.candidate_share_email_queued') : 'job.candidates_shared_with_client', $job, $job->id, null, [
-            'from' => SendCandidateShareEmail::FROM_EMAIL,
-            'to' => $toList,
-            'candidates_count' => $selectedApps->count(),
-            'attachments_count' => count($attachments),
-            'skipped_attachments_count' => $skippedAttachmentCount,
-            'smtp_live' => $useLiveSmtp,
-            'delivery_status' => $emailLog->delivery_status,
-        ]);
+        return $this->shareResult($request, $job, $emailLog);
+    }
 
-        if (! $useLiveSmtp) {
-            return redirect()->route('jobs.share', $job)
-                ->with('success', "Recorded share of {$selectedApps->count()} candidate(s) locally. Configure SMTP in Settings to send client emails.");
+    private function shareResult(Request $request, JobRequirement $job, EmailLog $log): JsonResponse|RedirectResponse
+    {
+        $pending = in_array($log->delivery_status, ['queued', 'sending'], true);
+        if ($request->expectsJson()) {
+            return $this->shareStatusResponse($log, $pending ? 202 : 200);
         }
 
-        if ($sentImmediately && $emailLog->delivery_status === 'failed') {
-            return redirect()->route('jobs.share', $job)
-                ->withErrors(['email' => $emailLog->smtp_response ?: 'SMTP delivery failed — check Settings → Email Configuration.']);
+        $redirect = redirect()->route('jobs.share', $job);
+        if ($log->delivery_status === 'failed') {
+            return $redirect->withErrors(['email' => $log->smtp_response]);
         }
 
-        $skippedNote = $skippedAttachmentCount > 0
-            ? " ({$skippedAttachmentCount} oversized attachment(s) skipped)"
-            : '';
-
-        if ($sentImmediately) {
-            $elapsed = number_format(max(0.1, microtime(true) - $startedAt), 1);
-
-            return redirect()->route('jobs.share', $job)
-                ->with('success', 'Email delivered from '.SendCandidateShareEmail::FROM_EMAIL.' to '.implode(', ', $toList)." with {$selectedApps->count()} candidate(s) and ".count($attachments)." attachment(s){$skippedNote} in {$elapsed}s.");
-        }
-
-        return redirect()->route('jobs.share', $job)
-            ->with('success', "Sending {$selectedApps->count()} candidate(s) with ".count($attachments)." attachment(s){$skippedNote} in the background — live delivery status will update automatically without refreshing your selections.");
+        return $redirect->with('success', $pending ? 'Email queued. Delivery status will update here.' : $log->smtp_response);
     }
 }

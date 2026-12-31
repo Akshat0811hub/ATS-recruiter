@@ -112,6 +112,15 @@ class AuthorizeRecruitmentAccess
                 }
                 $ids = $request->input($field, []);
                 if (is_array($ids)) {
+                    if ($name === 'jobs.share.send' && $field === 'application_ids') {
+                        $applicationIds = collect($ids)
+                            ->filter(fn (mixed $id): bool => is_scalar($id) && ctype_digit((string) $id))
+                            ->unique()->values()->all();
+                        if (RecruitmentAccess::query(CandidateApplication::class)->whereKey($applicationIds)->count() === count($applicationIds)) {
+                            continue;
+                        }
+                    }
+
                     foreach ($ids as $id) {
                         if (is_scalar($id) && ctype_digit((string) $id) && ($record = $model::find($id))) {
                             RecruitmentAccess::authorize($record);

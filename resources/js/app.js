@@ -1,4 +1,5 @@
 import Alpine from 'alpinejs';
+import { createCandidateShare } from './candidate-share.js';
 
 window.Alpine = Alpine;
 
@@ -579,6 +580,7 @@ function createAdminAssistant() {
 }
 
 document.addEventListener('alpine:init', () => {
+    Alpine.data('candidateShare', createCandidateShare);
     Alpine.data('adminAssistant', createAdminAssistant);
     Alpine.data('orbitShell', createOrbitShell);
     Alpine.data('resumeAutofill', createResumeAutofill);

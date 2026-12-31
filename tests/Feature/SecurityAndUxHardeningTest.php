@@ -11,8 +11,10 @@ use App\Models\InterviewRecord;
 use App\Models\JobAssignment;
 use App\Models\JobRequirement;
 use App\Models\Permission;
+use App\Models\ResumeVersion;
 use App\Models\Role;
 use App\Models\ScheduledWhatsAppMessage;
+use App\Models\StorageRecord;
 use App\Models\User;
 use App\Services\CredentialVaultService;
 use App\Services\ResumeParserService;
@@ -20,9 +22,12 @@ use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Mail\Mailer;
+use Illuminate\Mail\SentMessage;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Symfony\Component\Mailer\Exception\TransportException;
 use Symfony\Component\Mailer\Transport\Smtp\SmtpTransport;
 use Tests\TestCase;
@@ -386,7 +391,7 @@ class SecurityAndUxHardeningTest extends TestCase
         $secondTransport->shouldReceive('start')->once();
         $secondMailer = \Mockery::mock(Mailer::class);
         $secondMailer->shouldReceive('getSymfonyTransport')->once()->andReturn($secondTransport);
-        $secondMailer->shouldReceive('html')->once();
+        $secondMailer->shouldReceive('html')->once()->andReturn(\Mockery::mock(SentMessage::class));
 
         Mail::shouldReceive('build')->with(\Mockery::on(fn (array $config): bool => $config['port'] === 465))->once()->andReturn($firstMailer);
         Mail::shouldReceive('build')->with(\Mockery::on(fn (array $config): bool => $config['port'] === 587 && $config['require_tls']))->once()->andReturn($secondMailer);
@@ -409,6 +414,157 @@ class SecurityAndUxHardeningTest extends TestCase
             ->getJson(route('jobs.share.status', $this->job))
             ->assertOk()
             ->assertJsonPath('status', 'smtp_accepted');
+    }
+
+    public function test_candidate_share_returns_202_once_and_its_fallback_can_deliver_without_a_second_send(): void
+    {
+        config(['mail.mailers.smtp.password' => 'test-smtp-password', 'queue.default' => 'database']);
+        Bus::fake([SendCandidateShareEmail::class]);
+        $payload = $this->sharePayload();
+        $url = route('jobs.share.send', $this->job);
+
+        $response = $this->actingAs($this->superAdmin)->postJson($url, $payload)
+            ->assertAccepted()->assertJsonPath('status', 'queued')
+            ->assertJsonPath('request_id', $payload['request_id']);
+        $id = $response->json('id');
+        $this->postJson($url, $payload)->assertAccepted()->assertJsonPath('id', $id);
+
+        $this->assertDatabaseCount('email_logs', 1);
+        $this->assertDatabaseCount('client_submissions', 0);
+        Bus::assertDispatchedAfterResponseTimes(SendCandidateShareEmail::class, 1);
+        $primary = Bus::dispatchedAfterResponse(SendCandidateShareEmail::class)->sole();
+        $fallback = Bus::dispatched(SendCandidateShareEmail::class)->sole();
+        $this->assertSame($id, $fallback->emailLogId);
+        $mailer = Mail::mailer('array');
+        Mail::shouldReceive('build')->once()->andReturn($mailer);
+
+        $fallback->handle();
+        $primary->handle();
+
+        $this->getJson(route('jobs.share.status', [$this->job, 'request_id' => $payload['request_id']]))
+            ->assertOk()->assertJsonPath('status', 'smtp_accepted')
+            ->assertJsonPath('shared_ids', $payload['application_ids']);
+        $this->assertDatabaseCount('client_submissions', 1);
+    }
+
+    public function test_candidate_share_status_only_tracks_the_requested_send_for_this_job_and_recruiter(): void
+    {
+        config(['mail.mailers.smtp.password' => 'test-smtp-password']);
+        Bus::fake([SendCandidateShareEmail::class]);
+        $payload = $this->sharePayload();
+        $first = $this->actingAs($this->superAdmin)->postJson(route('jobs.share.send', $this->job), $payload)
+            ->assertAccepted()->json('id');
+        $payload['request_id'] = (string) Str::uuid();
+        $this->postJson(route('jobs.share.send', $this->job), $payload)->assertAccepted();
+        $link = route('jobs.share.status', [$this->job, 'id' => $first]);
+
+        $this->getJson($link)->assertOk()->assertJsonPath('id', $first);
+        $this->actingAs($this->recruiter)->getJson($link)->assertNotFound();
+        $this->getJson(route('jobs.share.status', $this->job))->assertOk()->assertJsonPath('status', 'none');
+        $this->postJson(route('jobs.share.send', $this->job), $payload)->assertForbidden();
+        $this->assertDatabaseCount('email_logs', 2);
+    }
+
+    public function test_candidate_share_does_not_mark_sent_or_resend_when_smtp_acceptance_is_unknown(): void
+    {
+        config(['mail.mailers.smtp.password' => 'test-smtp-password']);
+        $payload = $this->sharePayload();
+        $mailer = \Mockery::mock(Mailer::class);
+        $mailer->shouldReceive('getSymfonyTransport')->andReturn(null);
+        $mailer->shouldReceive('html')->once()->andReturn(null);
+        Mail::shouldReceive('build')->once()->andReturn($mailer);
+
+        $response = $this->actingAs($this->superAdmin)->postJson(route('jobs.share.send', $this->job), $payload)
+            ->assertAccepted();
+        $this->getJson(route('jobs.share.status', [$this->job, 'id' => $response->json('id')]))
+            ->assertOk()->assertJsonPath('status', 'failed')
+            ->assertJsonPath('sent_at', null)->assertJsonPath('shared_ids', []);
+        $this->postJson(route('jobs.share.send', $this->job), $payload)
+            ->assertOk()->assertJsonPath('status', 'failed');
+        $this->assertDatabaseCount('client_submissions', 0);
+    }
+
+    public function test_candidate_share_rejects_invalid_recipients_with_422_and_preserves_the_saved_template(): void
+    {
+        $payload = $this->sharePayload();
+        $payload['to_emails'] = 'valid@example.com, invalid-email';
+
+        $this->actingAs($this->superAdmin)->postJson(route('jobs.share.send', $this->job), $payload)
+            ->assertUnprocessable()->assertJsonValidationErrors(['to_emails']);
+
+        $this->assertDatabaseCount('email_logs', 0);
+        $this->assertSame($this->job->custom_fields_data, $this->job->fresh()->custom_fields_data);
+    }
+
+    public function test_candidate_share_requires_smtp_in_production_instead_of_recording_an_unsent_email(): void
+    {
+        $payload = $this->sharePayload();
+        config(['mail.mailers.smtp.password' => null]);
+        $this->app->detectEnvironment(fn (): string => 'production');
+        $payload['_token'] = Str::random(40);
+        $this->withSession(['_token' => $payload['_token']]);
+
+        $this->actingAs($this->superAdmin)->postJson(route('jobs.share.send', $this->job), $payload)
+            ->assertUnprocessable()->assertJsonValidationErrors(['email']);
+        $this->assertDatabaseCount('client_submissions', 0);
+        $this->assertDatabaseCount('email_logs', 0);
+    }
+
+    public function test_candidate_share_waits_for_the_worker_to_read_resumes_and_reports_missing_files(): void
+    {
+        config(['mail.mailers.smtp.password' => 'test-smtp-password']);
+        Bus::fake([SendCandidateShareEmail::class]);
+        $payload = $this->sharePayload();
+        Storage::fake('overflow');
+        $record = StorageRecord::create([
+            'disk' => 'overflow', 'category' => 'resume', 'file_path' => 'missing.pdf',
+            'secure_filename' => 'missing.pdf', 'original_name' => 'resume.pdf', 'mime_type' => 'application/pdf',
+            'extension' => 'pdf', 'size_bytes' => 64, 'sha256_checksum' => hash('sha256', 'missing'),
+        ]);
+        ResumeVersion::create([
+            'candidate_id' => CandidateApplication::findOrFail($payload['application_ids'][0])->candidate_id,
+            'version_number' => 1, 'storage_record_id' => $record->id, 'original_filename' => 'resume.pdf',
+            'mime_type' => 'application/pdf', 'file_size_bytes' => 64, 'sha256_checksum' => $record->sha256_checksum,
+            'is_primary' => true,
+        ]);
+        $payload['extra_attachment'] = UploadedFile::fake()->create('note.pdf', 12, 'application/pdf');
+        $this->actingAs($this->superAdmin)->post(route('jobs.share.send', $this->job), $payload, ['Accept' => 'application/json'])
+            ->assertAccepted();
+        $job = Bus::dispatchedAfterResponse(SendCandidateShareEmail::class)->sole();
+        $temporaryPath = $job->message['attachments'][1]['local_path'];
+        $this->assertFileExists($temporaryPath);
+        Mail::shouldReceive('build')->never();
+        $job->handle();
+
+        $this->assertFileDoesNotExist($temporaryPath);
+        $this->assertDatabaseHas('email_logs', ['id' => $job->emailLogId, 'delivery_status' => 'failed']);
+        $this->assertDatabaseCount('client_submissions', 0);
+    }
+
+    /** @return array{application_ids:list<int>, request_id:string, to_emails:string, subject:string, body:string} */
+    private function sharePayload(): array
+    {
+        $candidate = Candidate::create([
+            'full_name' => 'Client Share Candidate',
+            'mobile_number' => '9876540031',
+            'assigned_recruiter_id' => $this->superAdmin->id,
+            'created_by' => $this->superAdmin->id,
+        ]);
+        $application = CandidateApplication::create([
+            'candidate_id' => $candidate->id,
+            'job_requirement_id' => $this->job->id,
+            'client_id' => $this->client->id,
+            'recruiter_id' => $this->superAdmin->id,
+            'pipeline_stage' => 'screened',
+        ]);
+
+        return [
+            'application_ids' => [$application->id],
+            'request_id' => (string) Str::uuid(),
+            'to_emails' => 'client@example.com',
+            'subject' => 'Candidate shortlist',
+            'body' => 'Please review {{candidates_table}}',
+        ];
     }
 
     public function test_share_email_never_deletes_permanent_candidate_resume_file_on_local_disk(): void

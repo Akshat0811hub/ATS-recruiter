@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Jobs\SendCandidateShareEmail;
 use App\Models\AtsNotification;
 use App\Models\CandidateApplication;
 use App\Models\Client;
@@ -20,7 +21,6 @@ use App\Services\RecruitmentAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
@@ -354,68 +354,20 @@ class InterviewController extends Controller
         }
         $htmlEmail = '<div style="font-family:Arial,sans-serif;font-size:13px;color:#0f172a;line-height:1.6;">'.nl2br(e($bodyText)).'</div>';
 
-        $fixedFromEmail = 'orbitouch.neetu@gmail.com';
+        $fixedFromEmail = SendCandidateShareEmail::FROM_EMAIL;
         $fromName = (string) (SystemSetting::getValue('smtp_from_name', 'OrbiTouch HR') ?: 'OrbiTouch HR');
-
-        $smtpHost = trim((string) (SystemSetting::getValue('smtp_host') ?: config('mail.mailers.smtp.host') ?: 'smtp.gmail.com'));
-        $smtpPort = (int) (SystemSetting::getValue('smtp_port') ?: config('mail.mailers.smtp.port') ?: 465);
-        $smtpScheme = trim((string) (SystemSetting::getValue('smtp_scheme') ?: config('mail.mailers.smtp.scheme') ?: 'smtps'));
-        $smtpUser = trim((string) (SystemSetting::getValue('smtp_username') ?: config('mail.mailers.smtp.username') ?: $fixedFromEmail));
-        $smtpPass = '';
-
-        $smtpEnc = SystemSetting::getValue('smtp_password_enc');
-        if (! empty($smtpEnc)) {
-            try {
-                $smtpPass = (string) preg_replace('/\s+/', '', Crypt::decryptString((string) $smtpEnc));
-            } catch (\Throwable) {
-                $smtpPass = '';
-            }
-        }
-        if ($smtpPass === '') {
-            $smtpPass = (string) preg_replace('/\s+/', '', (string) (config('mail.mailers.smtp.password') ?? ''));
-        }
-
-        if (
-            (str_ends_with(strtolower($smtpUser), '@orbitouch-hr.com') || str_ends_with(strtolower($smtpUser), '@gmail.com'))
-            && in_array(strtolower($smtpHost), ['', '127.0.0.1', 'localhost', 'smtp.hostinger.com'], true)
-        ) {
-            $smtpHost = 'smtp.gmail.com';
-            $smtpPort = 465;
-            $smtpScheme = 'smtps';
-        }
-
-        if ($smtpPort === 465) {
-            $smtpScheme = 'smtps';
-        } elseif ($smtpPort === 587) {
-            $smtpScheme = 'smtp';
-        }
-
-        $useLiveSmtp = $smtpHost !== ''
-            && ! in_array(strtolower($smtpHost), ['127.0.0.1', 'localhost'], true)
-            && $smtpUser !== ''
-            && $smtpPass !== '';
+        $smtpConfig = SendCandidateShareEmail::smtpConfiguration();
+        $useLiveSmtp = $smtpConfig !== null
+            && ! in_array(strtolower($smtpConfig['host']), ['127.0.0.1', 'localhost'], true);
 
         $status = 'sent';
         $errorMsg = null;
 
-        if ($useLiveSmtp) {
-            config([
-                'mail.default' => 'smtp',
-                'mail.mailers.smtp.host' => $smtpHost,
-                'mail.mailers.smtp.port' => $smtpPort,
-                'mail.mailers.smtp.scheme' => $smtpScheme,
-                'mail.mailers.smtp.username' => $smtpUser,
-                'mail.mailers.smtp.password' => $smtpPass,
-                'mail.mailers.smtp.timeout' => 20,
-                'mail.from.address' => $fixedFromEmail,
-                'mail.from.name' => $fromName,
-            ]);
-            app('mail.manager')->forgetMailers();
-        }
-
         try {
-            $mailer = $useLiveSmtp ? 'smtp' : config('mail.default');
-            Mail::mailer($mailer)->html($htmlEmail, function ($message) use ($toList, $ccList, $subject, $fixedFromEmail, $fromName) {
+            $mailer = $useLiveSmtp
+                ? SendCandidateShareEmail::connectMailer($smtpConfig)
+                : Mail::mailer(config('mail.default'));
+            $mailer->html($htmlEmail, function ($message) use ($toList, $ccList, $subject, $fixedFromEmail, $fromName) {
                 $message->from($fixedFromEmail, $fromName)
                     ->to($toList)
                     ->subject($subject);

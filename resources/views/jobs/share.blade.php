@@ -7,71 +7,20 @@
     $unsharedApplications = $unsharedApplications ?? $applications->filter(fn ($a) => ! $a->clientSubmission)->values();
     $sharedApplications = $sharedApplications ?? $applications->filter(fn ($a) => (bool) $a->clientSubmission)->values();
     $allAppIds = $applications->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
-    $unsharedIds = $unsharedApplications->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+    $sharedIds = $sharedApplications->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
 @endphp
-<div x-data="{
+<div x-data="candidateShare({
     allIds: @js($allAppIds),
-    unsharedIds: @js($unsharedIds),
+    sharedIds: @js($sharedIds),
     selectedIds: [],
     showAlreadyShared: false,
-    sending: false,
-    candidateSearch: '',
+    hasSavedTemplate: @js($hasSavedTemplate),
+    liveId: @js($latestShareEmailLog?->id),
     liveStatus: @js($latestShareEmailLog?->delivery_status ?? 'none'),
     liveMessage: @js($latestShareEmailLog?->smtp_response ?? ''),
-    liveSentAt: @js($latestShareEmailLog?->sent_at?->timezone('Asia/Kolkata')->format('j M, g:i A') ?? $latestShareEmailLog?->created_at?->timezone('Asia/Kolkata')->format('j M, g:i A') ?? ''),
-    pollCount: 0,
+    liveSentAt: @js($latestShareEmailLog?->sent_at?->timezone('Asia/Kolkata')->format('j M, g:i A') ?? ''),
     statusUrl: @js(route('jobs.share.status', $job)),
-    init() {
-        if (this.liveStatus === 'queued' || this.liveStatus === 'sending') {
-            this.pollDeliveryStatus();
-        }
-    },
-    async pollDeliveryStatus() {
-        if (this.pollCount >= 15 || (this.liveStatus !== 'queued' && this.liveStatus !== 'sending')) return;
-        this.pollCount++;
-        setTimeout(async () => {
-            try {
-                const res = await fetch(this.statusUrl, { headers: { Accept: 'application/json' } });
-                if (res.ok) {
-                    const data = await res.json();
-                    if (data.status) {
-                        this.liveStatus = data.status;
-                        this.liveMessage = data.message || '';
-                        if (data.sent_at) this.liveSentAt = data.sent_at;
-                    }
-                }
-            } catch (e) {}
-            if (this.liveStatus === 'queued' || this.liveStatus === 'sending') {
-                this.pollDeliveryStatus();
-            }
-        }, 3000);
-    },
-    matchesSearch(haystack) {
-        const q = this.candidateSearch.trim().toLowerCase();
-        return !q || String(haystack || '').toLowerCase().includes(q);
-    },
-    toggleAll(checked) {
-        this.selectedIds = checked ? [...this.allIds] : [];
-    },
-    selectUnshared() {
-        this.selectedIds = [...this.unsharedIds];
-    },
-    clearSelection() {
-        this.selectedIds = [];
-    },
-    toggleOne(id, checked) {
-        const numId = Number(id);
-        if (checked) {
-            if (!this.selectedIds.includes(numId)) this.selectedIds.push(numId);
-        } else {
-            this.selectedIds = this.selectedIds.filter(i => i !== numId);
-        }
-    },
-    toggleRow(id) {
-        const numId = Number(id);
-        this.toggleOne(numId, !this.selectedIds.includes(numId));
-    }
-}" class="space-y-4 text-xs">
+})" class="space-y-4 text-xs">
 
     {{-- Top Header --}}
     <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
@@ -87,16 +36,13 @@
         </span>
     </div>
 
-    <div x-show="liveStatus === 'failed'" x-cloak class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800 shadow-2xs">
-        <span class="font-bold">Last Email Delivery Failed<span x-show="liveSentAt" x-text="' (' + liveSentAt + ')'"></span>:</span>
-        <span x-text="liveMessage || 'Check Settings → Email Configuration.'"></span>
-    </div>
-    <div x-show="liveStatus === 'queued' || liveStatus === 'sending'" x-cloak role="status" class="flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs text-indigo-900">
-        <span class="inline-block size-3 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent"></span>
-        <span>Email is sending in the background… Status updates automatically here (your selections will not reset).</span>
-    </div>
-    <div x-show="liveStatus === 'smtp_accepted'" x-cloak role="status" class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900">
-        <span>✓ Last email accepted by the SMTP provider<span x-show="liveSentAt" x-text="' (' + liveSentAt + ')'"></span>.</span>
+    <div x-show="!submittedHere && liveStatus !== 'none'" x-cloak role="status"
+         class="flex flex-wrap items-center gap-2 rounded-xl border px-4 py-2.5 text-xs"
+         :class="busy ? 'border-indigo-200 bg-indigo-50 text-indigo-900' : liveStatus === 'smtp_accepted' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-rose-200 bg-rose-50 text-rose-800'">
+        <span class="font-bold" x-text="busy ? 'Email in progress' : 'Last email'"></span>
+        <span x-text="liveMessage"></span>
+        <span x-show="liveSentAt" x-text="liveSentAt"></span>
+        <button type="button" x-show="liveStatus === 'unknown'" @click="trackDelivery()" class="font-semibold underline">Check status</button>
     </div>
 
     {{-- Filter Bar (Screenshot 5) --}}
@@ -151,23 +97,24 @@
     </form>
 
     {{-- Candidate Selection + Email Composer Form (Screenshots 5 & 6) --}}
-    <form method="POST" action="{{ route('jobs.share.send', $job) }}" enctype="multipart/form-data" @submit="if (selectedIds.length === 0 || sending) { $event.preventDefault(); return; } sending = true;" class="space-y-5">
+    <form method="POST" action="{{ route('jobs.share.send', $job) }}" enctype="multipart/form-data" @submit.prevent="submitShare($event.target)" class="space-y-5">
         @csrf
 
         {{-- Select Candidates Table (Unshared on TOP, Already Shared separated at BOTTOM; None pre-selected) --}}
         <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 text-[11px]">
                 <div class="flex flex-wrap items-center gap-2 font-semibold text-slate-700">
-                    <span class="rounded-full bg-violet-100 px-2.5 py-0.5 text-violet-800">Not Shared Yet: {{ $unsharedApplications->count() }}</span>
-                    <span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-800">Already Shared: {{ $sharedApplications->count() }}</span>
+                    <span x-text="'Not Shared Yet: ' + unsharedIds.length" class="rounded-full bg-violet-100 px-2.5 py-0.5 text-violet-800">Not Shared Yet: {{ $unsharedApplications->count() }}</span>
+                    <span x-text="'Already Shared: ' + sharedIds.size" class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-800">Already Shared: {{ $sharedApplications->count() }}</span>
                     <input type="text"
                            x-model="candidateSearch"
+                           @keydown.enter.prevent
                            placeholder="Search candidate name, phone..."
                            class="w-52 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-normal text-slate-800 placeholder:text-slate-400 focus:border-violet-400 focus:outline-none focus:ring-2 focus:ring-violet-100">
                 </div>
                 <div class="flex items-center gap-2">
                     @if($unsharedApplications->isNotEmpty())
-                        <button type="button" @click="selectUnshared()" class="rounded-md border border-violet-300 bg-white px-2.5 py-1 font-semibold text-violet-700 hover:bg-violet-50">
+                        <button type="button" @click="selectUnshared()" x-show="unsharedIds.length" x-text="'Select Unshared (' + unsharedIds.length + ')'" class="rounded-md border border-violet-300 bg-white px-2.5 py-1 font-semibold text-violet-700 hover:bg-violet-50">
                             Select Unshared ({{ $unsharedApplications->count() }})
                         </button>
                     @endif
@@ -193,98 +140,68 @@
                             @endforeach
                         </tr>
                     </thead>
-                    <tbody class="divide-y divide-slate-100">
-                        @if($unsharedApplications->isNotEmpty())
-                            <tr class="bg-violet-50/50">
-                                <td colspan="{{ count($columns) + 2 }}" class="px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-violet-800">
-                                    Not Shared Yet ({{ $unsharedApplications->count() }})
-                                </td>
-                            </tr>
-                            @foreach($unsharedApplications as $idx => $app)
+                    @foreach ([$unsharedApplications, $sharedApplications] as $group => $rows)
+                        <tbody>
+                            @if ($group === 0)
+                                <tr class="bg-violet-50/50" x-show="unsharedIds.length">
+                                    <td colspan="{{ count($columns) + 2 }}" class="px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-violet-800"
+                                        x-text="'Not Shared Yet (' + unsharedIds.length + ')'">
+                                        Not Shared Yet ({{ $unsharedApplications->count() }})
+                                    </td>
+                                </tr>
+                            @else
+                                <tr x-show="sharedIds.size" x-cloak class="border-t-2 border-emerald-200 bg-emerald-50/70 transition hover:bg-emerald-100/70">
+                                    <td colspan="{{ count($columns) + 2 }}" class="p-0">
+                                        <button type="button" @click="showAlreadyShared = !showAlreadyShared" :aria-expanded="showAlreadyShared"
+                                                class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-[11px] font-bold uppercase tracking-wide text-emerald-800">
+                                            <span x-text="'Already Shared with Client (' + sharedIds.size + ')'">Already Shared with Client ({{ $sharedApplications->count() }})</span>
+                                            <span class="rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-bold normal-case text-emerald-700" x-text="showAlreadyShared ? 'Hide ▲' : 'Show ▼'"></span>
+                                        </button>
+                                    </td>
+                                </tr>
+                            @endif
+                        </tbody>
+                        <tbody x-ref="{{ $group === 0 ? 'unsharedRows' : 'sharedRows' }}" class="divide-y divide-slate-100">
+                            @foreach ($rows as $idx => $app)
                                 @php
                                     $rowSearchText = strtolower(trim(($app->candidate?->full_name ?? '').' '.($app->candidate?->mobile_number ?? '').' '.($app->candidate?->email ?? '').' '.($app->recruiter?->name ?? '')));
+                                    $serialNo = ($group === 0 ? 0 : $unsharedApplications->count()) + $idx + 1;
                                 @endphp
-                                <tr x-show="matchesSearch(@js($rowSearchText))"
+                                <tr data-id="{{ $app->id }}" x-cloak
+                                    x-show="(!sharedIds.has({{ $app->id }}) || showAlreadyShared || candidateSearch.trim()) && matchesSearch(@js($rowSearchText))"
                                     @click="toggleRow({{ $app->id }})"
                                     :class="selectedIds.includes({{ $app->id }}) ? 'bg-violet-50/80' : 'hover:bg-violet-50/30'"
                                     class="cursor-pointer transition-colors">
                                     <td class="px-4 py-3" @click.stop>
-                                        <input type="checkbox"
-                                               name="application_ids[]"
-                                               value="{{ $app->id }}"
+                                        <input type="checkbox" name="application_ids[]" value="{{ $app->id }}"
                                                :checked="selectedIds.includes({{ $app->id }})"
                                                @change="toggleOne({{ $app->id }}, $event.target.checked)"
                                                class="size-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500">
                                     </td>
                                     <td class="whitespace-nowrap px-4 py-3">
-                                        <span class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 border border-amber-200">Not Shared</span>
-                                    </td>
-                                    @foreach($columns as $col)
-                                        <td class="whitespace-nowrap px-4 py-3 text-slate-700">
-                                            {{ \App\Http\Controllers\JobRequirementController::resolveTableColumnValue($col['value'], $app, $idx + 1) }}
-                                        </td>
-                                    @endforeach
-                                </tr>
-                            @endforeach
-                        @endif
-
-                        @if($sharedApplications->isNotEmpty())
-                            <tr class="border-t-2 border-emerald-200 bg-emerald-50/70 transition hover:bg-emerald-100/70">
-                                <td colspan="{{ count($columns) + 2 }}" class="p-0">
-                                    <button type="button"
-                                            @click="showAlreadyShared = !showAlreadyShared"
-                                            :aria-expanded="showAlreadyShared"
-                                            class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-[11px] font-bold uppercase tracking-wide text-emerald-800">
-                                        <span class="inline-flex items-center gap-2">
-                                            <span>Already Shared with Client ({{ $sharedApplications->count() }})</span>
-                                            <span class="rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-emerald-700 ring-1 ring-emerald-200"
-                                                  x-text="showAlreadyShared ? 'Showing all {{ $sharedApplications->count() }}' : 'Click to expand list'"></span>
-                                        </span>
-                                        <span class="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-0.5 text-[10px] font-bold normal-case tracking-normal text-emerald-700">
-                                            <span x-text="showAlreadyShared ? 'Hide ▲' : 'Show ▼'"></span>
-                                        </span>
-                                    </button>
-                                </td>
-                            </tr>
-                            @foreach($sharedApplications as $sIdx => $app)
-                                @php
-                                    $sharedRowSearchText = strtolower(trim(($app->candidate?->full_name ?? '').' '.($app->candidate?->mobile_number ?? '').' '.($app->candidate?->email ?? '').' '.($app->recruiter?->name ?? '')));
-                                @endphp
-                                <tr x-show="(showAlreadyShared || candidateSearch.trim() !== '') && matchesSearch(@js($sharedRowSearchText))"
-                                    x-cloak
-                                    @click="toggleRow({{ $app->id }})"
-                                    :class="selectedIds.includes({{ $app->id }}) ? 'bg-emerald-50/70 text-slate-800' : 'bg-slate-50/50 text-slate-500 hover:bg-emerald-50/30'"
-                                    class="cursor-pointer transition-colors">
-                                    <td class="px-4 py-3" @click.stop>
-                                        <input type="checkbox"
-                                               name="application_ids[]"
-                                               value="{{ $app->id }}"
-                                               :checked="selectedIds.includes({{ $app->id }})"
-                                               @change="toggleOne({{ $app->id }}, $event.target.checked)"
-                                               class="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
-                                    </td>
-                                    <td class="whitespace-nowrap px-4 py-3">
-                                        <span class="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                        <span x-show="!sharedIds.has({{ $app->id }})" class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700">Not Shared</span>
+                                        <span x-show="sharedIds.has({{ $app->id }})" class="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
                                             ✓ Shared{{ $app->clientSubmission?->submitted_at ? ' · '.$app->clientSubmission->submitted_at->timezone('Asia/Kolkata')->format('j M') : '' }}
                                         </span>
                                     </td>
-                                    @foreach($columns as $col)
-                                        <td class="whitespace-nowrap px-4 py-3">
-                                            {{ \App\Http\Controllers\JobRequirementController::resolveTableColumnValue($col['value'], $app, $unsharedApplications->count() + $sIdx + 1) }}
+                                    @foreach ($columns as $col)
+                                        <td class="whitespace-nowrap px-4 py-3 text-slate-700">
+                                            {{ \App\Http\Controllers\JobRequirementController::resolveTableColumnValue($col['value'], $app, $serialNo) }}
                                         </td>
                                     @endforeach
                                 </tr>
                             @endforeach
-                        @endif
-
-                        @if($unsharedApplications->isEmpty() && $sharedApplications->isEmpty())
+                        </tbody>
+                    @endforeach
+                    @if ($applications->isEmpty())
+                        <tbody>
                             <tr>
                                 <td colspan="{{ count($columns) + 2 }}" class="px-4 py-10 text-center text-slate-400">
                                     No candidates available to share. Add candidates to this job first.
                                 </td>
                             </tr>
-                        @endif
-                    </tbody>
+                        </tbody>
+                    @endif
                 </table>
             </div>
         </div>
@@ -293,9 +210,7 @@
         <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
             <div class="flex items-center justify-between border-b border-slate-200 px-5 pt-3">
                 <span class="inline-block border-b-2 border-slate-900 pb-2.5 text-sm font-bold text-slate-900">Share via Email</span>
-                @if(!empty($hasSavedTemplate))
-                    <span class="mb-2 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">✓ Last edited email remembered for this job</span>
-                @endif
+                <span x-show="hasSavedTemplate" x-cloak class="mb-2 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">✓ Email template saved for this job</span>
             </div>
 
             <div class="space-y-4 p-5">
@@ -345,22 +260,31 @@
 
                     <div class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
                         <label class="inline-flex items-center gap-2 font-semibold text-slate-700">
+                            <input type="hidden" name="attach_resumes" value="0">
                             <input type="checkbox" name="attach_resumes" value="1" checked class="size-4 rounded border-slate-300 text-emerald-600">
                             <span>Automatically attach selected candidates' resumes</span>
                         </label>
                         <div class="flex flex-wrap items-center gap-2">
                             <label class="font-semibold text-slate-600">Additional Attachment (Optional):</label>
-                            <input type="file" name="extra_attachment" class="text-[11px]">
+                            <input type="file" name="extra_attachment" x-ref="extra" class="text-[11px]">
                         </div>
                     </div>
                 </div>
 
-                <div class="flex justify-end border-t border-slate-100 pt-3">
+                <div class="flex flex-wrap items-center justify-end gap-3 border-t border-slate-100 pt-3">
+                    <div x-show="submittedHere" x-cloak role="status" aria-live="polite" class="flex flex-1 flex-wrap items-center gap-2 rounded-lg px-3 py-2.5 font-medium"
+                         :class="busy ? 'bg-indigo-50 text-indigo-900' : liveStatus === 'smtp_accepted' ? 'bg-emerald-50 text-emerald-900' : 'bg-rose-50 text-rose-800'">
+                        <span x-show="busy" class="inline-block size-3 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent"></span>
+                        <span x-text="liveMessage"></span>
+                        <span x-show="liveSentAt" x-text="liveSentAt"></span>
+                        <button type="button" x-show="liveStatus === 'unknown'" @click="trackDelivery()" class="font-semibold underline">Check status</button>
+                    </div>
                     <button type="submit"
-                            :disabled="selectedIds.length === 0 || sending"
+                            :disabled="selectedIds.length === 0 || busy"
+                            :aria-busy="busy"
                             class="rounded-lg bg-emerald-600 px-6 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
-                        <span x-show="!sending">📧 Send Email to Client (<span x-text="selectedIds.length"></span> Candidate(s))</span>
-                        <span x-show="sending" x-cloak>⏳ Sharing Candidates...</span>
+                        <span x-show="!busy">Send Email to Client (<span x-text="selectedIds.length"></span>)</span>
+                        <span x-show="busy" x-cloak x-text="liveStatus === 'submitting' ? 'Submitting…' : liveStatus === 'queued' ? 'Queued' : 'Checking delivery…'"></span>
                     </button>
                 </div>
             </div>
