@@ -116,6 +116,7 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/jobs/{job}/table/customize', [JobRequirementController::class, 'customizeTable'])->name('jobs.table.customize');
         Route::post('/jobs/{job}/table/customize', [JobRequirementController::class, 'saveTableCustomization'])->name('jobs.table.customize.save');
         Route::get('/jobs/{job}/share', [JobRequirementController::class, 'shareCandidates'])->name('jobs.share');
+        Route::get('/jobs/{job}/share/status', [JobRequirementController::class, 'shareEmailStatus'])->name('jobs.share.status');
         Route::post('/jobs/{job}/share', [JobRequirementController::class, 'sendShareCandidatesEmail'])->name('jobs.share.send');
 
         // Candidates & Duplicate Detection

@@ -21,7 +21,6 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Mail\Mailer;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\Mailer\Exception\TransportException;
@@ -335,18 +334,38 @@ class SecurityAndUxHardeningTest extends TestCase
         $this->assertSame([], $remainingTemps);
     }
 
-    public function test_live_candidate_share_waits_for_smtp_acceptance_and_can_switch_gmail_ports_before_sending(): void
+    public function test_live_candidate_share_delivers_immediately_switches_gmail_ports_and_never_reloads_page_on_stale_queue(): void
     {
+        cache()->forget('ats_gmail_working_port');
         config([
             'mail.mailers.smtp.host' => 'smtp.gmail.com',
             'mail.mailers.smtp.port' => 465,
             'mail.mailers.smtp.username' => 'sender@example.com',
             'mail.mailers.smtp.password' => 'test-smtp-password',
         ]);
-        Bus::fake([SendCandidateShareEmail::class]);
+
+        // Seed an old stale 'queued' EmailLog (> 2 minutes old) -> loading Share page must auto-expire it & NEVER reload page!
+        $staleLog = EmailLog::create([
+            'template_slug' => 'share_candidates_with_client',
+            'recipient_email' => 'old@example.com',
+            'subject' => 'Stale Share',
+            'body_preview' => 'Old',
+            'delivery_status' => 'queued',
+            'related_type' => JobRequirement::class,
+            'related_id' => $this->job->id,
+            'triggered_by' => $this->superAdmin->id,
+        ]);
+        EmailLog::whereKey($staleLog->id)->update(['created_at' => now()->subMinutes(5)]);
+
+        $this->actingAs($this->superAdmin)
+            ->get(route('jobs.share', $this->job))
+            ->assertOk()
+            ->assertDontSee('window.location.reload()', false);
+
+        $this->assertSame('failed', $staleLog->fresh()->delivery_status);
 
         $candidate = Candidate::create([
-            'full_name' => 'Queued Share Candidate',
+            'full_name' => 'Instant Share Candidate',
             'mobile_number' => '9876540012',
             'assigned_recruiter_id' => $this->superAdmin->id,
             'created_by' => $this->superAdmin->id,
@@ -358,18 +377,6 @@ class SecurityAndUxHardeningTest extends TestCase
             'recruiter_id' => $this->superAdmin->id,
             'pipeline_stage' => 'screened',
         ]);
-
-        $this->actingAs($this->superAdmin)->post(route('jobs.share.send', $this->job), [
-            'application_ids' => [$application->id],
-            'to_emails' => 'client.hr@example.com',
-            'subject' => 'Candidate shortlist',
-            'body' => 'Please review these candidates.',
-        ])->assertRedirect(route('jobs.share', $this->job))->assertSessionHasNoErrors();
-
-        $log = EmailLog::where('template_slug', 'share_candidates_with_client')->sole();
-        $this->assertSame('queued', $log->delivery_status);
-        $this->assertDatabaseMissing('client_submissions', ['candidate_application_id' => $application->id]);
-        $job = Bus::dispatchedAfterResponse(SendCandidateShareEmail::class)->sole();
 
         $firstTransport = $this->mock(SmtpTransport::class, fn ($mock) => $mock
             ->shouldReceive('start')->once()->andThrow(new TransportException('Connection timed out')));
@@ -384,12 +391,24 @@ class SecurityAndUxHardeningTest extends TestCase
         Mail::shouldReceive('build')->with(\Mockery::on(fn (array $config): bool => $config['port'] === 465))->once()->andReturn($firstMailer);
         Mail::shouldReceive('build')->with(\Mockery::on(fn (array $config): bool => $config['port'] === 587 && $config['require_tls']))->once()->andReturn($secondMailer);
 
-        $job->handle();
-        $job->handle();
+        $this->actingAs($this->superAdmin)->post(route('jobs.share.send', $this->job), [
+            'application_ids' => [$application->id],
+            'to_emails' => 'client.hr@example.com',
+            'subject' => 'Candidate shortlist',
+            'body' => 'Please review these candidates.',
+        ])->assertRedirect(route('jobs.share', $this->job))
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
 
-        $this->assertSame('smtp_accepted', $log->refresh()->delivery_status);
+        $log = EmailLog::where('template_slug', 'share_candidates_with_client')->latest('id')->firstOrFail();
+        $this->assertSame('smtp_accepted', $log->delivery_status);
         $this->assertDatabaseHas('client_submissions', ['candidate_application_id' => $application->id]);
         $this->assertSame(587, cache('ats_gmail_working_port'));
+
+        $this->actingAs($this->superAdmin)
+            ->getJson(route('jobs.share.status', $this->job))
+            ->assertOk()
+            ->assertJsonPath('status', 'smtp_accepted');
     }
 
     public function test_share_email_never_deletes_permanent_candidate_resume_file_on_local_disk(): void

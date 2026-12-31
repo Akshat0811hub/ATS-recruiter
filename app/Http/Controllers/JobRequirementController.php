@@ -1452,6 +1452,17 @@ class JobRequirementController extends Controller
         $defaultBcc = (string) ($savedTemplate['bcc_emails'] ?? '');
         $defaultSubject = (string) ($savedTemplate['subject'] ?? "Profiles || {$job->title} @ {$job->client?->company_name} || orbitouch outsourcing private limited");
         $defaultBody = (string) ($savedTemplate['body'] ?? "Dear Sir/Ma'am,\n\nHope you are doing well!\n\nPlease find the profiles below, and help us with the feedback.\n\n{{candidates_table}}\n\nWarm Regards,\n{{recruiter_name}}\n{{recruiter_designation}}\n{{recruiter_email}} | {{recruiter_phone}}\nOrbitouch Outsourcing Private Limited");
+        // Automatically resolve stale queued/sending logs older than 2 minutes so an abandoned job never blocks the UI.
+        EmailLog::query()
+            ->where('related_type', JobRequirement::class)
+            ->where('related_id', $job->id)
+            ->whereIn('delivery_status', ['queued', 'sending'])
+            ->where('created_at', '<', now()->subMinutes(2))
+            ->update([
+                'delivery_status' => 'failed',
+                'smtp_response' => 'Previous email attempt timed out in queue. You can safely resend.',
+            ]);
+
         $latestShareEmailLog = EmailLog::query()
             ->where('related_type', JobRequirement::class)
             ->where('related_id', $job->id)
@@ -1475,6 +1486,32 @@ class JobRequirementController extends Controller
             'defaultBody',
             'latestShareEmailLog'
         ));
+    }
+
+    public function shareEmailStatus(JobRequirement $job)
+    {
+        EmailLog::query()
+            ->where('related_type', JobRequirement::class)
+            ->where('related_id', $job->id)
+            ->whereIn('delivery_status', ['queued', 'sending'])
+            ->where('created_at', '<', now()->subMinutes(2))
+            ->update([
+                'delivery_status' => 'failed',
+                'smtp_response' => 'Previous email attempt timed out in queue. You can safely resend.',
+            ]);
+
+        $latest = EmailLog::query()
+            ->where('related_type', JobRequirement::class)
+            ->where('related_id', $job->id)
+            ->latest('id')
+            ->first();
+
+        return response()->json([
+            'id' => $latest?->id,
+            'status' => $latest?->delivery_status ?? 'none',
+            'message' => $latest?->smtp_response ?? '',
+            'sent_at' => $latest?->sent_at?->timezone('Asia/Kolkata')->format('j M, g:i A'),
+        ]);
     }
 
     public function sendShareCandidatesEmail(Request $request, JobRequirement $job)
@@ -1639,6 +1676,7 @@ class JobRequirementController extends Controller
         }
 
         $useLiveSmtp = SendCandidateShareEmail::smtpConfiguration() !== null;
+        $isHeavyBatch = $totalAttachmentBytes > (5 * 1024 * 1024) || count($attachments) > 5;
         $submissions = $selectedApps->map(fn (CandidateApplication $app): array => [
             'candidate_application_id' => $app->id,
             'job_requirement_id' => $job->id,
@@ -1650,6 +1688,9 @@ class JobRequirementController extends Controller
             'screening_summary' => 'Shared via Client Email ('.$data['subject'].')',
         ])->all();
 
+        $startedAt = microtime(true);
+        $sentImmediately = false;
+
         try {
             $emailLog = EmailLog::create([
                 'template_slug' => 'share_candidates_with_client',
@@ -1658,7 +1699,7 @@ class JobRequirementController extends Controller
                 'subject' => Str::limit((string) $data['subject'], 255, ''),
                 'body_preview' => Str::limit(strip_tags($resolvedBody), 500, ''),
                 'delivery_status' => $useLiveSmtp ? 'queued' : 'simulated_local',
-                'smtp_response' => $useLiveSmtp ? 'Waiting for the email worker' : 'Recorded locally (SMTP password not configured)',
+                'smtp_response' => $useLiveSmtp ? ($isHeavyBatch ? 'Sending large attachment batch in background' : 'Connecting to SMTP provider') : 'Recorded locally (SMTP password not configured)',
                 'related_type' => JobRequirement::class,
                 'related_id' => $job->id,
                 'triggered_by' => $sender->id,
@@ -1666,9 +1707,7 @@ class JobRequirementController extends Controller
             ]);
 
             if ($useLiveSmtp) {
-                // Dispatch immediately after HTTP response flushes so the page reloads in <0.5s with zero 504
-                // AND sends right away without waiting on a separate Hostinger queue cron interval.
-                Bus::dispatchAfterResponse(new SendCandidateShareEmail($emailLog->id, [
+                $shareJob = new SendCandidateShareEmail($emailLog->id, [
                     'to' => $toList,
                     'cc' => $ccList,
                     'bcc' => $bccList,
@@ -1677,7 +1716,17 @@ class JobRequirementController extends Controller
                     'reply_email' => $sender->email ?: SendCandidateShareEmail::FROM_EMAIL,
                     'reply_name' => $sender->name,
                     'attachments' => $attachments,
-                ], $submissions));
+                ], $submissions);
+
+                if ($isHeavyBatch) {
+                    // Large multi-resume batches (>5 MB or >5 PDFs) dispatch right after HTTP flush to avoid 504 timeouts.
+                    Bus::dispatchAfterResponse($shareJob);
+                } else {
+                    // Standard shares (1-5 resumes, <=5 MB) send immediately so delivery & "Shared" status confirm in 2-4s with zero queue wait!
+                    $shareJob->handle();
+                    $emailLog->refresh();
+                    $sentImmediately = true;
+                }
             } else {
                 SendCandidateShareEmail::recordSubmissions($submissions);
                 foreach ($tempFilesToCleanup as $tmpPath) {
@@ -1688,10 +1737,10 @@ class JobRequirementController extends Controller
             foreach ($tempFilesToCleanup as $tmpPath) {
                 @unlink($tmpPath);
             }
-            if (isset($emailLog) && $emailLog->delivery_status === 'queued') {
-                EmailLog::whereKey($emailLog->id)->where('delivery_status', 'queued')->update([
+            if (isset($emailLog) && in_array($emailLog->delivery_status, ['queued', 'sending'], true)) {
+                EmailLog::whereKey($emailLog->id)->whereIn('delivery_status', ['queued', 'sending'])->update([
                     'delivery_status' => 'failed',
-                    'smtp_response' => 'The email could not be queued.',
+                    'smtp_response' => 'The email could not be sent right now. Please try again.',
                 ]);
             }
             report($exception);
@@ -1699,13 +1748,14 @@ class JobRequirementController extends Controller
             return back()->withInput()->withErrors(['email' => 'Could not process this client share. Check its email status before trying again.']);
         }
 
-        AuditService::log($useLiveSmtp ? 'job.candidate_share_email_queued' : 'job.candidates_shared_with_client', $job, $job->id, null, [
+        AuditService::log($useLiveSmtp ? ($sentImmediately ? 'job.candidates_shared_with_client' : 'job.candidate_share_email_queued') : 'job.candidates_shared_with_client', $job, $job->id, null, [
             'from' => SendCandidateShareEmail::FROM_EMAIL,
             'to' => $toList,
             'candidates_count' => $selectedApps->count(),
             'attachments_count' => count($attachments),
             'skipped_attachments_count' => $skippedAttachmentCount,
             'smtp_live' => $useLiveSmtp,
+            'delivery_status' => $emailLog->delivery_status,
         ]);
 
         if (! $useLiveSmtp) {
@@ -1713,11 +1763,23 @@ class JobRequirementController extends Controller
                 ->with('success', "Recorded share of {$selectedApps->count()} candidate(s) locally. Configure SMTP in Settings to send client emails.");
         }
 
+        if ($sentImmediately && $emailLog->delivery_status === 'failed') {
+            return redirect()->route('jobs.share', $job)
+                ->withErrors(['email' => $emailLog->smtp_response ?: 'SMTP delivery failed — check Settings → Email Configuration.']);
+        }
+
         $skippedNote = $skippedAttachmentCount > 0
             ? " ({$skippedAttachmentCount} oversized attachment(s) skipped)"
             : '';
 
+        if ($sentImmediately) {
+            $elapsed = number_format(max(0.1, microtime(true) - $startedAt), 1);
+
+            return redirect()->route('jobs.share', $job)
+                ->with('success', 'Email delivered from '.SendCandidateShareEmail::FROM_EMAIL.' to '.implode(', ', $toList)." with {$selectedApps->count()} candidate(s) and ".count($attachments)." attachment(s){$skippedNote} in {$elapsed}s.");
+        }
+
         return redirect()->route('jobs.share', $job)
-            ->with('success', "Sending {$selectedApps->count()} candidate(s) with ".count($attachments)." attachment(s){$skippedNote} in the background — status updates automatically in a few seconds.");
+            ->with('success', "Sending {$selectedApps->count()} candidate(s) with ".count($attachments)." attachment(s){$skippedNote} in the background — live delivery status will update automatically without refreshing your selections.");
     }
 }

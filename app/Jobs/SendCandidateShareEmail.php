@@ -199,14 +199,27 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
     {
         $this->removeTemporaryFiles();
 
+        $reason = 'SMTP acceptance could not be confirmed. Check the sender inbox before resending.';
+        if ($exception) {
+            $msg = $exception->getMessage();
+            if (preg_match('/535|auth|username and password not accepted|invalid login/i', $msg)) {
+                $reason = 'Gmail SMTP authentication failed — please verify the 16-letter Google App Password in Settings → Email Configuration.';
+            } elseif (preg_match('/timed?\s*out|could not be established|connection refused/i', $msg)) {
+                $reason = 'Could not reach Gmail SMTP server in time — please retry in a moment.';
+            } elseif (preg_match('/message size|too large|exceeds/i', $msg)) {
+                $reason = 'Total resume attachment size exceeded Gmail limits — try sharing fewer resumes per email.';
+            }
+        }
+
         EmailLog::whereKey($this->emailLogId)->whereIn('delivery_status', ['queued', 'sending'])->update([
             'delivery_status' => 'failed',
-            'smtp_response' => 'SMTP acceptance could not be confirmed. Check the sender inbox before resending.',
+            'smtp_response' => $reason,
         ]);
 
         Log::warning('Candidate share email job could not complete', [
             'email_log_id' => $this->emailLogId,
             'exception_type' => $exception ? get_class($exception) : null,
+            'message' => $exception?->getMessage(),
         ]);
     }
 

@@ -15,6 +15,41 @@
     selectedIds: [],
     showAlreadyShared: false,
     sending: false,
+    candidateSearch: '',
+    liveStatus: @js($latestShareEmailLog?->delivery_status ?? 'none'),
+    liveMessage: @js($latestShareEmailLog?->smtp_response ?? ''),
+    liveSentAt: @js($latestShareEmailLog?->sent_at?->timezone('Asia/Kolkata')->format('j M, g:i A') ?? $latestShareEmailLog?->created_at?->timezone('Asia/Kolkata')->format('j M, g:i A') ?? ''),
+    pollCount: 0,
+    statusUrl: @js(route('jobs.share.status', $job)),
+    init() {
+        if (this.liveStatus === 'queued' || this.liveStatus === 'sending') {
+            this.pollDeliveryStatus();
+        }
+    },
+    async pollDeliveryStatus() {
+        if (this.pollCount >= 15 || (this.liveStatus !== 'queued' && this.liveStatus !== 'sending')) return;
+        this.pollCount++;
+        setTimeout(async () => {
+            try {
+                const res = await fetch(this.statusUrl, { headers: { Accept: 'application/json' } });
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data.status) {
+                        this.liveStatus = data.status;
+                        this.liveMessage = data.message || '';
+                        if (data.sent_at) this.liveSentAt = data.sent_at;
+                    }
+                }
+            } catch (e) {}
+            if (this.liveStatus === 'queued' || this.liveStatus === 'sending') {
+                this.pollDeliveryStatus();
+            }
+        }, 3000);
+    },
+    matchesSearch(haystack) {
+        const q = this.candidateSearch.trim().toLowerCase();
+        return !q || String(haystack || '').toLowerCase().includes(q);
+    },
     toggleAll(checked) {
         this.selectedIds = checked ? [...this.allIds] : [];
     },
@@ -25,11 +60,16 @@
         this.selectedIds = [];
     },
     toggleOne(id, checked) {
+        const numId = Number(id);
         if (checked) {
-            if (!this.selectedIds.includes(id)) this.selectedIds.push(id);
+            if (!this.selectedIds.includes(numId)) this.selectedIds.push(numId);
         } else {
-            this.selectedIds = this.selectedIds.filter(i => i !== id);
+            this.selectedIds = this.selectedIds.filter(i => i !== numId);
         }
+    },
+    toggleRow(id) {
+        const numId = Number(id);
+        this.toggleOne(numId, !this.selectedIds.includes(numId));
     }
 }" class="space-y-4 text-xs">
 
@@ -47,22 +87,17 @@
         </span>
     </div>
 
-    @if(isset($latestShareEmailLog) && $latestShareEmailLog->delivery_status === 'failed')
-        <div class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800 shadow-2xs">
-            <span class="font-bold">Last Email Delivery Failed ({{ $latestShareEmailLog->created_at?->timezone('Asia/Kolkata')->format('j M, g:i A') }}):</span>
-            <span>{{ $latestShareEmailLog->smtp_response ?: 'Check Settings → Email Configuration.' }}</span>
-        </div>
-    @elseif (isset($latestShareEmailLog) && in_array($latestShareEmailLog->delivery_status, ['queued', 'sending'], true))
-        <p role="status"
-           x-init="setTimeout(() => { if (!sending) window.location.reload(); }, 4000)"
-           class="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs text-indigo-900">
-            ⏳ Email is sending in the background… This page will refresh automatically in a few seconds to confirm delivery.
-        </p>
-    @elseif (isset($latestShareEmailLog) && $latestShareEmailLog->delivery_status === 'smtp_accepted')
-        <p role="status" class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900">
-            Last email accepted by the SMTP provider.
-        </p>
-    @endif
+    <div x-show="liveStatus === 'failed'" x-cloak class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800 shadow-2xs">
+        <span class="font-bold">Last Email Delivery Failed<span x-show="liveSentAt" x-text="' (' + liveSentAt + ')'"></span>:</span>
+        <span x-text="liveMessage || 'Check Settings → Email Configuration.'"></span>
+    </div>
+    <div x-show="liveStatus === 'queued' || liveStatus === 'sending'" x-cloak role="status" class="flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs text-indigo-900">
+        <span class="inline-block size-3 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent"></span>
+        <span>Email is sending in the background… Status updates automatically here (your selections will not reset).</span>
+    </div>
+    <div x-show="liveStatus === 'smtp_accepted'" x-cloak role="status" class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900">
+        <span>✓ Last email accepted by the SMTP provider<span x-show="liveSentAt" x-text="' (' + liveSentAt + ')'"></span>.</span>
+    </div>
 
     {{-- Filter Bar (Screenshot 5) --}}
     <form method="GET" action="{{ route('jobs.share', $job) }}" class="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs sm:grid-cols-2 lg:grid-cols-7">
@@ -125,6 +160,10 @@
                 <div class="flex flex-wrap items-center gap-2 font-semibold text-slate-700">
                     <span class="rounded-full bg-violet-100 px-2.5 py-0.5 text-violet-800">Not Shared Yet: {{ $unsharedApplications->count() }}</span>
                     <span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-800">Already Shared: {{ $sharedApplications->count() }}</span>
+                    <input type="text"
+                           x-model="candidateSearch"
+                           placeholder="Search candidate name, phone..."
+                           class="w-52 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-normal text-slate-800 placeholder:text-slate-400 focus:border-violet-400 focus:outline-none focus:ring-2 focus:ring-violet-100">
                 </div>
                 <div class="flex items-center gap-2">
                     @if($unsharedApplications->isNotEmpty())
@@ -162,8 +201,14 @@
                                 </td>
                             </tr>
                             @foreach($unsharedApplications as $idx => $app)
-                                <tr class="hover:bg-violet-50/30">
-                                    <td class="px-4 py-3">
+                                @php
+                                    $rowSearchText = strtolower(trim(($app->candidate?->full_name ?? '').' '.($app->candidate?->mobile_number ?? '').' '.($app->candidate?->email ?? '').' '.($app->recruiter?->name ?? '')));
+                                @endphp
+                                <tr x-show="matchesSearch(@js($rowSearchText))"
+                                    @click="toggleRow({{ $app->id }})"
+                                    :class="selectedIds.includes({{ $app->id }}) ? 'bg-violet-50/80' : 'hover:bg-violet-50/30'"
+                                    class="cursor-pointer transition-colors">
+                                    <td class="px-4 py-3" @click.stop>
                                         <input type="checkbox"
                                                name="application_ids[]"
                                                value="{{ $app->id }}"
@@ -202,8 +247,15 @@
                                 </td>
                             </tr>
                             @foreach($sharedApplications as $sIdx => $app)
-                                <tr x-show="showAlreadyShared" x-cloak class="bg-slate-50/50 text-slate-500 hover:bg-emerald-50/30">
-                                    <td class="px-4 py-3">
+                                @php
+                                    $sharedRowSearchText = strtolower(trim(($app->candidate?->full_name ?? '').' '.($app->candidate?->mobile_number ?? '').' '.($app->candidate?->email ?? '').' '.($app->recruiter?->name ?? '')));
+                                @endphp
+                                <tr x-show="(showAlreadyShared || candidateSearch.trim() !== '') && matchesSearch(@js($sharedRowSearchText))"
+                                    x-cloak
+                                    @click="toggleRow({{ $app->id }})"
+                                    :class="selectedIds.includes({{ $app->id }}) ? 'bg-emerald-50/70 text-slate-800' : 'bg-slate-50/50 text-slate-500 hover:bg-emerald-50/30'"
+                                    class="cursor-pointer transition-colors">
+                                    <td class="px-4 py-3" @click.stop>
                                         <input type="checkbox"
                                                name="application_ids[]"
                                                value="{{ $app->id }}"
