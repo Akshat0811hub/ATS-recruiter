@@ -18,7 +18,6 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
-use Symfony\Component\Mailer\Transport\Smtp\EsmtpTransport;
 use Symfony\Component\Mailer\Transport\Smtp\SmtpTransport;
 use Symfony\Component\Mailer\Transport\Smtp\Stream\SocketStream;
 use Throwable;
@@ -41,7 +40,7 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
 
     public int $tries = 1;
 
-    public int $timeout = 50;
+    public int $timeout = 120;
 
     public bool $failOnTimeout = true;
 
@@ -134,7 +133,9 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
             },
             'username' => $user,
             'password' => $password,
-            'timeout' => 8,
+            // SocketStream applies stream_set_timeout() ONLY inside initialize() before start().
+            // 45s ensures Gmail has ample time to virus-scan multi-PDF resume attachments and return 250 OK.
+            'timeout' => 45,
             'require_tls' => $port !== 465,
         ];
 
@@ -311,14 +312,6 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
                         'port' => (int) $candidate['port'],
                         'source_ip' => $candidate['source_ip'] ?? null,
                     ], now()->addHours(24));
-                }
-
-                // After handshake succeeds, raise the stream timeout to 25s so large PDF uploads & Gmail scanning never time out.
-                if (in_array(get_class($transport), [EsmtpTransport::class, SmtpTransport::class], true)) {
-                    $stream = $transport->getStream();
-                    if ($stream instanceof SocketStream) {
-                        $stream->setTimeout(25);
-                    }
                 }
 
                 return $mailer;
