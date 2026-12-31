@@ -81,14 +81,14 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
         return filled(config('mail.mailers.smtp.password')) || filled(SystemSetting::getValue('smtp_password_enc'));
     }
 
-    /** @return array{transport:string, host:string, port:int, scheme:string, username:string, password:string, timeout:int, source_ip:string, require_tls:bool}|null */
+    /** @return array{transport:string, host:string, port:int, scheme:string, username:string, password:string, timeout:int, source_ip?:string, require_tls:bool}|null */
     public static function smtpConfiguration(): ?array
     {
         $settings = SystemSetting::whereIn('key', ['smtp_host', 'smtp_port', 'smtp_scheme', 'smtp_username', 'smtp_password_enc'])
             ->pluck('value', 'key');
         $host = trim((string) ($settings->get('smtp_host') ?: config('mail.mailers.smtp.host') ?: 'smtp.gmail.com'));
-        $port = (int) ($settings->get('smtp_port') ?: config('mail.mailers.smtp.port') ?: 465);
-        $scheme = trim((string) ($settings->get('smtp_scheme') ?: config('mail.mailers.smtp.scheme') ?: 'smtps'));
+        $port = (int) ($settings->get('smtp_port') ?: config('mail.mailers.smtp.port') ?: 587);
+        $scheme = trim((string) ($settings->get('smtp_scheme') ?: config('mail.mailers.smtp.scheme') ?: 'smtp'));
         $user = trim((string) ($settings->get('smtp_username') ?: config('mail.mailers.smtp.username') ?: self::FROM_EMAIL));
         $password = '';
         $encrypted = $settings->get('smtp_password_enc');
@@ -107,18 +107,25 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
         if ((str_ends_with(strtolower($user), '@orbitouch-hr.com') || str_ends_with(strtolower($user), '@gmail.com'))
             && in_array(strtolower($host), ['127.0.0.1', 'localhost', 'smtp.hostinger.com'], true)) {
             $host = 'smtp.gmail.com';
-            $port = 465;
+            $port = 587;
         }
 
-        // Reuse the fastest verified Gmail port from cache so we never wait on a blocked port twice.
+        $sourceIp = null;
+        // Reuse the fastest verified Gmail port/source_ip from cache so we never wait on a blocked route twice.
         if (strtolower($host) === 'smtp.gmail.com' && in_array($port, [465, 587], true)) {
-            $cachedPort = Cache::get('ats_gmail_working_port');
-            if (in_array($cachedPort, [465, 587], true)) {
-                $port = (int) $cachedPort;
+            $cached = Cache::get('ats_gmail_working_transport');
+            if (is_array($cached) && in_array($cached['port'] ?? null, [465, 587], true)) {
+                $port = (int) $cached['port'];
+                $sourceIp = $cached['source_ip'] ?? null;
+            } else {
+                $cachedPort = Cache::get('ats_gmail_working_port');
+                if (in_array($cachedPort, [465, 587], true)) {
+                    $port = (int) $cachedPort;
+                }
             }
         }
 
-        return [
+        $config = [
             'transport' => 'smtp',
             'host' => $host,
             'port' => $port,
@@ -127,10 +134,15 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
             },
             'username' => $user,
             'password' => $password,
-            'timeout' => 6,
-            'source_ip' => '0.0.0.0',
+            'timeout' => 8,
             'require_tls' => $port !== 465,
         ];
+
+        if ($sourceIp) {
+            $config['source_ip'] = $sourceIp;
+        }
+
+        return $config;
     }
 
     public function handle(): void
@@ -256,43 +268,73 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
 
     public static function connectMailer(array $smtp): Mailer
     {
-        $mailer = Mail::build($smtp);
-        $transport = $mailer->getSymfonyTransport();
-        if (! $transport instanceof SmtpTransport) {
-            return $mailer;
+        $isGmail = strtolower((string) ($smtp['host'] ?? '')) === 'smtp.gmail.com'
+            && in_array((int) ($smtp['port'] ?? 0), [465, 587], true);
+
+        $attempts = [$smtp];
+        if ($isGmail) {
+            $altPort = ((int) $smtp['port']) === 465 ? 587 : 465;
+            $makeVariant = function (int $port, ?string $sourceIp) use ($smtp): array {
+                $variant = $smtp;
+                $variant['port'] = $port;
+                $variant['scheme'] = $port === 465 ? 'smtps' : 'smtp';
+                $variant['require_tls'] = $port !== 465;
+                if ($sourceIp !== null) {
+                    $variant['source_ip'] = $sourceIp;
+                } else {
+                    unset($variant['source_ip']);
+                }
+
+                return $variant;
+            };
+
+            $hasSourceIp = ! empty($smtp['source_ip']);
+            $attempts[] = $makeVariant($altPort, $hasSourceIp ? (string) $smtp['source_ip'] : null);
+            $attempts[] = $makeVariant((int) $smtp['port'], $hasSourceIp ? null : '0.0.0.0');
+            $attempts[] = $makeVariant($altPort, $hasSourceIp ? null : '0.0.0.0');
         }
 
-        try {
-            $transport->start();
-            if (strtolower($smtp['host']) === 'smtp.gmail.com' && in_array($smtp['port'], [465, 587], true)) {
-                Cache::put('ats_gmail_working_port', $smtp['port'], now()->addHours(24));
-            }
-        } catch (TransportExceptionInterface $exception) {
-            if (strtolower($smtp['host']) !== 'smtp.gmail.com'
-                || ! in_array($smtp['port'], [465, 587], true)
-                || ! preg_match('/timed?\s*out|could not be established|connection refused/i', $exception->getMessage())) {
-                throw $exception;
-            }
-
-            // Switch ports only before transmitting the message, so an ambiguous delivery is never retried.
-            $smtp['port'] = $smtp['port'] === 465 ? 587 : 465;
-            $smtp['scheme'] = $smtp['port'] === 465 ? 'smtps' : 'smtp';
-            $smtp['require_tls'] = $smtp['port'] !== 465;
-            $mailer = Mail::build($smtp);
+        $lastException = null;
+        foreach ($attempts as $index => $candidate) {
+            $mailer = Mail::build($candidate);
             $transport = $mailer->getSymfonyTransport();
-            $transport->start();
-            Cache::put('ats_gmail_working_port', $smtp['port'], now()->addHours(24));
-        }
+            if (! $transport instanceof SmtpTransport) {
+                return $mailer;
+            }
 
-        // After the fast 6s connect succeeds, raise the stream timeout to 25s so large PDF uploads & Gmail scanning never time out.
-        if (in_array(get_class($transport), [EsmtpTransport::class, SmtpTransport::class], true)) {
-            $stream = $transport->getStream();
-            if ($stream instanceof SocketStream) {
-                $stream->setTimeout(25);
+            try {
+                $transport->start();
+
+                if ($isGmail) {
+                    Cache::put('ats_gmail_working_port', (int) $candidate['port'], now()->addHours(24));
+                    Cache::put('ats_gmail_working_transport', [
+                        'port' => (int) $candidate['port'],
+                        'source_ip' => $candidate['source_ip'] ?? null,
+                    ], now()->addHours(24));
+                }
+
+                // After handshake succeeds, raise the stream timeout to 25s so large PDF uploads & Gmail scanning never time out.
+                if (in_array(get_class($transport), [EsmtpTransport::class, SmtpTransport::class], true)) {
+                    $stream = $transport->getStream();
+                    if ($stream instanceof SocketStream) {
+                        $stream->setTimeout(25);
+                    }
+                }
+
+                return $mailer;
+            } catch (TransportExceptionInterface $exception) {
+                $lastException = $exception;
+                $canRetryRoute = $isGmail
+                    && $index < count($attempts) - 1
+                    && preg_match('/timed?\s*out|could not be established|connection refused|failed to bind|network is unreachable|cannot assign requested address|ssl|starttls|crypto/i', $exception->getMessage());
+
+                if (! $canRetryRoute) {
+                    throw $exception;
+                }
             }
         }
 
-        return $mailer;
+        throw $lastException ?? new RuntimeException('Could not connect to the mail server.');
     }
 
     private function connect(array $smtp): Mailer
@@ -323,24 +365,38 @@ class SendCandidateShareEmail implements ShouldBeEncrypted, ShouldQueue
     private function recordFailure(?Throwable $exception, bool $transmitting): void
     {
         $message = $exception?->getMessage() ?? '';
+        $cleanDetail = self::sanitizeDiagnosticMessage($message);
+
         $reason = match (true) {
             $message === 'Attachment unavailable.' => 'An attachment could not be read. Check the selected résumés and additional file.',
-            $message === 'SMTP credentials are unavailable.', (bool) preg_match('/535|auth|username and password not accepted|invalid login/i', $message) => 'Mail sign-in failed. Check the SMTP username and app password in Settings.',
-            $message === self::SIZE_ERROR, (bool) preg_match('/message size|too large|exceeds/i', $message) => self::SIZE_ERROR,
-            ! $transmitting && (bool) preg_match('/timed?\s*out|could not be established|connection refused/i', $message) => 'Could not connect to the mail server. Please try again.',
-            default => self::UNCONFIRMED,
+            $message === 'SMTP credentials are unavailable.',
+            (bool) preg_match('/534|535|530|auth|username and password not accepted|application-specific password|invalid login/i', $message) => 'Mail sign-in failed. Check the SMTP username (orbitouch.neetu@gmail.com) and 16-letter Google App Password in Settings.',
+            $message === self::SIZE_ERROR,
+            (bool) preg_match('/message size|too large|exceeds/i', $message) => self::SIZE_ERROR,
+            ! $transmitting && (bool) preg_match('/timed?\s*out|could not be established|connection refused|failed to bind|network is unreachable|ssl|starttls|crypto/i', $message) => 'Could not connect to the mail server'.($cleanDetail !== '' ? " ({$cleanDetail})" : '. Please try again.'),
+            default => self::UNCONFIRMED.($cleanDetail !== '' ? " [Detail: {$cleanDetail}]" : ''),
         };
 
         EmailLog::whereKey($this->emailLogId)->whereIn('delivery_status', ['queued', 'sending'])->update([
             'delivery_status' => 'failed',
-            'smtp_response' => $reason,
+            'smtp_response' => substr($reason, 0, 1000),
         ]);
 
         Log::warning('Candidate share email job could not complete', [
             'email_log_id' => $this->emailLogId,
             'exception_type' => $exception ? get_class($exception) : null,
+            'transmitting' => $transmitting,
+            'detail' => $cleanDetail,
             'reason' => $reason,
         ]);
+    }
+
+    public static function sanitizeDiagnosticMessage(string $message): string
+    {
+        $firstLine = trim(preg_replace('/\s+/', ' ', strtok($message, "\r\n") ?: $message) ?? '');
+        $firstLine = preg_replace('/(AUTH\s+(?:PLAIN|LOGIN)\s+)\S+/i', '$1[REDACTED]', $firstLine) ?? $firstLine;
+
+        return mb_substr($firstLine, 0, 220);
     }
 
     private function removeTemporaryFiles(): void

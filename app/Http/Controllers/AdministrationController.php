@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Jobs\SendCandidateShareEmail;
 use App\Models\AuditLog;
 use App\Models\BackupLog;
 use App\Models\Candidate;
@@ -25,6 +26,7 @@ use App\Services\ExportImportService;
 use App\Services\StorageManagementService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -708,10 +710,53 @@ class AdministrationController extends Controller
             );
         }
 
+        if ($tab === 'email') {
+            Cache::forget('ats_gmail_working_port');
+            Cache::forget('ats_gmail_working_transport');
+        }
+
         AuditService::log('settings.module_updated', 'SystemSetting', null, null, ['tab' => $tab]);
 
         return redirect()->route('admin.settings', ['tab' => $tab])
             ->with('success', 'Configuration updated successfully.');
+    }
+
+    public function testSmtp(Request $request)
+    {
+        Cache::forget('ats_gmail_working_port');
+        Cache::forget('ats_gmail_working_transport');
+
+        $smtp = SendCandidateShareEmail::smtpConfiguration();
+        if ($smtp === null) {
+            return redirect()->route('admin.settings', ['tab' => 'email'])
+                ->withErrors(['smtp' => 'SMTP credentials are incomplete. Save Host, Port, Username, and 16-letter Google App Password first.']);
+        }
+
+        $targetEmail = (string) ($request->user()?->email ?: SendCandidateShareEmail::FROM_EMAIL);
+        $fromName = (string) (SystemSetting::getValue('smtp_from_name', 'OrbiTouch HR') ?: 'OrbiTouch HR');
+        $started = microtime(true);
+
+        try {
+            $mailer = SendCandidateShareEmail::connectMailer($smtp);
+            $mailer->html(
+                '<p>OrbiTouch ATS SMTP test succeeded at '.now('Asia/Kolkata')->format('d M Y, g:i A').' IST.</p>',
+                function ($message) use ($targetEmail, $fromName): void {
+                    $message->from(SendCandidateShareEmail::FROM_EMAIL, $fromName)
+                        ->to($targetEmail)
+                        ->subject('OrbiTouch ATS — SMTP Connection Test');
+                }
+            );
+            $elapsed = number_format(max(0.1, microtime(true) - $started), 1);
+            $activePort = Cache::get('ats_gmail_working_port', $smtp['port']);
+
+            return redirect()->route('admin.settings', ['tab' => 'email'])
+                ->with('success', "SMTP connected via {$smtp['host']}:{$activePort} and delivered test email to {$targetEmail} in {$elapsed}s.");
+        } catch (\Throwable $e) {
+            $detail = SendCandidateShareEmail::sanitizeDiagnosticMessage($e->getMessage());
+
+            return redirect()->route('admin.settings', ['tab' => 'email'])
+                ->withErrors(['smtp' => "SMTP Test Failed ({$smtp['host']}:{$smtp['port']} as {$smtp['username']}): {$detail}"]);
+        }
     }
 
     public function updateSettings(Request $request)

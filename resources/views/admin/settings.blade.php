@@ -304,9 +304,13 @@
                             <input type="text" name="smtp_from_name" value="{{ $moduleSettings['smtp_from_name'] }}" class="field text-xs">
                         </div>
                     </div>
-                    <div class="flex justify-end">
+                    <div class="flex flex-wrap items-center justify-end gap-2">
                         <button type="submit" class="btn-emerald text-xs">Save SMTP Configuration</button>
                     </div>
+                </form>
+                <form method="POST" action="{{ route('admin.settings.test-smtp') }}" class="flex justify-end">
+                    @csrf
+                    <button type="submit" class="btn-secondary text-xs">⚡ Test SMTP Connection &amp; Send Test Email</button>
                 </form>
 
                 <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
